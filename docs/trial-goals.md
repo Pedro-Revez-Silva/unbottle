@@ -15,7 +15,7 @@ Each goal is done when its acceptance criteria pass in automated tests
 | 7 | Viewed-file sync with GitHub | done |
 | 8 | Stacked PRs | done |
 | 9 | Moved-code detection | done |
-| 10 | Agent interface: MCP server and walkthrough proposals | |
+| 10 | Agent interface: MCP server and walkthrough proposals | done |
 | 11 | Media from CI and transcripts | done |
 | 12 | Self-hosting: Docker image, backups, health checks | |
 

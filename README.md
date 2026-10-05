@@ -13,7 +13,7 @@ A PR review platform that sits on top of GitHub. Developers push to GitHub as us
 - **Stacked PRs**: a PR based on another PR's branch shows the whole stack, and warns when a lower layer changed and a layer needs a rebase.
 - **Sign in with GitHub**: everyone acts on GitHub as themselves, and only sees repositories they can read on GitHub.
 - **Media from CI**: CI uploads screenshots and recordings with an API token, tied to the commit they were made for and grouped per run. Before/after image comparisons are shown with a slider. Videos can be transcribed: captions, a clickable transcript, and search over what was said.
-- **Agent-friendly**: one call returns a PR's full context in walkthrough order, including review state, failing checks and video transcripts (`lens pr context <id>`).
+- **Agent-friendly**: an MCP server at `/mcp` gives agents a PR's full context in walkthrough order (with hunk IDs, review state, failing checks and video transcripts), plus comments, reviews, metadata and suggestions, and lets them propose walkthroughs for the author to accept. `lens pr context <id>` prints the same context. See [Agents](#agents).
 
 Status: trial-ready prototype. See [docs/trial-goals.md](docs/trial-goals.md) for what the trial covers.
 
@@ -90,6 +90,8 @@ lens pr comment 12 -file a.go -line 3 -body "…" -pending   # add to your revie
 lens pr review 12 -approve | -request-changes -body "…"
 lens pr status 12                        # reviews, checks, blockers
 lens pr merge 12 -method squash
+lens pr propose-walkthrough 12 order.json   # suggest a reading order; the author accepts or dismisses it
+lens mcp                                 # MCP URL and client config for agents
 ```
 
 ### Trying the GitHub flow without GitHub
@@ -118,6 +120,54 @@ In the UI:
 ### Media from CI
 
 CI uploads with an API token, by Lens PR id or by repository plus branch or GitHub PR number, using `curl` or `lens media add`. See [docs/ci-media.md](docs/ci-media.md) for the API, GitHub Actions examples (Playwright videos and screenshots), before/after comparisons, and transcription setup.
+
+## Agents
+
+Lens serves an [MCP](https://modelcontextprotocol.io) server over Streamable HTTP at `$LENS_PUBLIC_URL/mcp`. It authenticates exactly like the REST API: send a Lens API token as `Authorization: Bearer lens_…`. The agent acts as the token's owner, with that person's GitHub permissions, so it only sees repos they can read and needs write access for the same actions they would.
+
+```sh
+lens mcp        # prints the URL and a config snippet with your token
+```
+
+```json
+{
+  "mcpServers": {
+    "lens": {
+      "type": "http",
+      "url": "https://lens.example.com/mcp",
+      "headers": { "Authorization": "Bearer lens_…" }
+    }
+  }
+}
+```
+
+Most clients (Claude Code's `.mcp.json`, Cursor, VS Code) accept this shape; in Claude Code you can also run `claude mcp add --transport http lens <url> --header "Authorization: Bearer lens_…"`. Create a dedicated token for each agent under **Settings → API tokens**, so you can revoke it on its own.
+
+Tools:
+
+| Tool | What it does |
+|---|---|
+| `list_prs(state, repo)` | PRs you can read, with their Lens IDs |
+| `get_pr_context(pr, since?, include_generated?)` | The markdown context (same as `lens pr context`). Each hunk is fenced as ` ```diff id=<hunk id>` |
+| `get_diff_hunks(pr, ids)` | Full hunks with old/new line numbers, for line comments |
+| `list_comments(pr)`, `add_comment(pr, body, file?, line?, side?, reply_to?, pending?)` | Read and write comments, replies and pending review comments |
+| `submit_review(pr, event, body)` | Approve, request changes or comment, posting pending comments as one GitHub review |
+| `get_status(pr)` | Reviews, checks, blockers |
+| `propose_walkthrough(pr, sections, rationale?)` | Suggest a reading order (see below) |
+| `add_diagram(pr, title, steps)`, `set_chapters(media_id, chapters)` | Media, as in the UI (write access) |
+| `create_pr(repo, title, body, base, head, publish, draft)` | Open a PR from a pushed branch |
+
+### Walkthrough proposals
+
+An agent's walkthrough never overwrites the author's. `propose_walkthrough` (or `lens pr propose-walkthrough <id> file.json`, or `POST /api/prs/{id}/walkthrough/proposals`) stores a proposal with its author, rationale and time:
+
+```json
+{ "rationale": "Read the test first.", "sections": [{ "title": "Intent", "body": "…", "hunks": ["455ff3a8644037e5"] }] }
+```
+
+Hunk IDs are checked against the current diff. Unknown or repeated IDs are dropped and returned in `dropped`; hunks left out are counted in `unassigned` and show under "Other changes". Anyone who can read the PR can propose.
+
+In the walkthrough panel, each proposal shows as a banner ("@bot proposed a walkthrough"). **Preview** renders it in the outline and diff, as the editor does. **Accept** replaces the walkthrough (write access required). **Edit** opens it in the editor first. **Dismiss** deletes it. Over REST: `GET …/walkthrough/proposals`, `POST …/proposals/{pid}/accept`, `DELETE …/proposals/{pid}`. A proposal made before a later push is marked stale; on accept, hunks that changed are dropped and their new versions land in "Other changes".
 
 ## How it works
 
