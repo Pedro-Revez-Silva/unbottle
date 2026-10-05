@@ -34,8 +34,31 @@ func env(k, def string) string {
 	return def
 }
 
+const usage = `Usage:
+  lens-server                 run the server (configured with LENS_* environment variables)
+  lens-server backup <path>   write a consistent snapshot of $LENS_DATA_DIR/lens.db to <path>
+`
+
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	if len(os.Args) > 1 {
+		var err error
+		switch os.Args[1] {
+		case "backup":
+			err = backup(context.Background(), os.Args[2:])
+		case "help", "-h", "-help", "--help":
+			fmt.Print(usage)
+			return
+		default:
+			fmt.Fprint(os.Stderr, usage)
+			os.Exit(2)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "lens-server:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		slog.Error("fatal", "err", err)
 		os.Exit(1)
@@ -141,6 +164,23 @@ func run() error {
 		// Interrupted jobs stay "processing" and resume on the next start.
 		srv.Media.Wait()
 	}
+	return nil
+}
+
+// backup snapshots the database with VACUUM INTO; it is safe while the server runs.
+func backup(ctx context.Context, args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: lens-server backup <path>")
+	}
+	src := filepath.Join(env("LENS_DATA_DIR", "./data"), "lens.db")
+	if err := db.Backup(ctx, src, args[0]); err != nil {
+		return err
+	}
+	st, err := os.Stat(args[0])
+	if err != nil {
+		return err
+	}
+	fmt.Printf("backed up %s to %s (%d bytes)\n", src, args[0], st.Size())
 	return nil
 }
 
