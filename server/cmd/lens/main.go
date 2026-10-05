@@ -38,6 +38,7 @@ func env(k, def string) string {
 const usage = `Usage:
   lens-server                 run the server (configured with LENS_* environment variables)
   lens-server backup <path>   write a consistent snapshot of $LENS_DATA_DIR/lens.db to <path>
+  lens-server healthcheck     exit 0 if the local server answers /healthz (for container health checks)
 `
 
 func main() {
@@ -47,6 +48,8 @@ func main() {
 		switch os.Args[1] {
 		case "backup":
 			err = backup(context.Background(), os.Args[2:])
+		case "healthcheck":
+			err = healthcheck(env("LENS_ADDR", "127.0.0.1:7420"))
 		case "help", "-h", "-help", "--help":
 			fmt.Print(usage)
 			return
@@ -99,14 +102,23 @@ func run() error {
 	var store storage.Store
 	switch ep := os.Getenv("LENS_S3_ENDPOINT"); {
 	case ep != "":
-		st, err := storage.New(ctx, storage.Config{
+		cfg := storage.Config{
 			Endpoint:  ep,
 			AccessKey: os.Getenv("LENS_S3_ACCESS_KEY"),
 			SecretKey: os.Getenv("LENS_S3_SECRET_KEY"),
 			Bucket:    env("LENS_S3_BUCKET", "lens"),
 			Region:    env("LENS_S3_REGION", "us-east-1"),
 			UseSSL:    env("LENS_S3_SSL", "false") == "true",
-		})
+		}
+		// The store may still be starting (e.g. MinIO in the same compose project).
+		var st *storage.S3
+		for attempt := 1; ; attempt++ {
+			if st, err = storage.New(ctx, cfg); err == nil || attempt == 10 || ctx.Err() != nil {
+				break
+			}
+			slog.Info("waiting for object storage", "endpoint", ep, "err", err)
+			time.Sleep(3 * time.Second)
+		}
 		if err != nil {
 			slog.Warn("object storage unavailable; media disabled", "err", err)
 			srv.StorageErr = err
@@ -182,6 +194,26 @@ func backup(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Printf("backed up %s to %s (%d bytes)\n", src, args[0], st.Size())
+	return nil
+}
+
+func healthcheck(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	hc := &http.Client{Timeout: 4 * time.Second}
+	resp, err := hc.Get("http://" + net.JoinHostPort(host, port) + "/healthz")
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("/healthz returned %s", resp.Status)
+	}
 	return nil
 }
 

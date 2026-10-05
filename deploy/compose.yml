@@ -1,0 +1,104 @@
+# Lens with MinIO for media and (optionally) Litestream for continuous SQLite backups.
+#
+#   cp deploy/.env.example deploy/.env    # then fill it in
+#   docker compose -f deploy/compose.yml --env-file deploy/.env up -d
+#   docker compose -f deploy/compose.yml --env-file deploy/.env --profile backup up -d   # with Litestream
+#
+# See docs/self-hosting.md for the full walkthrough (reverse proxy, GitHub App, backups).
+name: lens
+
+x-lens-env: &lens-env
+  LENS_PUBLIC_URL: ${LENS_PUBLIC_URL:?set LENS_PUBLIC_URL in deploy/.env}
+  LENS_SECRET: ${LENS_SECRET:-}
+  LENS_SETUP_TOKEN: ${LENS_SETUP_TOKEN:-}
+  LENS_GITHUB_CLIENT_ID: ${LENS_GITHUB_CLIENT_ID:-}
+  LENS_GITHUB_CLIENT_SECRET: ${LENS_GITHUB_CLIENT_SECRET:-}
+  LENS_GITHUB_APP_ID: ${LENS_GITHUB_APP_ID:-}
+  LENS_GITHUB_APP_PRIVATE_KEY_FILE: ${LENS_GITHUB_APP_PRIVATE_KEY_FILE:-}
+  LENS_GITHUB_BOT_TOKEN: ${LENS_GITHUB_BOT_TOKEN:-}
+  LENS_GITHUB_WEB_URL: ${LENS_GITHUB_WEB_URL:-}
+  LENS_GITHUB_API_URL: ${LENS_GITHUB_API_URL:-}
+  LENS_WEBHOOK_SECRET: ${LENS_WEBHOOK_SECRET:-}
+  LENS_S3_ENDPOINT: ${LENS_S3_ENDPOINT:-minio:9000}
+  LENS_S3_ACCESS_KEY: ${LENS_S3_ACCESS_KEY:-lens}
+  LENS_S3_SECRET_KEY: ${LENS_S3_SECRET_KEY:?set LENS_S3_SECRET_KEY in deploy/.env}
+  LENS_S3_BUCKET: ${LENS_S3_BUCKET:-lens}
+  LENS_S3_REGION: ${LENS_S3_REGION:-us-east-1}
+  LENS_S3_SSL: ${LENS_S3_SSL:-false}
+  LENS_TRANSCRIBE_CMD: ${LENS_TRANSCRIBE_CMD:-}
+  LENS_LOG_FORMAT: ${LENS_LOG_FORMAT:-json}
+  LENS_LOG_LEVEL: ${LENS_LOG_LEVEL:-info}
+
+services:
+  lens:
+    image: ${LENS_IMAGE:-lens:latest}
+    build:
+      context: ..
+    restart: unless-stopped
+    environment: *lens-env
+    ports:
+      # Published on loopback only; put a TLS reverse proxy (see docs/self-hosting.md) in front.
+      - "${LENS_HTTP_BIND:-127.0.0.1:7420}:7420"
+    volumes:
+      - lens-data:/data
+      - ./secrets:/run/secrets/lens:ro
+    depends_on:
+      minio:
+        condition: service_healthy
+    stop_grace_period: 30s
+
+  minio:
+    image: ${MINIO_IMAGE:-pgsty/minio:RELEASE.2026-08-04T00-00-00Z}
+    restart: unless-stopped
+    command: server /data --console-address :9001
+    environment:
+      MINIO_ROOT_USER: ${LENS_S3_ACCESS_KEY:-lens}
+      MINIO_ROOT_PASSWORD: ${LENS_S3_SECRET_KEY:?set LENS_S3_SECRET_KEY in deploy/.env}
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Continuous replication of /data/lens.db to S3 (the MinIO bucket by default; point
+  # LITESTREAM_* at off-site storage for real disaster recovery). Enabled with --profile backup.
+  litestream:
+    image: litestream/litestream:0.5.2
+    profiles: [backup]
+    user: "10001:10001" # same as Lens, so files under /data keep one owner
+    restart: unless-stopped
+    command: replicate -config /etc/litestream.yml
+    environment:
+      LITESTREAM_REPLICA_URL: ${LITESTREAM_REPLICA_URL:-s3://lens/litestream/lens.db}
+      LITESTREAM_ENDPOINT: ${LITESTREAM_ENDPOINT:-http://minio:9000}
+      LITESTREAM_REGION: ${LITESTREAM_REGION:-us-east-1}
+      LITESTREAM_ACCESS_KEY_ID: ${LITESTREAM_ACCESS_KEY_ID:-${LENS_S3_ACCESS_KEY:-lens}}
+      LITESTREAM_SECRET_ACCESS_KEY: ${LITESTREAM_SECRET_ACCESS_KEY:-${LENS_S3_SECRET_KEY}}
+    volumes:
+      - lens-data:/data
+    configs:
+      - source: litestream
+        target: /etc/litestream.yml
+        mode: 0444
+    depends_on:
+      - lens
+
+configs:
+  litestream:
+    # Restore: see docs/self-hosting.md#backups-and-restore.
+    content: |
+      dbs:
+        - path: /data/lens.db
+          replica:
+            url: $${LITESTREAM_REPLICA_URL}
+            endpoint: $${LITESTREAM_ENDPOINT}
+            region: $${LITESTREAM_REGION}
+      snapshot:
+        interval: 6h
+        retention: 168h
+
+volumes:
+  lens-data:
+  minio-data:
