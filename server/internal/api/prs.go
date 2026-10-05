@@ -225,6 +225,12 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if p.HeadSHA == "" {
+		// Imported or reset PRs resolve their head lazily on first view.
+		if _, err := s.refresh(r.Context(), p.ID, false); err == nil {
+			p, repo, _ = s.loadPR(r.Context(), p.ID)
+		}
+	}
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT head_sha, base_sha, seen_at FROM revisions WHERE pr_id=? ORDER BY seen_at, rowid`, p.ID)
 	if err != nil {
 		return err
