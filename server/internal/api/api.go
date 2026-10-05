@@ -227,8 +227,10 @@ func pathID(r *http.Request, name string) (int64, error) {
 }
 
 // user is the signed-in user's GitHub login, which is also how authorship is recorded.
-func (s *Server) user(r *http.Request) string {
-	if id, ok := auth.FromContext(r.Context()); ok {
+func (s *Server) user(r *http.Request) string { return userOf(r.Context()) }
+
+func userOf(ctx context.Context) string {
+	if id, ok := auth.FromContext(ctx); ok {
 		return id.User.Login
 	}
 	return ""

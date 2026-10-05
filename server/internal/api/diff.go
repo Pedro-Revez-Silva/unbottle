@@ -47,19 +47,20 @@ func (s *Server) diffFor(ctx context.Context, repo Repo, from, to string) (*diff
 // ?since=<revision head> shows only what changed after that revision, which powers
 // "review changes since your last review" including after force-pushes.
 func (s *Server) diffRange(r *http.Request, p PR) (string, string, error) {
+	q := r.URL.Query()
+	return prRange(p, firstNonEmpty(q.Get("from"), q.Get("since")), q.Get("to"))
+}
+
+// prRange validates a comparison for p; empty from/to mean the whole PR (merge-base..head).
+func prRange(p PR, from, to string) (string, string, error) {
 	if p.HeadSHA == "" {
 		return "", "", errf(409, "PR has no resolved head yet; refresh it")
 	}
-	from, to := p.MergeBase, p.HeadSHA
-	q := r.URL.Query()
-	if v := q.Get("since"); v != "" {
-		from = v
+	if from == "" {
+		from = p.MergeBase
 	}
-	if v := q.Get("from"); v != "" {
-		from = v
-	}
-	if v := q.Get("to"); v != "" {
-		to = v
+	if to == "" {
+		to = p.HeadSHA
 	}
 	for _, sha := range []string{from, to} {
 		if !shaRe.MatchString(sha) {
@@ -243,44 +244,55 @@ func (s *Server) getWalkthrough(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, resp)
 }
 
+type sectionIn struct {
+	ID    int64    `json:"id,omitempty"`
+	Title string   `json:"title"`
+	Body  string   `json:"body,omitempty"`
+	Hunks []string `json:"hunks"`
+}
+
 // putWalkthrough replaces the authored sections. An empty list reverts to the automatic order.
 func (s *Server) putWalkthrough(w http.ResponseWriter, r *http.Request) error {
 	p, repo, err := s.prFromPath(r)
 	if err != nil {
 		return err
 	}
-	if p.HeadSHA == "" {
-		return errf(409, "PR has no resolved head yet")
-	}
-	d, err := s.diffFor(r.Context(), repo, p.MergeBase, p.HeadSHA)
-	if err != nil {
-		return err
-	}
 	var in struct {
-		Sections []struct {
-			ID    int64    `json:"id"`
-			Title string   `json:"title"`
-			Body  string   `json:"body"`
-			Hunks []string `json:"hunks"`
-		} `json:"sections"`
+		Sections []sectionIn `json:"sections"`
 	}
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	tx, err := s.DB.BeginTx(r.Context(), nil)
+	if err := s.replaceWalkthrough(r.Context(), p, repo, in.Sections); err != nil {
+		return err
+	}
+	return s.getWalkthrough(w, r)
+}
+
+func (s *Server) replaceWalkthrough(ctx context.Context, p PR, repo Repo, sections []sectionIn) error {
+	if p.HeadSHA == "" {
+		return errf(409, "PR has no resolved head yet")
+	}
+	d, err := s.diffFor(ctx, repo, p.MergeBase, p.HeadSHA)
+	if err != nil {
+		return err
+	}
+	for i, sec := range sections {
+		if strings.TrimSpace(sec.Title) == "" {
+			return errf(400, "section %d needs a title", i+1)
+		}
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	keep := map[int64]bool{}
 	seen := map[string]bool{}
-	for i, sec := range in.Sections {
-		if strings.TrimSpace(sec.Title) == "" {
-			return errf(400, "section %d needs a title", i+1)
-		}
+	for i, sec := range sections {
 		id := sec.ID
 		if id > 0 {
-			res, err := tx.ExecContext(r.Context(), `UPDATE sections SET position=?, title=?, body=? WHERE id=? AND pr_id=?`, i, sec.Title, sec.Body, id, p.ID)
+			res, err := tx.ExecContext(ctx, `UPDATE sections SET position=?, title=?, body=? WHERE id=? AND pr_id=?`, i, sec.Title, sec.Body, id, p.ID)
 			if err != nil {
 				return err
 			}
@@ -289,14 +301,14 @@ func (s *Server) putWalkthrough(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 		if id == 0 {
-			res, err := tx.ExecContext(r.Context(), `INSERT INTO sections(pr_id, position, title, body) VALUES(?,?,?,?)`, p.ID, i, sec.Title, sec.Body)
+			res, err := tx.ExecContext(ctx, `INSERT INTO sections(pr_id, position, title, body) VALUES(?,?,?,?)`, p.ID, i, sec.Title, sec.Body)
 			if err != nil {
 				return err
 			}
 			id, _ = res.LastInsertId()
 		}
 		keep[id] = true
-		if _, err := tx.ExecContext(r.Context(), `DELETE FROM section_hunks WHERE section_id=?`, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM section_hunks WHERE section_id=?`, id); err != nil {
 			return err
 		}
 		for j, h := range sec.Hunks {
@@ -308,12 +320,12 @@ func (s *Server) putWalkthrough(w http.ResponseWriter, r *http.Request) error {
 			if file == "" && strings.HasPrefix(h, "file:") {
 				file = strings.TrimPrefix(h, "file:")
 			}
-			if _, err := tx.ExecContext(r.Context(), `INSERT OR REPLACE INTO section_hunks(pr_id, hunk_id, section_id, position, file_path) VALUES(?,?,?,?,?)`, p.ID, h, id, j, file); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO section_hunks(pr_id, hunk_id, section_id, position, file_path) VALUES(?,?,?,?,?)`, p.ID, h, id, j, file); err != nil {
 				return err
 			}
 		}
 	}
-	rows, err := tx.QueryContext(r.Context(), `SELECT id FROM sections WHERE pr_id=?`, p.ID)
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM sections WHERE pr_id=?`, p.ID)
 	if err != nil {
 		return err
 	}
@@ -327,19 +339,19 @@ func (s *Server) putWalkthrough(w http.ResponseWriter, r *http.Request) error {
 	}
 	rows.Close()
 	for _, id := range drop {
-		if _, err := tx.ExecContext(r.Context(), `DELETE FROM sections WHERE id=?`, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sections WHERE id=?`, id); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(r.Context(), `UPDATE prs SET updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, p.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE prs SET updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, p.ID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.syncGitHubBody(r.Context(), p.ID)
+	s.syncGitHubBody(ctx, p.ID)
 	s.Events.Publish(Event{Type: "walkthrough", PR: p.ID})
-	return s.getWalkthrough(w, r)
+	return nil
 }
 
 func (s *Server) setViewed(w http.ResponseWriter, r *http.Request) error {

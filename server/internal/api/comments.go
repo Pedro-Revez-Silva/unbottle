@@ -96,6 +96,16 @@ func (s *Server) listComments(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, c)
 }
 
+type commentIn struct {
+	Body     string `json:"body"`
+	ParentID int64  `json:"parentId"`
+	FilePath string `json:"filePath"`
+	Line     int    `json:"line"`
+	Side     string `json:"side"`
+	HunkID   string `json:"hunkId"`
+	Pending  bool   `json:"pending"`
+}
+
 // createComment adds a comment, a reply (parentId), or a pending review comment (pending=true).
 // Pending comments stay private until the author submits a review, which posts them together.
 func (s *Server) createComment(w http.ResponseWriter, r *http.Request) error {
@@ -103,32 +113,37 @@ func (s *Server) createComment(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	var in struct {
-		Body     string `json:"body"`
-		ParentID int64  `json:"parentId"`
-		FilePath string `json:"filePath"`
-		Line     int    `json:"line"`
-		Side     string `json:"side"`
-		HunkID   string `json:"hunkId"`
-		Pending  bool   `json:"pending"`
-	}
+	var in commentIn
 	if err := decode(r, &in); err != nil {
 		return err
 	}
+	c, err := s.addComment(r.Context(), p, repo, in)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusCreated, c)
+}
+
+func (s *Server) addComment(ctx context.Context, p PR, repo Repo, in commentIn) (Comment, error) {
 	if strings.TrimSpace(in.Body) == "" {
-		return errf(400, "body is required")
+		return Comment{}, errf(400, "body is required")
 	}
 	if in.Side != "LEFT" {
 		in.Side = "RIGHT"
 	}
 	if in.ParentID > 0 {
-		parent, err := s.comment(r.Context(), in.ParentID)
+		parent, err := s.comment(ctx, in.ParentID)
 		if err != nil {
-			return errf(404, "parent comment not found")
+			return Comment{}, errf(404, "parent comment not found")
+		}
+		var parentPR int64
+		s.DB.QueryRowContext(ctx, `SELECT pr_id FROM comments WHERE id=?`, in.ParentID).Scan(&parentPR)
+		if parentPR != p.ID {
+			return Comment{}, errf(404, "parent comment not found")
 		}
 		for parent.ParentID > 0 {
-			if parent, err = s.comment(r.Context(), parent.ParentID); err != nil {
-				return err
+			if parent, err = s.comment(ctx, parent.ParentID); err != nil {
+				return Comment{}, err
 			}
 		}
 		// Replies are published immediately, like on GitHub, and always target the thread root.
@@ -136,27 +151,24 @@ func (s *Server) createComment(w http.ResponseWriter, r *http.Request) error {
 		in.FilePath, in.Line, in.Side, in.HunkID = parent.FilePath, parent.Line, parent.Side, parent.HunkID
 	}
 	if in.Pending && (in.FilePath == "" || in.Line == 0) {
-		return errf(400, "only line comments can be pending")
+		return Comment{}, errf(400, "only line comments can be pending")
 	}
-	res, err := s.DB.ExecContext(r.Context(), `INSERT INTO comments(pr_id, parent_id, author, body, file_path, line, side, hunk_id, commit_sha, pending) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		p.ID, in.ParentID, s.user(r), in.Body, in.FilePath, in.Line, in.Side, in.HunkID, p.HeadSHA, in.Pending)
+	user := userOf(ctx)
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO comments(pr_id, parent_id, author, body, file_path, line, side, hunk_id, commit_sha, pending) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, in.ParentID, user, in.Body, in.FilePath, in.Line, in.Side, in.HunkID, p.HeadSHA, in.Pending)
 	if err != nil {
-		return err
+		return Comment{}, err
 	}
 	id, _ := res.LastInsertId()
-	if !in.Pending && s.hasGH(r.Context(), repo) && p.GitHubNumber > 0 {
-		s.pushComment(r.Context(), p, repo, id)
+	if !in.Pending && s.hasGH(ctx, repo) && p.GitHubNumber > 0 {
+		s.pushComment(ctx, p, repo, id)
 	}
 	if in.Pending {
-		s.Events.PublishTo(s.user(r), Event{Type: "comments", PR: p.ID})
+		s.Events.PublishTo(user, Event{Type: "comments", PR: p.ID})
 	} else {
 		s.Events.Publish(Event{Type: "comments", PR: p.ID})
 	}
-	c, err := s.comment(r.Context(), id)
-	if err != nil {
-		return err
-	}
-	return writeJSON(w, http.StatusCreated, c)
+	return s.comment(ctx, id)
 }
 
 func (s *Server) commentLink(prID, id int64) string {

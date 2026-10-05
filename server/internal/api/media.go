@@ -618,45 +618,49 @@ func (s *Server) createDiagram(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	if len(in.Steps) == 0 {
-		return errf(400, "a diagram needs at least one step")
-	}
-	b, _ := json.Marshal(map[string]any{"steps": in.Steps})
-	res, err := s.DB.ExecContext(r.Context(), `INSERT INTO media(pr_id, kind, title, diagram, content_type, head_sha) VALUES(?,?,?,?,?,?)`,
-		p.ID, "diagram", firstNonEmpty(in.Title, "Diagram"), string(b), "application/vnd.lens.diagram+json", p.HeadSHA)
+	m, err := s.addDiagram(r.Context(), p, in)
 	if err != nil {
 		return err
+	}
+	return writeJSON(w, http.StatusCreated, m)
+}
+
+func (s *Server) addDiagram(ctx context.Context, p PR, in diagramIn) (Media, error) {
+	if len(in.Steps) == 0 {
+		return Media{}, errf(400, "a diagram needs at least one step")
+	}
+	b, _ := json.Marshal(map[string]any{"steps": in.Steps})
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO media(pr_id, kind, title, diagram, content_type, head_sha) VALUES(?,?,?,?,?,?)`,
+		p.ID, "diagram", firstNonEmpty(in.Title, "Diagram"), string(b), "application/vnd.lens.diagram+json", p.HeadSHA)
+	if err != nil {
+		return Media{}, err
 	}
 	id, _ := res.LastInsertId()
 	s.Events.Publish(Event{Type: "media", PR: p.ID})
-	ms, err := s.loadMedia(r.Context(), "id=?", id)
+	ms, err := s.loadMedia(ctx, "id=?", id)
 	if err != nil {
-		return err
+		return Media{}, err
 	}
-	return writeJSON(w, http.StatusCreated, ms[0])
+	return ms[0], nil
 }
 
 // mediaPR resolves a media item's PR and applies the same access rules as the PR itself.
 func (s *Server) mediaPR(r *http.Request, mid int64) (int64, error) {
-	var prID int64
-	if err := s.DB.QueryRowContext(r.Context(), `SELECT pr_id FROM media WHERE id=?`, mid).Scan(&prID); err != nil {
-		return 0, err
-	}
-	return prID, s.authorizePR(r, prID)
+	return s.mediaPRFor(r.Context(), mid, needsWrite(r))
 }
 
-func (s *Server) authorizePR(r *http.Request, prID int64) error {
-	_, repo, err := s.loadPR(r.Context(), prID)
-	if err != nil {
-		return err
+func (s *Server) mediaPRFor(ctx context.Context, mid int64, write bool) (int64, error) {
+	var prID int64
+	if err := s.DB.QueryRowContext(ctx, `SELECT pr_id FROM media WHERE id=?`, mid).Scan(&prID); err != nil {
+		return 0, err
 	}
-	if err := s.authorize(r, repo); err != nil {
+	if _, _, err := s.openPR(ctx, prID, write); err != nil {
 		if isHTTP(err, 404) {
-			return errf(404, "not found")
+			return 0, errf(404, "not found")
 		}
-		return err
+		return 0, err
 	}
-	return nil
+	return prID, nil
 }
 
 func (s *Server) updateMedia(w http.ResponseWriter, r *http.Request) error {
@@ -725,32 +729,40 @@ func (s *Server) putChapters(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	tx, err := s.DB.BeginTx(r.Context(), nil)
+	m, err := s.setChapters(r.Context(), prID, mid, in)
 	if err != nil {
 		return err
 	}
+	return ok(w, m)
+}
+
+func (s *Server) setChapters(ctx context.Context, prID, mid int64, in []Chapter) (Media, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Media{}, err
+	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(r.Context(), `DELETE FROM chapters WHERE media_id=?`, mid); err != nil {
-		return err
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chapters WHERE media_id=?`, mid); err != nil {
+		return Media{}, err
 	}
 	for i, c := range in {
 		if strings.TrimSpace(c.Title) == "" {
-			return errf(400, "chapter %d needs a title", i+1)
+			return Media{}, errf(400, "chapter %d needs a title", i+1)
 		}
-		if _, err := tx.ExecContext(r.Context(), `INSERT INTO chapters(media_id, position, start_sec, title, section_key, file_path, line) VALUES(?,?,?,?,?,?,?)`,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO chapters(media_id, position, start_sec, title, section_key, file_path, line) VALUES(?,?,?,?,?,?,?)`,
 			mid, i, c.StartSec, c.Title, c.SectionKey, c.FilePath, c.Line); err != nil {
-			return err
+			return Media{}, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return Media{}, err
 	}
 	s.Events.Publish(Event{Type: "media", PR: prID})
-	ms, err := s.loadMedia(r.Context(), "id=?", mid)
+	ms, err := s.loadMedia(ctx, "id=?", mid)
 	if err != nil {
-		return err
+		return Media{}, err
 	}
-	return ok(w, ms[0])
+	return ms[0], nil
 }
 
 // serveMedia proxies objects from storage with Range support so video seeking works.

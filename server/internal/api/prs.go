@@ -80,11 +80,20 @@ func (s *Server) prFromPath(r *http.Request) (PR, Repo, error) {
 	if err != nil {
 		return PR{}, Repo{}, err
 	}
-	p, repo, err := s.loadPR(r.Context(), id)
+	return s.openPR(r.Context(), id, needsWrite(r))
+}
+
+// openPR loads a PR for the caller in ctx, applying the same access rules as the REST API.
+func (s *Server) openPR(ctx context.Context, id int64, write bool) (PR, Repo, error) {
+	p, repo, err := s.loadPR(ctx, id)
 	if err != nil {
 		return p, repo, err
 	}
-	if err := s.authorize(r, repo); err != nil {
+	check := s.canRead
+	if write {
+		check = s.canWrite
+	}
+	if err := check(ctx, repo); err != nil {
 		if isHTTP(err, 404) {
 			return PR{}, Repo{}, errf(404, "PR not found")
 		}
@@ -93,23 +102,33 @@ func (s *Server) prFromPath(r *http.Request) (PR, Repo, error) {
 	return p, repo, nil
 }
 
-// authorize: reads need read access. Writes need write access, except review actions
-// (comments, reviews, viewed state, attaching media), which GitHub allows anyone who can read the repo.
-func (s *Server) authorize(r *http.Request, repo Repo) error {
+// needsWrite: reads need read access. Writes need write access, except review actions
+// (comments, reviews, viewed state, attaching media, walkthrough proposals), which
+// GitHub-style permissions allow anyone who can read the repo.
+func needsWrite(r *http.Request) bool {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
-		return s.canRead(r.Context(), repo)
+		return false
 	}
 	switch tail := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]; tail {
-	case "comments", "reviews", "viewed", "reviewed", "sync-comments", "refresh", "media", "compare":
-		return s.canRead(r.Context(), repo)
+	case "comments", "reviews", "viewed", "reviewed", "sync-comments", "refresh", "media", "compare", "proposals":
+		return false
 	}
-	return s.canWrite(r.Context(), repo)
+	return true
 }
 
 func (s *Server) listPRs(w http.ResponseWriter, r *http.Request) error {
-	readable, err := s.readableRepoIDs(r.Context())
+	out, err := s.listPRsFor(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("repo"))
 	if err != nil {
 		return err
+	}
+	return ok(w, out)
+}
+
+// listPRsFor lists PRs the caller can read. state "" or "all" means any state.
+func (s *Server) listPRsFor(ctx context.Context, state, repoName string) ([]PR, error) {
+	readable, err := s.readableRepoIDs(ctx)
+	if err != nil {
+		return nil, err
 	}
 	q := `SELECT ` + prCols + `, p.repo_id,
 		(SELECT COUNT(*) FROM comments c WHERE c.pr_id=p.id),
@@ -117,21 +136,21 @@ func (s *Server) listPRs(w http.ResponseWriter, r *http.Request) error {
 		FROM prs p JOIN repos r ON r.id=p.repo_id`
 	var args []any
 	var where []string
-	if st := r.URL.Query().Get("state"); st != "" && st != "all" {
+	if state != "" && state != "all" {
 		where = append(where, "p.state=?")
-		args = append(args, st)
+		args = append(args, state)
 	}
-	if repo := r.URL.Query().Get("repo"); repo != "" {
+	if repoName != "" {
 		where = append(where, "r.name=?")
-		args = append(args, repo)
+		args = append(args, repoName)
 	}
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
 	q += " ORDER BY p.updated_at DESC LIMIT 500"
-	rows, err := s.DB.QueryContext(r.Context(), q, args...)
+	rows, err := s.DB.QueryContext(ctx, q, args...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 	out := []PR{}
@@ -141,7 +160,7 @@ func (s *Server) listPRs(w http.ResponseWriter, r *http.Request) error {
 		var meta string
 		st := &PRStats{}
 		if err := rows.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &meta, &repoID, &st.Comments, &st.Media); err != nil {
-			return err
+			return nil, err
 		}
 		p.Meta = parseMeta(meta)
 		if readable != nil && !readable[repoID] {
@@ -151,73 +170,83 @@ func (s *Server) listPRs(w http.ResponseWriter, r *http.Request) error {
 		p.Body = ""
 		out = append(out, p)
 	}
-	return ok(w, out)
+	return out, rows.Err()
+}
+
+type createPRIn struct {
+	Repo      string   `json:"repo"`
+	Title     string   `json:"title"`
+	Body      string   `json:"body"`
+	BaseRef   string   `json:"baseRef"`
+	HeadRef   string   `json:"headRef"`
+	Publish   bool     `json:"publish"`
+	Draft     bool     `json:"draft"`
+	Reviewers []string `json:"reviewers"`
+	Assignees []string `json:"assignees"`
+	Labels    []string `json:"labels"`
 }
 
 func (s *Server) createPR(w http.ResponseWriter, r *http.Request) error {
-	var in struct {
-		Repo      string   `json:"repo"`
-		Title     string   `json:"title"`
-		Body      string   `json:"body"`
-		BaseRef   string   `json:"baseRef"`
-		HeadRef   string   `json:"headRef"`
-		Publish   bool     `json:"publish"`
-		Draft     bool     `json:"draft"`
-		Reviewers []string `json:"reviewers"`
-		Assignees []string `json:"assignees"`
-		Labels    []string `json:"labels"`
-	}
+	var in createPRIn
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	if in.Repo == "" || in.HeadRef == "" || strings.TrimSpace(in.Title) == "" {
-		return errf(400, "repo, title and headRef are required")
-	}
-	repo, err := s.loadRepo(r.Context(), "name=?", in.Repo)
+	p, err := s.createPRFor(r.Context(), in)
 	if err != nil {
-		return errf(404, "repo %q not found", in.Repo)
-	}
-	if err := s.canWrite(r.Context(), repo); err != nil {
 		return err
+	}
+	return writeJSON(w, http.StatusCreated, p)
+}
+
+func (s *Server) createPRFor(ctx context.Context, in createPRIn) (PR, error) {
+	if in.Repo == "" || in.HeadRef == "" || strings.TrimSpace(in.Title) == "" {
+		return PR{}, errf(400, "repo, title and headRef are required")
+	}
+	repo, err := s.loadRepo(ctx, "name=?", in.Repo)
+	if err != nil {
+		return PR{}, errf(404, "repo %q not found", in.Repo)
+	}
+	if err := s.canWrite(ctx, repo); err != nil {
+		return PR{}, err
 	}
 	if in.BaseRef == "" {
 		in.BaseRef = "main"
 	}
-	if err := s.fetch(r.Context(), repo); err != nil {
-		return err
+	if err := s.fetch(ctx, repo); err != nil {
+		return PR{}, err
 	}
 	m, err := s.mirror(repo)
 	if err != nil {
-		return err
+		return PR{}, err
 	}
 	for _, ref := range []string{in.BaseRef, in.HeadRef} {
-		if _, err := m.ResolveRef(r.Context(), ref); err != nil {
-			return errf(400, "branch %q not found; push it first", ref)
+		if _, err := m.ResolveRef(ctx, ref); err != nil {
+			return PR{}, errf(400, "branch %q not found; push it first", ref)
 		}
 	}
-	res, err := s.DB.ExecContext(r.Context(), `INSERT INTO prs(repo_id, title, body, author, base_ref, head_ref) VALUES(?,?,?,?,?,?)`,
-		repo.ID, in.Title, in.Body, s.user(r), in.BaseRef, in.HeadRef)
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO prs(repo_id, title, body, author, base_ref, head_ref) VALUES(?,?,?,?,?,?)`,
+		repo.ID, in.Title, in.Body, userOf(ctx), in.BaseRef, in.HeadRef)
 	if err != nil {
-		return err
+		return PR{}, err
 	}
 	id, _ := res.LastInsertId()
-	if _, err := s.refresh(r.Context(), id, false); err != nil {
-		return err
+	if _, err := s.refresh(ctx, id, false); err != nil {
+		return PR{}, err
 	}
 	if in.Publish {
-		if err := s.publish(r.Context(), id, in.Draft); err != nil {
-			return errf(502, "PR saved in Lens (id %d) but GitHub publish failed: %v", id, err)
+		if err := s.publish(ctx, id, in.Draft); err != nil {
+			return PR{}, errf(502, "PR saved in Lens (id %d) but GitHub publish failed: %v", id, err)
 		}
-		if err := s.applyInitialMeta(r.Context(), id, in.Reviewers, in.Assignees, in.Labels); err != nil {
-			return errf(502, "PR opened, but setting reviewers/labels failed: %v", err)
+		if err := s.applyInitialMeta(ctx, id, in.Reviewers, in.Assignees, in.Labels); err != nil {
+			return PR{}, errf(502, "PR opened, but setting reviewers/labels failed: %v", err)
 		}
 	}
-	p, _, err := s.loadPR(r.Context(), id)
+	p, _, err := s.loadPR(ctx, id)
 	if err != nil {
-		return err
+		return PR{}, err
 	}
 	s.Events.Publish(Event{Type: "pr", PR: id})
-	return writeJSON(w, http.StatusCreated, p)
+	return p, nil
 }
 
 func (s *Server) getPR(w http.ResponseWriter, r *http.Request) error {

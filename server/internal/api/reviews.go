@@ -65,66 +65,74 @@ func (s *Server) submitReview(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	state := map[string]string{"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}[in.Event]
-	if state == "" {
-		return errf(400, "event must be APPROVE, REQUEST_CHANGES or COMMENT")
-	}
-	if in.Event == "REQUEST_CHANGES" && strings.TrimSpace(in.Body) == "" {
-		return errf(400, "explain what needs to change")
-	}
-	user := s.user(r)
-	if user == p.Author && in.Event != "COMMENT" {
-		return errf(400, "you can't approve or request changes on your own PR")
-	}
-	rows, err := s.DB.QueryContext(r.Context(), `SELECT `+commentCols+` FROM comments WHERE pr_id=? AND author=? AND pending=1 ORDER BY id`, p.ID, user)
+	rv, err := s.submitReviewFor(r.Context(), p, repo, in.Event, in.Body)
 	if err != nil {
 		return err
+	}
+	return writeJSON(w, http.StatusCreated, rv)
+}
+
+func (s *Server) submitReviewFor(ctx context.Context, p PR, repo Repo, event, body string) (Review, error) {
+	state := map[string]string{"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}[event]
+	if state == "" {
+		return Review{}, errf(400, "event must be APPROVE, REQUEST_CHANGES or COMMENT")
+	}
+	if event == "REQUEST_CHANGES" && strings.TrimSpace(body) == "" {
+		return Review{}, errf(400, "explain what needs to change")
+	}
+	user := userOf(ctx)
+	if user == p.Author && event != "COMMENT" {
+		return Review{}, errf(400, "you can't approve or request changes on your own PR")
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+commentCols+` FROM comments WHERE pr_id=? AND author=? AND pending=1 ORDER BY id`, p.ID, user)
+	if err != nil {
+		return Review{}, err
 	}
 	var pending []Comment
 	for rows.Next() {
 		c, err := scanComment(rows)
 		if err != nil {
 			rows.Close()
-			return err
+			return Review{}, err
 		}
 		pending = append(pending, c)
 	}
 	rows.Close()
-	if in.Event == "COMMENT" && strings.TrimSpace(in.Body) == "" && len(pending) == 0 {
-		return errf(400, "nothing to submit")
+	if event == "COMMENT" && strings.TrimSpace(body) == "" && len(pending) == 0 {
+		return Review{}, errf(400, "nothing to submit")
 	}
 
-	rv := Review{Author: user, State: state, Body: in.Body, CommitSHA: p.HeadSHA}
-	if s.hasGH(r.Context(), repo) && p.GitHubNumber > 0 {
-		if err := s.submitToGitHub(r.Context(), p, repo, in.Event, in.Body, pending, &rv); err != nil {
-			return errf(502, "GitHub rejected the review: %v", err)
+	rv := Review{Author: user, State: state, Body: body, CommitSHA: p.HeadSHA}
+	if s.hasGH(ctx, repo) && p.GitHubNumber > 0 {
+		if err := s.submitToGitHub(ctx, p, repo, event, body, pending, &rv); err != nil {
+			return Review{}, errf(502, "GitHub rejected the review: %v", err)
 		}
 	}
-	tx, err := s.DB.BeginTx(r.Context(), nil)
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return Review{}, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(r.Context(), `INSERT INTO pr_reviews(pr_id, author, state, body, commit_sha, github_id, github_url) VALUES(?,?,?,?,?,?,?)`,
-		p.ID, user, state, in.Body, p.HeadSHA, rv.ID, rv.GitHubURL)
+	res, err := tx.ExecContext(ctx, `INSERT INTO pr_reviews(pr_id, author, state, body, commit_sha, github_id, github_url) VALUES(?,?,?,?,?,?,?)`,
+		p.ID, user, state, body, p.HeadSHA, rv.ID, rv.GitHubURL)
 	if err != nil {
-		return err
+		return Review{}, err
 	}
-	if _, err := tx.ExecContext(r.Context(), `UPDATE comments SET pending=0, commit_sha=? WHERE pr_id=? AND author=? AND pending=1 AND github_id=0`, p.HeadSHA, p.ID, user); err != nil {
-		return err
+	if _, err := tx.ExecContext(ctx, `UPDATE comments SET pending=0, commit_sha=? WHERE pr_id=? AND author=? AND pending=1 AND github_id=0`, p.HeadSHA, p.ID, user); err != nil {
+		return Review{}, err
 	}
 	// A verdict also records the head as reviewed, powering "changes since your review".
-	if _, err := tx.ExecContext(r.Context(), `INSERT INTO reviews(pr_id, user, head_sha) VALUES(?,?,?)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO reviews(pr_id, user, head_sha) VALUES(?,?,?)
 		ON CONFLICT(pr_id, user) DO UPDATE SET head_sha=excluded.head_sha, at=strftime('%Y-%m-%dT%H:%M:%SZ','now')`, p.ID, user, p.HeadSHA); err != nil {
-		return err
+		return Review{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return Review{}, err
 	}
 	rv.ID, _ = res.LastInsertId()
 	s.Events.Publish(Event{Type: "comments", PR: p.ID})
 	s.Events.Publish(Event{Type: "pr", PR: p.ID})
-	return writeJSON(w, http.StatusCreated, rv)
+	return rv, nil
 }
 
 func (s *Server) submitToGitHub(ctx context.Context, p PR, repo Repo, event, body string, pending []Comment, rv *Review) error {
