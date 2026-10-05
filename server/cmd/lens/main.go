@@ -23,6 +23,7 @@ import (
 	"github.com/Pedro-Revez-Silva/lens/server/internal/db"
 	"github.com/Pedro-Revez-Silva/lens/server/internal/diff"
 	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
+	"github.com/Pedro-Revez-Silva/lens/server/internal/logx"
 	"github.com/Pedro-Revez-Silva/lens/server/internal/media"
 	"github.com/Pedro-Revez-Silva/lens/server/internal/storage"
 )
@@ -40,7 +41,7 @@ const usage = `Usage:
 `
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	slog.SetDefault(logx.New(os.Stderr, os.Getenv("LENS_LOG_FORMAT"), logx.ParseLevel(os.Getenv("LENS_LOG_LEVEL"))))
 	if len(os.Args) > 1 {
 		var err error
 		switch os.Args[1] {
@@ -146,7 +147,7 @@ func run() error {
 	mux.Handle("/readyz", routes)
 	mux.Handle("/", spa(env("LENS_WEB_DIR", "./web/dist")))
 
-	hs := &http.Server{Addr: addr, Handler: logRequests(mux), ReadHeaderTimeout: 10 * time.Second}
+	hs := &http.Server{Addr: addr, Handler: logx.Middleware(mux, logPath), ReadHeaderTimeout: 10 * time.Second}
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -310,25 +311,9 @@ func spa(dir string) http.Handler {
 	})
 }
 
-type statusWriter struct {
-	http.ResponseWriter
-	code int
-}
-
-func (w *statusWriter) WriteHeader(c int) { w.code = c; w.ResponseWriter.WriteHeader(c) }
-func (w *statusWriter) Flush() {
-	if f, ok := w.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
-}
-
-func logRequests(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		sw := &statusWriter{ResponseWriter: w, code: 200}
-		h.ServeHTTP(sw, r)
-		if r.URL.Path != "/api/events" && (strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/webhooks/")) {
-			slog.Info("http", "method", r.Method, "path", r.URL.Path, "status", sw.code, "dur", time.Since(start).Round(time.Millisecond))
-		}
-	})
+// logPath limits request logs to API traffic; static assets and the long-lived event
+// stream would drown it out.
+func logPath(p string) bool {
+	return p != "/api/events" && (strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/webhooks/") ||
+		strings.HasPrefix(p, "/auth/") || strings.HasPrefix(p, "/setup") || p == "/mcp")
 }

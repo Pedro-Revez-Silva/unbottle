@@ -47,7 +47,7 @@ func (s *Server) getTranscript(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) serveCaptions(w http.ResponseWriter, r *http.Request, mid int64) {
 	segs, err := s.transcript(r.Context(), mid)
 	if err != nil {
-		writeErr(w, err)
+		writeErr(w, r, err)
 		return
 	}
 	if len(segs) == 0 {

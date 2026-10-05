@@ -50,7 +50,7 @@ func (s *Server) Routes() http.Handler {
 	h := func(pattern string, fn func(w http.ResponseWriter, r *http.Request) error) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			if err := fn(w, r); err != nil {
-				writeErr(w, err)
+				writeErr(w, r, err)
 			}
 		})
 	}
@@ -139,11 +139,11 @@ func (s *Server) requireUser(next http.Handler) http.Handler {
 				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error(), "signIn": "/auth/login"})
 				return
 			}
-			writeErr(w, errf(http.StatusUnauthorized, "%v", err))
+			writeErr(w, r, errf(http.StatusUnauthorized, "%v", err))
 			return
 		}
 		if !auth.CheckCSRF(r, id) {
-			writeErr(w, errf(http.StatusForbidden, "missing or invalid CSRF token"))
+			writeErr(w, r, errf(http.StatusForbidden, "missing or invalid CSRF token"))
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
@@ -196,7 +196,7 @@ func errf(code int, format string, a ...any) error {
 	return &httpError{code, fmt.Sprintf(format, a...)}
 }
 
-func writeErr(w http.ResponseWriter, err error) {
+func writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	var he *httpError
 	code := http.StatusInternalServerError
 	msg := err.Error()
@@ -208,7 +208,7 @@ func writeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, context.Canceled):
 		return
 	default:
-		slog.Error("request failed", "err", err)
+		slog.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "err", err)
 	}
 	writeJSON(w, code, map[string]string{"error": msg})
 }

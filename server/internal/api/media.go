@@ -770,16 +770,16 @@ func (s *Server) setChapters(ctx context.Context, prID, mid int64, in []Chapter)
 func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 	mid, err := pathID(r, "mid")
 	if err != nil {
-		writeErr(w, err)
+		writeErr(w, r, err)
 		return
 	}
 	var key, poster, before, ct, kind string
 	if err := s.DB.QueryRowContext(r.Context(), `SELECT object_key, poster_key, before_key, content_type, kind FROM media WHERE id=?`, mid).Scan(&key, &poster, &before, &ct, &kind); err != nil {
-		writeErr(w, err)
+		writeErr(w, r, err)
 		return
 	}
 	if _, err := s.mediaPR(r, mid); err != nil {
-		writeErr(w, err)
+		writeErr(w, r, err)
 		return
 	}
 	if r.PathValue("variant") == "captions.vtt" {
