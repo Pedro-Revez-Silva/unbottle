@@ -1,8 +1,10 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -10,22 +12,30 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Pedro-Revez-Silva/lens/server/internal/storage"
 )
 
 // Processor turns uploaded videos into a web-friendly MP4 (H.264, faststart),
-// a poster frame and a short GIF preview for the GitHub PR body.
+// a poster frame and a short GIF preview for the GitHub PR body, then transcribes the
+// audio when TranscribeCmd is set.
 // The media table doubles as the job queue: rows in "processing" are resumed on start.
 type Processor struct {
 	DB      *sql.DB
-	Store   *storage.Store
+	Store   storage.Store
 	WorkDir string
 	OnDone  func(prID, mediaID int64, ok bool)
-	queue   chan int64
+	// OnPlayable is called when a video is ready to play but still being transcribed.
+	OnPlayable func(mediaID int64)
+	// TranscribeCmd is a shell command template run on 16 kHz mono WAV audio. {in} is the
+	// WAV file, {out} an output path without extension and {dir} its directory. It must
+	// write a .vtt, .srt or whisper .json file next to {out} (or print VTT/SRT to stdout).
+	TranscribeCmd string
+	queue         chan int64
 }
 
-func NewProcessor(db *sql.DB, st *storage.Store, workDir string) *Processor {
+func NewProcessor(db *sql.DB, st storage.Store, workDir string) *Processor {
 	return &Processor{DB: db, Store: st, WorkDir: workDir, queue: make(chan int64, 256)}
 }
 
@@ -51,7 +61,7 @@ func (p *Processor) Start(ctx context.Context, workers int) {
 			}
 		}()
 	}
-	rows, err := p.DB.Query(`SELECT id FROM media WHERE status='processing'`)
+	rows, err := p.DB.Query(`SELECT id FROM media WHERE status='processing' OR transcript_status='processing'`)
 	if err != nil {
 		return
 	}
@@ -73,8 +83,9 @@ func (p *Processor) Enqueue(id int64) {
 }
 
 func (p *Processor) process(ctx context.Context, id int64) error {
-	var key, kind string
-	if err := p.DB.QueryRow(`SELECT object_key, kind FROM media WHERE id=?`, id).Scan(&key, &kind); err != nil {
+	var key, kind, status string
+	var dur float64
+	if err := p.DB.QueryRow(`SELECT object_key, kind, status, duration FROM media WHERE id=?`, id).Scan(&key, &kind, &status, &dur); err != nil {
 		return err
 	}
 	dir, err := os.MkdirTemp(p.WorkDir, fmt.Sprintf("media-%d-", id))
@@ -91,8 +102,12 @@ func (p *Processor) process(ctx context.Context, id int64) error {
 		_, err := p.DB.Exec(`UPDATE media SET status='ready' WHERE id=?`, id)
 		return err
 	}
+	if status == "ready" {
+		// Already transcoded; only the transcript is outstanding (e.g. after a restart).
+		return p.storeTranscript(ctx, id, dir, src, dur)
+	}
 
-	dur := probeDuration(ctx, src)
+	dur = probeDuration(ctx, src)
 	base := strings.TrimSuffix(key, filepath.Ext(key))
 	web := filepath.Join(dir, "web.mp4")
 	poster := filepath.Join(dir, "poster.jpg")
@@ -122,9 +137,120 @@ func (p *Processor) process(ctx context.Context, id int64) error {
 		}
 	}
 	st, _ := os.Stat(web)
-	_, err = p.DB.Exec(`UPDATE media SET status='ready', error='', object_key=?, content_type='video/mp4', size=?, poster_key=?, duration=? WHERE id=?`,
-		webKey, st.Size(), posterKey, dur, id)
-	return err
+	tstatus := ""
+	if p.TranscribeCmd != "" {
+		tstatus = "processing"
+	}
+	if _, err := p.DB.Exec(`UPDATE media SET status='ready', error='', object_key=?, content_type='video/mp4', size=?, poster_key=?, duration=?, transcript_status=? WHERE id=?`,
+		webKey, st.Size(), posterKey, dur, tstatus, id); err != nil {
+		return err
+	}
+	// The video is playable now; the transcript follows. A failed transcript doesn't fail
+	// the video; it is recorded alongside it.
+	if p.TranscribeCmd != "" {
+		if p.OnPlayable != nil {
+			p.OnPlayable(id)
+		}
+		return p.storeTranscript(ctx, id, dir, web, dur)
+	}
+	return nil
+}
+
+func (p *Processor) storeTranscript(ctx context.Context, id int64, dir, video string, dur float64) error {
+	status, terr := "ready", ""
+	segs, err := p.transcribe(ctx, dir, video, dur)
+	switch {
+	case err != nil:
+		slog.Warn("transcription failed", "media", id, "err", err)
+		status, terr = "failed", err.Error()
+	case segs == nil:
+		status = "none"
+	}
+	return StoreTranscript(ctx, p.DB, id, segs, status, terr)
+}
+
+// transcribe extracts the audio as 16 kHz mono WAV (what whisper and most STT tools
+// expect) and runs TranscribeCmd on it. A video without audio yields no segments.
+func (p *Processor) transcribe(ctx context.Context, dir, video string, dur float64) ([]Segment, error) {
+	if !hasAudio(ctx, video) {
+		return nil, nil
+	}
+	wav := filepath.Join(dir, "audio.wav")
+	if err := ffmpeg(ctx, "-i", video, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav); err != nil {
+		return nil, fmt.Errorf("extract audio: %w", err)
+	}
+	segs, err := RunTranscriber(ctx, p.TranscribeCmd, wav, filepath.Join(dir, "transcript"), 10*time.Minute+time.Duration(dur*3)*time.Second)
+	if err == nil && segs == nil {
+		segs = []Segment{}
+	}
+	return segs, err
+}
+
+// RunTranscriber runs the command template on wav, writing into outDir, and parses the
+// transcript it produced.
+func RunTranscriber(ctx context.Context, tmpl, wav, outDir string, timeout time.Duration) ([]Segment, error) {
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return nil, err
+	}
+	out := filepath.Join(outDir, "transcript")
+	cmdline := strings.NewReplacer("{in}", shellQuote(wav), "{out}", shellQuote(out), "{dir}", shellQuote(outDir)).Replace(tmpl)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", cmdline)
+	cmd.Dir = outDir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if len(msg) > 500 {
+			msg = "…" + msg[len(msg)-500:]
+		}
+		return nil, fmt.Errorf("transcribe command: %v: %s", err, msg)
+	}
+	// outDir starts empty, so whatever transcript file the tool wrote there is the result,
+	// whichever naming convention it follows.
+	for _, ext := range []string{".vtt", ".srt", ".json"} {
+		if matches, _ := filepath.Glob(filepath.Join(outDir, "*"+ext)); len(matches) > 0 {
+			b, err := os.ReadFile(matches[0])
+			if err != nil {
+				return nil, err
+			}
+			return ParseTranscript(b)
+		}
+	}
+	if strings.Contains(stdout.String(), "-->") {
+		return ParseTranscript(stdout.Bytes())
+	}
+	return nil, errors.New("transcribe command wrote no .vtt, .srt or .json file")
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// StoreTranscript replaces a media item's transcript segments and records the outcome.
+func StoreTranscript(ctx context.Context, db *sql.DB, id int64, segs []Segment, status, errMsg string) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM transcript_segments WHERE media_id=?`, id); err != nil {
+		return err
+	}
+	for i, s := range segs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO transcript_segments(media_id, position, start_sec, end_sec, text) VALUES(?,?,?,?,?)`,
+			id, i, s.Start, s.End, s.Text); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE media SET transcript_status=?, transcript_error=? WHERE id=?`, status, errMsg, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func hasAudio(ctx context.Context, file string) bool {
+	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", file).Output()
+	return err == nil && strings.TrimSpace(string(out)) != ""
 }
 
 func probeDuration(ctx context.Context, file string) float64 {

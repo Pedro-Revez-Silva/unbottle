@@ -7,7 +7,8 @@ A PR review platform that sits on top of GitHub. Developers push to GitHub as us
 - **Big diffs**: Lens computes diffs itself from a git mirror. Nothing is truncated, and the virtualized viewer stays smooth at 100k+ lines.
 - **Review across force-pushes**: every head is pinned, so you can view "changes since your last review" even after history rewrites.
 - **Review and merge**: approve or request changes with batched pending comments, threaded replies, and resolution synced with GitHub. CI checks show in the header, and failing-check annotations appear on the exact diff lines. Merges pin the head you reviewed.
-- **Agent-friendly**: one call returns a PR's full context in walkthrough order, including review state and failing checks (`lens pr context <id>`).
+- **Media from CI**: CI uploads screenshots and recordings with an API token, tied to the commit they were made for and grouped per run. Before/after image comparisons are shown with a slider. Videos can be transcribed: captions, a clickable transcript, and search over what was said.
+- **Agent-friendly**: one call returns a PR's full context in walkthrough order, including review state, failing checks and video transcripts (`lens pr context <id>`).
 
 Status: proof of concept.
 
@@ -21,7 +22,7 @@ cli/      Go CLI (`lens`)
 
 ## Requirements
 
-Go 1.26+, Bun, `git`, `ffmpeg`/`ffprobe`, and an S3-compatible store (MinIO, Garage, SeaweedFS, R2, S3).
+Go 1.26+, Bun, `git`, `ffmpeg`/`ffprobe`, and an S3-compatible store (MinIO, Garage, SeaweedFS, R2, S3). Small setups can keep media on the local disk instead (`LENS_STORAGE_DIR`).
 
 ## Running locally
 
@@ -67,6 +68,8 @@ GitHub App permissions: Pull requests (read/write), Contents (read/write, to app
 | `LENS_GITHUB_API_URL` | github.com | GitHub Enterprise (or the fake below) REST base URL |
 | `LENS_WEBHOOK_SECRET` | – | Enables `POST /webhooks/github` (subscribe to push, pull_request, reviews, comments, check_run, status) |
 | `LENS_S3_ENDPOINT` / `_ACCESS_KEY` / `_SECRET_KEY` / `_BUCKET` / `_REGION` / `_SSL` | – / – / – / `lens` / `us-east-1` / `false` | Media storage |
+| `LENS_STORAGE_DIR` | – | Store media on the local filesystem instead of S3 (used when `LENS_S3_ENDPOINT` is unset) |
+| `LENS_TRANSCRIBE_CMD` | – | Speech-to-text command for video transcripts, e.g. `whisper-cli -m model.bin -ovtt -of {out} {in}` ([details](docs/ci-media.md#transcripts)) |
 
 ## Using it
 
@@ -75,6 +78,7 @@ lens repo add owner/repo                 # or a GitHub URL or a local path
 git push -u origin my-branch
 lens pr create                           # opens the PR in Lens and on GitHub
 lens media add 12 demo.mp4 -title "Walkthrough"
+lens media add -repo app -github-pr 34 -commit $SHA -group "playwright run 7" video.webm   # from CI
 lens diagram add 12 flow.json            # {"title": "...", "steps": [{"title", "caption", "source" (Mermaid), "filePath", "line"}]}
 lens pr context 12 > context.md          # for agents
 lens pr comment 12 -file a.go -line 3 -body "…" -pending   # add to your review
@@ -103,12 +107,19 @@ In the UI:
 - **Edit** in the walkthrough panel lets you drag files between sections.
 - **Record** in the media panel captures your screen and mic.
 - **Edit chapters** links moments in a video to the code currently on screen.
+- **Compare** in the media panel turns two attached images into a before/after slider.
+- Media uploaded with a group (one per CI run, say) is collapsed under the group name; click it to expand.
+
+### Media from CI
+
+CI uploads with an API token, by Lens PR id or by repository plus branch or GitHub PR number, using `curl` or `lens media add`. See [docs/ci-media.md](docs/ci-media.md) for the API, GitHub Actions examples (Playwright videos and screenshots), before/after comparisons, and transcription setup.
 
 ## How it works
 
 - **Diffs:** `git diff --find-renames` runs against a bare mirror and is parsed in a streaming pass (about 16 ms for 100k lines). Results are cached by commit pair. The client loads a manifest first and fetches hunk bodies lazily for whatever is on screen.
 - **Hunk IDs** are content hashes (file + changed lines), so viewed state and walkthrough assignments survive pushes that leave a hunk unchanged. When a push rewrites an assigned hunk, the file's new hunks take its place in the same section.
-- **Media:** uploads stream straight to S3. Videos are transcoded to H.264 MP4 with a poster frame and GIF preview, and are served through the API with Range support. HTML is served with a CSP sandbox and rendered in a sandboxed iframe. Media is flagged stale when the files it references change.
+- **Media:** uploads stream straight to S3 (or a local directory). Videos are transcoded to H.264 MP4 with a poster frame and GIF preview, and are served through the API with Range support. HTML is served with a CSP sandbox and rendered in a sandboxed iframe. Media is flagged stale when the files it references change after the commit it was made for.
+- **Transcripts:** when `LENS_TRANSCRIBE_CMD` is set, the processor extracts 16 kHz mono audio after transcoding, runs the command, and parses the VTT, SRT or whisper JSON it writes into timed segments. The segments are indexed with SQLite FTS5 and served as a WebVTT caption track.
 - **Reviews:** comments marked pending stay private until the reviewer submits a verdict. They are then posted as one GitHub review; any GitHub can't place on its diff are posted separately with a link. Replies use GitHub's reply endpoint, and resolving a thread calls GitHub's GraphQL `resolveReviewThread`. Checks are cached for 20 seconds and refreshed by `check_run`/`status` webhooks.
 - **GitHub:** Lens writes a managed block (summary, walkthrough outline, video preview, link back) into the PR body. Anything written outside that block is preserved. Comments are mirrored to GitHub as line comments when GitHub can place them; otherwise they're posted as conversation comments linking to the exact spot in Lens. Webhooks and "Pull from GitHub" import comments made on github.com.
 

@@ -1,7 +1,8 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { api, uploadMedia, type Chapter, type DiagramStep, type Media, type Section } from "../lib/api";
 import { bytes, clock } from "../lib/util";
+import { CompareSlider } from "./CompareSlider";
 import { DiagramPlayer } from "./DiagramPlayer";
 import type { Focus } from "./DiffView";
 import { VideoPlayer } from "./VideoPlayer";
@@ -19,7 +20,9 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
   const qc = useQueryClient();
   const [selected, setSelected] = useState<number | null>(null);
   const [follow, setFollow] = useState(true);
-  const [mode, setMode] = useState<"view" | "chapters" | "diagram" | "new-diagram">("view");
+  const [mode, setMode] = useState<"view" | "chapters" | "diagram" | "new-diagram" | "new-compare">("view");
+  const [openGroups, setOpenGroups] = useState<Set<string>>(new Set());
+  const [seekTo, setSeekTo] = useState<{ sec: number; nonce: number } | null>(null);
   const [uploads, setUploads] = useState<{ name: string; progress: number; error?: string }[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
   const invalidate = () => qc.invalidateQueries({ queryKey: ["media", prId] });
@@ -51,6 +54,26 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
   });
   const rebase = useMutation({ mutationFn: (id: number) => api.updateMedia(id, { rebase: true }), onSuccess: invalidate });
 
+  const select = (m: Media) => {
+    setSelected(m.id);
+    setSeekTo(null);
+    setMode("view");
+  };
+  const toggleGroup = (g: string) =>
+    setOpenGroups((s) => {
+      const n = new Set(s);
+      if (n.has(g)) n.delete(g);
+      else n.add(g);
+      return n;
+    });
+  const tab = (m: Media) => (
+    <button key={m.id} className={`media-tab ${current?.id === m.id ? "active" : ""}`} onClick={() => select(m)}>
+      {icon(m.kind)} {m.title}
+      {m.stale && <span className="warn-dot" title="Code changed since this was attached" />}
+    </button>
+  );
+  const images = media.filter((m) => m.kind === "image" && m.status === "ready");
+
   return (
     <div
       className="media-panel"
@@ -62,18 +85,31 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
       }}
     >
       <div className="media-tabs">
-        {media.map((m) => (
-          <button key={m.id} className={`media-tab ${current?.id === m.id ? "active" : ""}`} onClick={() => (setSelected(m.id), setMode("view"))}>
-            {icon(m.kind)} {m.title}
-            {m.stale && <span className="warn-dot" title="Code changed since this was attached" />}
-          </button>
-        ))}
+        {groupMedia(media).map((g) =>
+          "id" in g ? (
+            tab(g)
+          ) : (
+            <div key={`g:${g.name}`} className={`media-group ${openGroups.has(g.name) ? "open" : ""}`}>
+              <button
+                className={`media-tab group ${!openGroups.has(g.name) && g.items.some((m) => m.id === current?.id) ? "active" : ""}`}
+                aria-expanded={openGroups.has(g.name)}
+                onClick={() => toggleGroup(g.name)}
+                title={g.name}
+              >
+                {openGroups.has(g.name) ? "▾" : "▸"} {g.name} <span className="count">{g.items.length}</span>
+                {g.items.some((m) => m.stale) && <span className="warn-dot" title="Code changed since some of these were attached" />}
+              </button>
+              {openGroups.has(g.name) && <div className="media-group-items">{g.items.map(tab)}</div>}
+            </div>
+          ),
+        )}
         <div className="media-add">
           <button disabled={!storage} title={storage ? "" : "Configure S3 storage to enable uploads"} onClick={() => fileInput.current?.click()}>
             Upload
           </button>
           <Recorder disabled={!storage} onDone={(blob) => upload(blob, `recording-${new Date().toISOString().replace(/[:.]/g, "-")}.webm`)} />
           <button onClick={() => setMode("new-diagram")}>New diagram</button>
+          {images.length >= 2 && <button onClick={() => setMode("new-compare")}>Compare</button>}
           <input
             ref={fileInput}
             type="file"
@@ -95,6 +131,30 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
         </div>
       ))}
 
+      {media.some((m) => m.transcript === "ready") && (
+        <TranscriptSearch
+          prId={prId}
+          onPick={(mid, sec) => {
+            setSelected(mid);
+            setMode("view");
+            setSeekTo({ sec, nonce: Date.now() });
+          }}
+        />
+      )}
+
+      {mode === "new-compare" && (
+        <CompareEditor
+          images={images}
+          onCancel={() => setMode("view")}
+          onSave={async (before, after, title) => {
+            const m = await api.createCompare(prId, { before, after, title });
+            invalidate();
+            setSelected(m.id);
+            setMode("view");
+          }}
+        />
+      )}
+
       {mode === "new-diagram" && (
         <DiagramEditor
           sections={sections}
@@ -109,7 +169,7 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
         />
       )}
 
-      {mode !== "new-diagram" && !current && (
+      {mode !== "new-diagram" && mode !== "new-compare" && !current && (
         <div className="empty">
           <p>
             <strong>Show, don't tell.</strong> Record your screen, drop a video or image here, or build a step-by-step diagram.
@@ -119,7 +179,7 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
         </div>
       )}
 
-      {mode !== "new-diagram" && current && (
+      {mode !== "new-diagram" && mode !== "new-compare" && current && (
         <div className="media-body">
           {current.stale && (
             <div className="stale">
@@ -133,11 +193,14 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
           {current.status === "processing" && <div className="processing">Processing video… it will appear here when ready.</div>}
           {current.status === "failed" && <div className="warn">Processing failed: {current.error}</div>}
 
-          {current.kind === "video" && current.status === "ready" && mode !== "chapters" && <VideoPlayer media={current} follow={follow} onFocus={onFocus} />}
+          {current.kind === "video" && current.status === "ready" && mode !== "chapters" && (
+            <VideoPlayer key={current.id} media={current} follow={follow} onFocus={onFocus} seekTo={seekTo} />
+          )}
           {current.kind === "video" && current.status === "ready" && mode === "chapters" && (
             <ChapterEditor media={current} sections={sections} currentCode={currentCode} onDone={() => (setMode("view"), invalidate())} />
           )}
           {current.kind === "image" && current.url && <img className="media-img" src={current.url} alt={current.title} />}
+          {current.kind === "compare" && current.url && current.beforeUrl && <CompareSlider key={current.id} media={current} />}
           {current.kind === "html" && current.url && (
             // Served with a CSP sandbox header too; the iframe sandbox gives it an opaque origin.
             <iframe className="media-html" src={current.url} sandbox="allow-scripts" title={current.title} />
@@ -166,6 +229,8 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
             <span className="muted small">
               {current.size > 0 && bytes(current.size)}
               {current.duration > 0 && ` · ${clock(current.duration)}`}
+              {current.group && ` · ${current.group}`}
+              {current.headSha && ` · ${current.headSha.slice(0, 7)}`}
             </span>
             <span className="spacer" />
             {current.kind === "video" && current.status === "ready" && (
@@ -189,7 +254,103 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
 }
 
 function icon(kind: Media["kind"]) {
-  return { video: "▶", image: "▣", diagram: "◇", html: "⟨⟩" }[kind];
+  return { video: "▶", image: "▣", diagram: "◇", html: "⟨⟩", compare: "◧" }[kind];
+}
+
+type Group = { name: string; items: Media[] };
+
+// Ungrouped media stays in upload order; each group appears once, where its first item was.
+function groupMedia(media: Media[]): (Media | Group)[] {
+  const out: (Media | Group)[] = [];
+  const groups = new Map<string, Group>();
+  for (const m of media) {
+    if (!m.group) {
+      out.push(m);
+      continue;
+    }
+    let g = groups.get(m.group);
+    if (!g) {
+      g = { name: m.group, items: [] };
+      groups.set(m.group, g);
+      out.push(g);
+    }
+    g.items.push(m);
+  }
+  return out;
+}
+
+function TranscriptSearch({ prId, onPick }: { prId: number; onPick: (mediaId: number, sec: number) => void }) {
+  const [text, setText] = useState("");
+  const [q, setQ] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setQ(text.trim()), 250);
+    return () => clearTimeout(t);
+  }, [text]);
+  const hits = useQuery({ queryKey: ["media-search", prId, q], queryFn: () => api.searchMedia(prId, q), enabled: q !== "" });
+  return (
+    <div className="transcript-search">
+      <input type="search" placeholder="Search what was said in videos…" value={text} onChange={(e) => setText(e.target.value)} />
+      {q !== "" && hits.data && (
+        <ul className="search-hits">
+          {hits.data.length === 0 && <li className="muted small">No matches</li>}
+          {hits.data.map((h, i) => (
+            <li key={i} onClick={() => onPick(h.mediaId, h.start)}>
+              <span className="muted">
+                {h.title} · {clock(h.start)}
+              </span>{" "}
+              {h.text}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function CompareEditor({
+  images,
+  onSave,
+  onCancel,
+}: {
+  images: Media[];
+  onSave: (before: number, after: number, title: string) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [before, setBefore] = useState(images[0].id);
+  const [after, setAfter] = useState(images[1].id);
+  const [title, setTitle] = useState("");
+  const [error, setError] = useState("");
+  const pick = (value: number, set: (n: number) => void, label: string) => (
+    <label className="row">
+      <span className="muted small">{label}</span>
+      <select value={value} onChange={(e) => set(Number(e.target.value))}>
+        {images.map((m) => (
+          <option key={m.id} value={m.id}>
+            {m.group ? `${m.group} / ` : ""}
+            {m.title}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  return (
+    <div className="compare-editor">
+      <input className="title-input" placeholder="Title (optional)" value={title} onChange={(e) => setTitle(e.target.value)} />
+      {pick(before, setBefore, "Before")}
+      {pick(after, setAfter, "After")}
+      {error && <p className="warn small">{error}</p>}
+      <div className="row-end">
+        <button onClick={onCancel}>Cancel</button>
+        <button
+          className="primary"
+          disabled={before === after}
+          onClick={() => onSave(before, after, title).catch((e) => setError(String((e as Error).message)))}
+        >
+          Create comparison
+        </button>
+      </div>
+    </div>
+  );
 }
 
 // Records screen (+ optional mic) in the browser and uploads the result as a walkthrough video.

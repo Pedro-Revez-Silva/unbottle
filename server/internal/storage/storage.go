@@ -4,13 +4,34 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
-// Store is any S3-compatible object store (MinIO, Garage, SeaweedFS, R2, AWS S3).
-type Store struct {
+// Store holds media objects. S3 is the normal backend; Dir keeps objects on the local
+// filesystem for tiny self-hosted setups and tests.
+type Store interface {
+	Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) error
+	PutFile(ctx context.Context, key, file, contentType string) error
+	GetFile(ctx context.Context, key, file string) error
+	// Open returns a seekable object, so http.ServeContent can serve Range requests for video seeking.
+	Open(ctx context.Context, key string) (Object, Info, error)
+	Stat(ctx context.Context, key string) (Info, error)
+}
+
+type Object interface {
+	io.ReadSeekCloser
+}
+
+type Info struct {
+	Size         int64
+	LastModified time.Time
+}
+
+// S3 is any S3-compatible object store (MinIO, Garage, SeaweedFS, R2, AWS S3).
+type S3 struct {
 	c      *minio.Client
 	bucket string
 }
@@ -24,7 +45,7 @@ type Config struct {
 	UseSSL    bool
 }
 
-func New(ctx context.Context, cfg Config) (*Store, error) {
+func New(ctx context.Context, cfg Config) (*S3, error) {
 	c, err := minio.New(cfg.Endpoint, &minio.Options{
 		Creds:  credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
 		Secure: cfg.UseSSL,
@@ -42,37 +63,40 @@ func New(ctx context.Context, cfg Config) (*Store, error) {
 			return nil, fmt.Errorf("create bucket: %w", err)
 		}
 	}
-	return &Store{c: c, bucket: cfg.Bucket}, nil
+	return &S3{c: c, bucket: cfg.Bucket}, nil
 }
 
-func (s *Store) Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
+func (s *S3) Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
 	_, err := s.c.PutObject(ctx, s.bucket, key, r, size, minio.PutObjectOptions{ContentType: contentType})
 	return err
 }
 
-func (s *Store) PutFile(ctx context.Context, key, file, contentType string) error {
+func (s *S3) PutFile(ctx context.Context, key, file, contentType string) error {
 	_, err := s.c.FPutObject(ctx, s.bucket, key, file, minio.PutObjectOptions{ContentType: contentType})
 	return err
 }
 
-func (s *Store) GetFile(ctx context.Context, key, file string) error {
+func (s *S3) GetFile(ctx context.Context, key, file string) error {
 	return s.c.FGetObject(ctx, s.bucket, key, file, minio.GetObjectOptions{})
 }
 
-// Open returns a seekable object, so http.ServeContent can serve Range requests for video seeking.
-func (s *Store) Open(ctx context.Context, key string) (*minio.Object, minio.ObjectInfo, error) {
+func (s *S3) Open(ctx context.Context, key string) (Object, Info, error) {
 	obj, err := s.c.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
 	if err != nil {
-		return nil, minio.ObjectInfo{}, err
+		return nil, Info{}, err
 	}
 	info, err := obj.Stat()
 	if err != nil {
 		obj.Close()
-		return nil, minio.ObjectInfo{}, err
+		return nil, Info{}, err
 	}
-	return obj, info, nil
+	return obj, Info{Size: info.Size, LastModified: info.LastModified}, nil
 }
 
-func (s *Store) Stat(ctx context.Context, key string) (minio.ObjectInfo, error) {
-	return s.c.StatObject(ctx, s.bucket, key, minio.StatObjectOptions{})
+func (s *S3) Stat(ctx context.Context, key string) (Info, error) {
+	info, err := s.c.StatObject(ctx, s.bucket, key, minio.StatObjectOptions{})
+	if err != nil {
+		return Info{}, err
+	}
+	return Info{Size: info.Size, LastModified: info.LastModified}, nil
 }

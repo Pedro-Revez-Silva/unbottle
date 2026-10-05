@@ -131,7 +131,7 @@ export type DiagramStep = {
 
 export type Media = {
   id: number;
-  kind: "video" | "image" | "diagram" | "html";
+  kind: "video" | "image" | "diagram" | "html" | "compare";
   title: string;
   contentType: string;
   size: number;
@@ -141,12 +141,20 @@ export type Media = {
   headSha: string;
   url?: string;
   posterUrl?: string;
+  beforeUrl?: string;
+  group?: string;
+  transcript?: "processing" | "none" | "ready" | "failed";
+  transcriptError?: string;
+  captionsUrl?: string;
   diagram?: { steps: DiagramStep[] };
   chapters: Chapter[];
   stale: boolean;
   staleFiles?: string[];
   createdAt: string;
 };
+
+export type TranscriptSegment = { start: number; end: number; text: string };
+export type TranscriptHit = { mediaId: number; title: string; start: number; end: number; text: string };
 
 export type Review = { id: number; author: string; state: string; body?: string; commitSha: string; githubUrl?: string; submittedAt: string };
 export type Annotation = { path: string; startLine: number; endLine: number; level: "notice" | "warning" | "failure"; title?: string; message: string };
@@ -314,6 +322,10 @@ export const api = {
     req<Media>("PATCH", `/api/media/${mid}`, body),
   deleteMedia: (mid: number) => req<void>("DELETE", `/api/media/${mid}`),
   setChapters: (mid: number, chapters: Chapter[]) => req<Media>("PUT", `/api/media/${mid}/chapters`, chapters),
+  transcript: (mid: number) => req<TranscriptSegment[]>("GET", `/api/media/${mid}/transcript`),
+  searchMedia: (id: number, text: string) => req<TranscriptHit[]>("GET", `/api/prs/${id}/media/search${q({ q: text })}`),
+  createCompare: (id: number, body: { before: number; after: number; title?: string; group?: string }) =>
+    req<Media>("POST", `/api/prs/${id}/compare`, body),
 };
 
 // Uploads use XHR for progress events, which fetch() still lacks for request bodies.

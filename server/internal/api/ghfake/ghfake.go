@@ -26,6 +26,16 @@ func (f *Fake) SetHead(sha string) {
 	f.mu.Unlock()
 }
 
+// AddPR simulates a PR opened on github.com rather than through Lens.
+func (f *Fake) AddPR(head, base, sha, author string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := len(f.prs) + 1
+	f.prs[n] = map[string]any{"number": n, "html_url": fmt.Sprintf("https://github.test/o/r/pull/%d", n), "title": "PR " + head, "body": "",
+		"state": "open", "user": map[string]any{"login": author}, "base": map[string]any{"ref": base}, "head": map[string]any{"ref": head, "sha": sha}}
+	return n
+}
+
 func (f *Fake) PR(n int) map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -302,10 +312,23 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.prs[n] = pr
 		w.WriteHeader(201)
 		send(pr)
+	case r.Method == "GET" && len(parts) == 4 && parts[3] == "pulls":
+		out := []any{}
+		for n := 1; n <= len(f.prs); n++ {
+			if f.prs[n]["state"] == "open" {
+				out = append(out, f.prs[n])
+			}
+		}
+		send(out)
 	case len(parts) == 5 && parts[3] == "pulls" && (r.Method == "GET" || r.Method == "PATCH"):
 		var n int
 		fmt.Sscan(parts[4], &n)
-		pr := f.prs[n]
+		pr, ok := f.prs[n]
+		if !ok {
+			w.WriteHeader(404)
+			send(map[string]any{"message": "Not Found"})
+			return
+		}
 		for k, v := range in {
 			if k == "base" {
 				ref := v

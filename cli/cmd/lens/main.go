@@ -33,7 +33,8 @@ Usage:
   lens pr review <id> -approve | -request-changes | -comment [-body B]
   lens pr status <id>                       reviews, checks and merge blockers
   lens pr merge <id> [-method squash|merge|rebase] [-auto | -disable-auto]
-  lens media add <id> <file>... [-title T]  upload videos, images or HTML
+  lens media add <id> <file>... [-title T] [-group G] [-commit SHA]   upload videos, images or HTML
+  lens media add -repo R -branch B|-github-pr N [-commit SHA] [-group G] <file>...   from CI
   lens diagram add <id> <steps.json>        add an animated diagram ({"title":..., "steps":[...]})
   lens repo add <owner/repo | url | path>
   lens auth login | logout | status         sign in through GitHub in your browser
@@ -484,15 +485,19 @@ func prMerge(args []string) error {
 	return nil
 }
 
+// mediaAdd uploads to a Lens PR by id, or (for CI, which doesn't know the id) to the PR
+// for a branch or GitHub PR number in a repository.
 func mediaAdd(args []string) error {
-	id, rest, err := idArg(args, "media add")
-	if err != nil {
-		return err
-	}
 	fs := flag.NewFlagSet("media add", flag.ExitOnError)
 	title := fs.String("title", "", "title (default: file name)")
+	group := fs.String("group", "", `group uploads together, e.g. "playwright run 123"`)
+	commit := fs.String("commit", "", "commit the media was produced for (default: the PR head)")
+	repoName := fs.String("repo", "", "Lens repository name (instead of a PR id)")
+	branch := fs.String("branch", "", "with -repo: the PR's head branch")
+	ghPR := fs.Int("github-pr", 0, "with -repo: the GitHub PR number")
 	var files []string
-	// Allow flags before or after file names.
+	// Allow flags before or after the PR id and file names.
+	rest := args
 	for len(rest) > 0 {
 		fs.Parse(rest)
 		rest = fs.Args()
@@ -501,11 +506,39 @@ func mediaAdd(args []string) error {
 			rest = rest[1:]
 		}
 	}
+	var path string
+	q := url.Values{}
+	if *repoName != "" {
+		switch {
+		case *ghPR > 0:
+			q.Set("pr", strconv.Itoa(*ghPR))
+		case *branch != "":
+			q.Set("branch", *branch)
+		default:
+			return errors.New("-repo needs -branch or -github-pr")
+		}
+		path = "/api/repos/" + url.PathEscape(*repoName) + "/media"
+	} else {
+		if len(files) == 0 {
+			return errors.New("usage: lens media add <id> <file>... | lens media add -repo R -branch B|-github-pr N <file>...")
+		}
+		if _, err := strconv.Atoi(files[0]); err != nil {
+			return fmt.Errorf("invalid PR id %q (or pass -repo with -branch or -github-pr)", files[0])
+		}
+		path = "/api/prs/" + files[0] + "/media"
+		files = files[1:]
+	}
+	if *commit != "" {
+		q.Set("commit", *commit)
+	}
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
 	if len(files) == 0 {
-		return errors.New("usage: lens media add <id> <file>...")
+		return errors.New("no files to upload")
 	}
 	for _, f := range files {
-		if err := upload(id, f, *title); err != nil {
+		if err := upload(path, f, *title, *group); err != nil {
 			return fmt.Errorf("%s: %w", f, err)
 		}
 	}
@@ -513,8 +546,8 @@ func mediaAdd(args []string) error {
 }
 
 // upload streams the file through a pipe so large recordings never sit in memory.
-func upload(id, path, title string) error {
-	f, err := os.Open(path)
+func upload(path, file, title, group string) error {
+	f, err := os.Open(file)
 	if err != nil {
 		return err
 	}
@@ -525,7 +558,10 @@ func upload(id, path, title string) error {
 		if title != "" {
 			mw.WriteField("title", title)
 		}
-		part, err := mw.CreateFormFile("file", filepath.Base(path))
+		if group != "" {
+			mw.WriteField("group", group)
+		}
+		part, err := mw.CreateFormFile("file", filepath.Base(file))
 		if err == nil {
 			_, err = io.Copy(part, f)
 		}
@@ -534,7 +570,7 @@ func upload(id, path, title string) error {
 		}
 		pw.CloseWithError(err)
 	}()
-	resp, err := do("POST", "/api/prs/"+id+"/media", pr, mw.FormDataContentType())
+	resp, err := do("POST", path, pr, mw.FormDataContentType())
 	if err != nil {
 		return err
 	}
@@ -546,7 +582,7 @@ func upload(id, path, title string) error {
 	}
 	json.NewDecoder(resp.Body).Decode(&out)
 	for _, m := range out {
-		fmt.Printf("Uploaded %s as %s %d (%s)\n", filepath.Base(path), m.Kind, m.ID, m.Status)
+		fmt.Printf("Uploaded %s as %s %d (%s)\n", filepath.Base(file), m.Kind, m.ID, m.Status)
 	}
 	return nil
 }

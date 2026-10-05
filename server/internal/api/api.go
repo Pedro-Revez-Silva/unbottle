@@ -26,7 +26,7 @@ type Server struct {
 	// Bot acts for background work (fetches, webhooks, imports). It returns a client
 	// for a repo's owner, or nil when GitHub isn't configured. See BotFromApp/BotFromToken.
 	Bot           func(ctx context.Context, owner, repo string) *gh.Client
-	Store         *storage.Store
+	Store         storage.Store
 	Media         *media.Processor
 	PublicURL     string
 	WebhookSecret string
@@ -95,10 +95,14 @@ func (s *Server) Routes() http.Handler {
 
 	h("GET /api/prs/{id}/media", s.listMedia)
 	h("POST /api/prs/{id}/media", s.uploadMedia)
+	h("GET /api/prs/{id}/media/search", s.searchMedia)
+	h("POST /api/prs/{id}/compare", s.createCompare)
+	h("POST /api/repos/{repo}/media", s.uploadRepoMedia)
 	h("POST /api/prs/{id}/diagrams", s.createDiagram)
 	h("PATCH /api/media/{mid}", s.updateMedia)
 	h("DELETE /api/media/{mid}", s.deleteMedia)
 	h("PUT /api/media/{mid}/chapters", s.putChapters)
+	h("GET /api/media/{mid}/transcript", s.getTranscript)
 	mux.HandleFunc("GET /media/{mid}/{variant}", s.serveMedia)
 
 	h("GET /api/prs/{id}/agent-context", s.agentContext)

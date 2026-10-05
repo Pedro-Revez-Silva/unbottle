@@ -94,13 +94,13 @@ func (s *Server) prFromPath(r *http.Request) (PR, Repo, error) {
 }
 
 // authorize: reads need read access. Writes need write access, except review actions
-// (comments, reviews, viewed state), which GitHub allows anyone who can read the repo.
+// (comments, reviews, viewed state, attaching media), which GitHub allows anyone who can read the repo.
 func (s *Server) authorize(r *http.Request, repo Repo) error {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		return s.canRead(r.Context(), repo)
 	}
 	switch tail := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]; tail {
-	case "comments", "reviews", "viewed", "reviewed", "sync-comments", "refresh":
+	case "comments", "reviews", "viewed", "reviewed", "sync-comments", "refresh", "media", "compare":
 		return s.canRead(r.Context(), repo)
 	}
 	return s.canWrite(r.Context(), repo)

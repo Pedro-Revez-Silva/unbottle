@@ -79,6 +79,32 @@ var migrations = []string{
 	`ALTER TABLE comments ADD COLUMN edited_at TEXT NOT NULL DEFAULT '';
 	 ALTER TABLE comments ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
 	 ALTER TABLE comments ADD COLUMN applied_sha TEXT NOT NULL DEFAULT '';`,
+	// 6: media from CI (groups), before/after comparisons, and video transcripts with
+	// full-text search. transcript_status: '' (not attempted) | none | ready | failed.
+	`ALTER TABLE media ADD COLUMN group_name TEXT NOT NULL DEFAULT '';
+	 ALTER TABLE media ADD COLUMN before_key TEXT NOT NULL DEFAULT '';
+	 ALTER TABLE media ADD COLUMN transcript_status TEXT NOT NULL DEFAULT '';
+	 ALTER TABLE media ADD COLUMN transcript_error TEXT NOT NULL DEFAULT '';
+	 CREATE TABLE IF NOT EXISTS transcript_segments (
+	   id        INTEGER PRIMARY KEY,
+	   media_id  INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+	   position  INTEGER NOT NULL,
+	   start_sec REAL NOT NULL,
+	   end_sec   REAL NOT NULL,
+	   text      TEXT NOT NULL
+	 );
+	 CREATE INDEX IF NOT EXISTS transcript_segments_media ON transcript_segments(media_id, position);
+	 CREATE VIRTUAL TABLE IF NOT EXISTS transcript_fts USING fts5(text, content='transcript_segments', content_rowid='id');
+	 CREATE TRIGGER IF NOT EXISTS transcript_segments_ai AFTER INSERT ON transcript_segments BEGIN
+	   INSERT INTO transcript_fts(rowid, text) VALUES (new.id, new.text);
+	 END;
+	 CREATE TRIGGER IF NOT EXISTS transcript_segments_ad AFTER DELETE ON transcript_segments BEGIN
+	   INSERT INTO transcript_fts(transcript_fts, rowid, text) VALUES ('delete', old.id, old.text);
+	 END;
+	 CREATE TRIGGER IF NOT EXISTS transcript_segments_au AFTER UPDATE ON transcript_segments BEGIN
+	   INSERT INTO transcript_fts(transcript_fts, rowid, text) VALUES ('delete', old.id, old.text);
+	   INSERT INTO transcript_fts(rowid, text) VALUES (new.id, new.text);
+	 END;`,
 }
 
 func Open(path string) (*sql.DB, error) {

@@ -72,7 +72,9 @@ func run() error {
 		return err
 	}
 
-	if ep := os.Getenv("LENS_S3_ENDPOINT"); ep != "" {
+	var store storage.Store
+	switch ep := os.Getenv("LENS_S3_ENDPOINT"); {
+	case ep != "":
 		st, err := storage.New(ctx, storage.Config{
 			Endpoint:  ep,
 			AccessKey: os.Getenv("LENS_S3_ACCESS_KEY"),
@@ -84,14 +86,29 @@ func run() error {
 		if err != nil {
 			slog.Warn("object storage unavailable; media disabled", "err", err)
 		} else {
-			srv.Store = st
-			srv.Media = media.NewProcessor(database, st, filepath.Join(dataDir, "work"))
-			srv.Media.OnDone = srv.OnMediaDone
-			srv.Media.Start(ctx, 2)
+			store = st
 			slog.Info("object storage connected", "endpoint", ep)
 		}
-	} else {
-		slog.Warn("LENS_S3_ENDPOINT not set; media disabled")
+	case os.Getenv("LENS_STORAGE_DIR") != "":
+		st, err := storage.NewDir(os.Getenv("LENS_STORAGE_DIR"))
+		if err != nil {
+			return fmt.Errorf("LENS_STORAGE_DIR: %w", err)
+		}
+		store = st
+		slog.Info("media stored on the filesystem", "dir", os.Getenv("LENS_STORAGE_DIR"))
+	default:
+		slog.Warn("neither LENS_S3_ENDPOINT nor LENS_STORAGE_DIR is set; media disabled")
+	}
+	if store != nil {
+		srv.Store = store
+		srv.Media = media.NewProcessor(database, store, filepath.Join(dataDir, "work"))
+		srv.Media.OnDone = srv.OnMediaDone
+		srv.Media.OnPlayable = srv.OnMediaPlayable
+		srv.Media.TranscribeCmd = os.Getenv("LENS_TRANSCRIBE_CMD")
+		if srv.Media.TranscribeCmd != "" {
+			slog.Info("video transcription enabled")
+		}
+		srv.Media.Start(ctx, 2)
 	}
 
 	mux := http.NewServeMux()

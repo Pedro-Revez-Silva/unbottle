@@ -238,11 +238,15 @@ func (s *Server) agentContext(w http.ResponseWriter, r *http.Request) error {
 			if m.Stale {
 				stale = " (stale: code changed since attached)"
 			}
+			if m.Group != "" {
+				stale = " (" + m.Group + ")" + stale
+			}
 			fmt.Fprintf(&b, "- [%s] %s%s\n", m.Kind, m.Title, stale)
 			for _, c := range m.Chapters {
 				fmt.Fprintf(&b, "  - %s %s → %s\n", clock(c.StartSec), c.Title, firstNonEmpty(loc(c.FilePath, c.Line), c.SectionKey))
 			}
 		}
+		s.writeTranscripts(r.Context(), &b, ms)
 	}
 	open := map[string][]Comment{}
 	var general []Comment

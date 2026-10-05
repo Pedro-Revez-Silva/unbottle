@@ -80,6 +80,11 @@ func (m *Mirror) HasCommit(ctx context.Context, sha string) bool {
 	return err == nil
 }
 
+func (m *Mirror) IsAncestor(ctx context.Context, a, b string) bool {
+	_, err := m.run(ctx, "merge-base", "--is-ancestor", a, b)
+	return err == nil
+}
+
 // Diff streams `git diff from to` to w. Rename detection is on; colour and external tools are off.
 func (m *Mirror) Diff(ctx context.Context, from, to string, w io.Writer) error {
 	cmd := exec.CommandContext(ctx, "git", "-C", m.Dir, "-c", "core.quotepath=off", "diff",
