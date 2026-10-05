@@ -53,66 +53,76 @@ type suggestionEdit struct {
 	text      string
 }
 
-// applySuggestions commits one or more suggestions as a single commit on the PR branch,
-// as the caller. Only the PR's author (or someone with write access) can apply, and only
-// against the current head; overlapping suggestions are rejected.
+type suggestionRef struct {
+	CommentID int64 `json:"commentId"`
+	Index     int   `json:"index"`
+}
+
 func (s *Server) applySuggestions(w http.ResponseWriter, r *http.Request) error {
 	p, repo, err := s.prFromPath(r)
 	if err != nil {
 		return err
 	}
 	var in struct {
-		Items []struct {
-			CommentID int64 `json:"commentId"`
-			Index     int   `json:"index"`
-		} `json:"items"`
-		Message string `json:"message"`
+		Items   []suggestionRef `json:"items"`
+		Message string          `json:"message"`
 	}
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	if len(in.Items) == 0 {
-		return errf(400, "nothing to apply")
+	sha, err := s.applySuggestionsFor(r.Context(), p, repo, in.Items, in.Message)
+	if err != nil {
+		return err
 	}
-	c := s.ghc(r.Context(), repo)
+	return ok(w, map[string]string{"sha": sha})
+}
+
+// applySuggestionsFor commits one or more suggestions as a single commit on the PR branch,
+// as the caller. Only the PR's author (or someone with write access) can apply, and only
+// against the current head; overlapping suggestions are rejected.
+func (s *Server) applySuggestionsFor(ctx context.Context, p PR, repo Repo, items []suggestionRef, message string) (string, error) {
+	if len(items) == 0 {
+		return "", errf(400, "nothing to apply")
+	}
+	c := s.ghc(ctx, repo)
 	if c == nil || p.GitHubNumber == 0 {
-		return errf(400, "open the PR on GitHub first")
+		return "", errf(400, "open the PR on GitHub first")
 	}
 	if strings.HasPrefix(p.HeadRef, "refs/pull/") {
-		return errf(409, "can't push to this PR's branch (it comes from a fork)")
+		return "", errf(409, "can't push to this PR's branch (it comes from a fork)")
 	}
 	var edits []suggestionEdit
 	authors := map[string]bool{}
-	for _, it := range in.Items {
-		cm, err := s.comment(r.Context(), it.CommentID)
+	for _, it := range items {
+		cm, err := s.comment(ctx, it.CommentID)
 		if err != nil {
-			return errf(404, "comment %d not found", it.CommentID)
+			return "", errf(404, "comment %d not found", it.CommentID)
 		}
 		var prID int64
-		s.DB.QueryRowContext(r.Context(), `SELECT pr_id FROM comments WHERE id=?`, it.CommentID).Scan(&prID)
+		s.DB.QueryRowContext(ctx, `SELECT pr_id FROM comments WHERE id=?`, it.CommentID).Scan(&prID)
 		if prID != p.ID {
-			return errf(400, "comment %d isn't on this PR", it.CommentID)
+			return "", errf(400, "comment %d isn't on this PR", it.CommentID)
 		}
 		if cm.AppliedSHA != "" {
-			return errf(409, "suggestion in comment %d was already applied", it.CommentID)
+			return "", errf(409, "suggestion in comment %d was already applied", it.CommentID)
 		}
 		if it.Index < 0 || it.Index >= len(cm.Suggestions) {
-			return errf(400, "comment %d has no suggestion #%d", it.CommentID, it.Index)
+			return "", errf(400, "comment %d has no suggestion #%d", it.CommentID, it.Index)
 		}
 		if cm.Side == "LEFT" {
-			return errf(400, "suggestions on deleted lines can't be applied")
+			return "", errf(400, "suggestions on deleted lines can't be applied")
 		}
 		if cm.CommitSHA != p.HeadSHA {
-			return errf(409, "the suggestion in comment %d was made on an older push; it may no longer fit", it.CommentID)
+			return "", errf(409, "the suggestion in comment %d was made on an older push; it may no longer fit", it.CommentID)
 		}
 		edits = append(edits, suggestionEdit{commentID: cm.ID, path: cm.FilePath, start: cm.Line, end: cm.Line, text: cm.Suggestions[it.Index].Text})
 		authors[cm.Author] = true
 	}
-	files, err := s.applyEdits(r.Context(), repo, p.HeadSHA, edits)
+	files, err := s.applyEdits(ctx, repo, p.HeadSHA, edits)
 	if err != nil {
-		return err
+		return "", err
 	}
-	msg := in.Message
+	msg := message
 	if msg == "" {
 		msg = "Apply suggestion"
 		if len(edits) > 1 {
@@ -126,21 +136,21 @@ func (s *Server) applySuggestions(w http.ResponseWriter, r *http.Request) error 
 	}
 	sort.Strings(trailers)
 	msg += "\n\n" + strings.Join(trailers, "\n")
-	sha, err := c.CommitFiles(r.Context(), repo.GitHubOwner, repo.GitHubRepo, p.HeadRef, p.HeadSHA, msg, files)
+	sha, err := c.CommitFiles(ctx, repo.GitHubOwner, repo.GitHubRepo, p.HeadRef, p.HeadSHA, msg, files)
 	if err != nil {
 		if strings.Contains(err.Error(), "moved") {
-			return errf(409, "%v", err)
+			return "", errf(409, "%v", err)
 		}
-		return errf(502, "GitHub: %v", err)
+		return "", errf(502, "GitHub: %v", err)
 	}
 	for _, e := range edits {
-		s.DB.ExecContext(r.Context(), `UPDATE comments SET applied_sha=?, resolved=1 WHERE id=?`, sha, e.commentID)
+		s.DB.ExecContext(ctx, `UPDATE comments SET applied_sha=?, resolved=1 WHERE id=?`, sha, e.commentID)
 	}
-	if _, err := s.refresh(r.Context(), p.ID, true); err != nil {
-		return err
+	if _, err := s.refresh(ctx, p.ID, true); err != nil {
+		return "", err
 	}
 	s.Events.Publish(Event{Type: "comments", PR: p.ID})
-	return ok(w, map[string]string{"sha": sha})
+	return sha, nil
 }
 
 // applyEdits returns new file contents with all edits applied, reading from the mirror.

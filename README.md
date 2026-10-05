@@ -152,10 +152,12 @@ Tools:
 | `get_diff_hunks(pr, ids)` | Full hunks with old/new line numbers, for line comments |
 | `list_comments(pr)`, `add_comment(pr, body, file?, line?, side?, reply_to?, pending?)` | Read and write comments, replies and pending review comments |
 | `submit_review(pr, event, body)` | Approve, request changes or comment, posting pending comments as one GitHub review |
-| `get_status(pr)` | Reviews, checks, blockers |
+| `get_status(pr)` | Reviews, checks, auto-merge, blockers |
 | `propose_walkthrough(pr, sections, rationale?)` | Suggest a reading order (see below) |
 | `add_diagram(pr, title, steps)`, `set_chapters(media_id, chapters)` | Media, as in the UI (write access) |
-| `create_pr(repo, title, body, base, head, publish, draft)` | Open a PR from a pushed branch |
+| `create_pr(repo, title, body, base, head, publish, draft, reviewers?, assignees?, labels?)` | Open a PR from a pushed branch |
+| `update_pr_meta(pr, add_reviewers?, remove_reviewers?, add_assignees?, remove_assignees?, labels?, draft?, base?)` | Reviewers, assignees, labels, draft and base branch, on GitHub (write access) |
+| `apply_suggestions(pr, items, message?)` | Commit ```` ```suggestion ```` blocks from comments as one commit (write access) |
 
 ### Walkthrough proposals
 

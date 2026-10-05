@@ -50,85 +50,95 @@ func (s *Server) refreshMeta(ctx context.Context, p PR, repo Repo) (gh.Meta, err
 	return m, nil
 }
 
-// updateMeta applies changes on GitHub as the caller, then re-reads GitHub's view so the
-// stored copy reflects what GitHub accepted (e.g. it ignores the author as a reviewer).
+type metaIn struct {
+	AddReviewers    []string `json:"addReviewers"`
+	RemoveReviewers []string `json:"removeReviewers"`
+	AddAssignees    []string `json:"addAssignees"`
+	RemoveAssignees []string `json:"removeAssignees"`
+	Labels          []string `json:"labels"` // full replacement when present
+	Draft           *bool    `json:"draft"`
+	BaseRef         string   `json:"baseRef"`
+}
+
 func (s *Server) updateMeta(w http.ResponseWriter, r *http.Request) error {
 	p, repo, err := s.prFromPath(r)
 	if err != nil {
 		return err
 	}
-	var in struct {
-		AddReviewers    []string `json:"addReviewers"`
-		RemoveReviewers []string `json:"removeReviewers"`
-		AddAssignees    []string `json:"addAssignees"`
-		RemoveAssignees []string `json:"removeAssignees"`
-		Labels          []string `json:"labels"` // full replacement when present
-		Draft           *bool    `json:"draft"`
-		BaseRef         string   `json:"baseRef"`
-	}
+	var in metaIn
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	c := s.ghc(r.Context(), repo)
+	meta, err := s.updateMetaFor(r.Context(), p, repo, in)
+	if err != nil {
+		return err
+	}
+	return ok(w, meta)
+}
+
+// updateMetaFor applies changes on GitHub as the caller, then re-reads GitHub's view so the
+// stored copy reflects what GitHub accepted (e.g. it ignores the author as a reviewer).
+func (s *Server) updateMetaFor(ctx context.Context, p PR, repo Repo, in metaIn) (gh.Meta, error) {
+	c := s.ghc(ctx, repo)
 	if c == nil || p.GitHubNumber == 0 {
-		return errf(400, "open the PR on GitHub first")
+		return gh.Meta{}, errf(400, "open the PR on GitHub first")
 	}
 	o, n, num := repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber
 	users, teams := splitTeams(in.AddReviewers)
 	if len(users)+len(teams) > 0 {
-		if err := c.RequestReviewers(r.Context(), o, n, num, users, teams); err != nil {
-			return errf(422, "request reviewers: %v", err)
+		if err := c.RequestReviewers(ctx, o, n, num, users, teams); err != nil {
+			return gh.Meta{}, errf(422, "request reviewers: %v", err)
 		}
 	}
 	users, teams = splitTeams(in.RemoveReviewers)
 	if len(users)+len(teams) > 0 {
-		if err := c.RemoveReviewers(r.Context(), o, n, num, users, teams); err != nil {
-			return errf(422, "remove reviewers: %v", err)
+		if err := c.RemoveReviewers(ctx, o, n, num, users, teams); err != nil {
+			return gh.Meta{}, errf(422, "remove reviewers: %v", err)
 		}
 	}
 	if len(in.AddAssignees) > 0 {
-		if err := c.AddAssignees(r.Context(), o, n, num, in.AddAssignees); err != nil {
-			return errf(422, "assign: %v", err)
+		if err := c.AddAssignees(ctx, o, n, num, in.AddAssignees); err != nil {
+			return gh.Meta{}, errf(422, "assign: %v", err)
 		}
 	}
 	if len(in.RemoveAssignees) > 0 {
-		if err := c.RemoveAssignees(r.Context(), o, n, num, in.RemoveAssignees); err != nil {
-			return errf(422, "unassign: %v", err)
+		if err := c.RemoveAssignees(ctx, o, n, num, in.RemoveAssignees); err != nil {
+			return gh.Meta{}, errf(422, "unassign: %v", err)
 		}
 	}
 	if in.Labels != nil {
-		if err := c.SetLabels(r.Context(), o, n, num, in.Labels); err != nil {
-			return errf(422, "labels: %v", err)
+		if err := c.SetLabels(ctx, o, n, num, in.Labels); err != nil {
+			return gh.Meta{}, errf(422, "labels: %v", err)
 		}
 	}
 	if in.Draft != nil && *in.Draft != p.Draft {
-		if err := c.SetDraft(r.Context(), o, n, num, *in.Draft); err != nil {
-			return errf(422, "draft: %v", err)
+		if err := c.SetDraft(ctx, o, n, num, *in.Draft); err != nil {
+			return gh.Meta{}, errf(422, "draft: %v", err)
 		}
 	}
 	if in.BaseRef != "" && in.BaseRef != p.BaseRef {
 		m, err := s.mirror(repo)
 		if err != nil {
-			return err
+			return gh.Meta{}, err
 		}
-		if _, err := m.ResolveRef(r.Context(), in.BaseRef); err != nil {
-			return errf(400, "branch %q not found", in.BaseRef)
+		if _, err := m.ResolveRef(ctx, in.BaseRef); err != nil {
+			return gh.Meta{}, errf(400, "branch %q not found", in.BaseRef)
 		}
-		if err := c.SetBase(r.Context(), o, n, num, in.BaseRef); err != nil {
-			return errf(422, "change base: %v", err)
+		if err := c.SetBase(ctx, o, n, num, in.BaseRef); err != nil {
+			return gh.Meta{}, errf(422, "change base: %v", err)
 		}
 	}
-	meta, err := s.refreshMeta(r.Context(), p, repo)
+	meta, err := s.refreshMeta(ctx, p, repo)
 	if err != nil {
-		return err
+		return gh.Meta{}, err
 	}
 	if in.BaseRef != "" {
-		if _, err := s.refresh(r.Context(), p.ID, false); err != nil {
-			return err
+		if _, err := s.refresh(ctx, p.ID, false); err != nil {
+			return gh.Meta{}, err
 		}
 	}
 	s.Events.Publish(Event{Type: "pr", PR: p.ID})
-	return ok(w, meta)
+	return meta, nil
 }
 
 // Team reviewers are written as "org/slug" or "@org/slug", as on GitHub.

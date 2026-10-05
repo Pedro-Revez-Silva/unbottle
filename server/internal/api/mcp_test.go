@@ -122,7 +122,7 @@ func TestMCPAgentFlow(t *testing.T) {
 	for _, tl := range tools.Tools {
 		names = append(names, tl.Name)
 	}
-	for _, want := range []string{"list_prs", "get_pr_context", "get_diff_hunks", "list_comments", "add_comment", "submit_review", "get_status", "propose_walkthrough", "add_diagram", "set_chapters", "create_pr"} {
+	for _, want := range []string{"list_prs", "get_pr_context", "get_diff_hunks", "list_comments", "add_comment", "submit_review", "get_status", "propose_walkthrough", "add_diagram", "set_chapters", "create_pr", "update_pr_meta", "apply_suggestions"} {
 		if !contains(names, want) {
 			t.Fatalf("tool %s missing from %v", want, names)
 		}
@@ -248,5 +248,73 @@ func TestMCPAgentFlow(t *testing.T) {
 	// A bad token can't even connect.
 	if _, err := mcpSession(t, ts.URL, "lens_bogus"); err == nil {
 		t.Fatal("bogus token connected")
+	}
+}
+
+// Metadata and suggestions through MCP use the same helpers and write-access rules as REST.
+func TestMCPMetaAndSuggestions(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	os.MkdirAll(src, 0o755)
+	run(t, src, "git", "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(src, "a.go"), []byte("package a\n"), 0o644)
+	run(t, src, "git", "add", "-A")
+	run(t, src, "git", "commit", "-qm", "init")
+	run(t, src, "git", "checkout", "-qb", "feat")
+	os.WriteFile(filepath.Join(src, "a.go"), []byte("package a\n\nvar x = 1\n"), 0o644)
+	run(t, src, "git", "commit", "-qam", "feat")
+	run(t, src, "git", "checkout", "-q", "main")
+
+	fake := ghfake.New(run(t, src, "git", "rev-parse", "feat"))
+	fake.GitDir = src
+	fake.SetPermission("o/r", "bot", "pull")
+	ts, srv := newAuthServer(t, tmp, fake)
+	srv.DB.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src)
+	authorTok := signIn(t, ts, "author")
+	botTok := signIn(t, ts, "bot")
+
+	acs, err := mcpSession(t, ts.URL, authorTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := callTool(t, acs, "create_pr", map[string]any{"repo": "r", "title": "Feat", "base": "main", "head": "feat", "publish": true, "reviewers": []string{"reviewer"}, "labels": []string{"bug"}})
+	var pr PR
+	json.Unmarshal([]byte(resultText(res)), &pr)
+	if res.IsError || pr.GitHubNumber != 1 || len(pr.Meta.Reviewers) != 1 || len(pr.Meta.Labels) != 1 {
+		t.Fatalf("create_pr: %s", resultText(res))
+	}
+
+	bcs, err := mcpSession(t, ts.URL, botTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := callTool(t, bcs, "update_pr_meta", map[string]any{"pr": pr.ID, "labels": []string{"x"}}); !res.IsError || !strings.Contains(resultText(res), "write access") {
+		t.Fatalf("reader changed meta: %s", resultText(res))
+	}
+	res = callTool(t, acs, "update_pr_meta", map[string]any{"pr": pr.ID, "add_reviewers": []string{"carol"}, "remove_reviewers": []string{"reviewer"}, "labels": []string{"needs-video"}, "draft": true})
+	if res.IsError || !strings.Contains(resultText(res), `"carol"`) || !strings.Contains(resultText(res), "needs-video") || !strings.Contains(resultText(res), `"draft":true`) {
+		t.Fatalf("update_pr_meta: %s", resultText(res))
+	}
+
+	// The read-only agent suggests a change; the author applies it through MCP.
+	res = callTool(t, bcs, "add_comment", map[string]any{"pr": pr.ID, "body": "```suggestion\nvar answer = 42\n```", "file": "a.go", "line": 3})
+	var c Comment
+	json.Unmarshal([]byte(resultText(res)), &c)
+	if res.IsError || len(c.Suggestions) != 1 {
+		t.Fatalf("suggestion comment: %s", resultText(res))
+	}
+	items := []map[string]any{{"commentId": c.ID, "index": 0}}
+	if res := callTool(t, bcs, "apply_suggestions", map[string]any{"pr": pr.ID, "items": items}); !res.IsError {
+		t.Fatal("reader applied a suggestion")
+	}
+	res = callTool(t, acs, "apply_suggestions", map[string]any{"pr": pr.ID, "items": items})
+	if res.IsError || !strings.Contains(resultText(res), `"sha"`) {
+		t.Fatalf("apply_suggestions: %s", resultText(res))
+	}
+	if got := run(t, src, "git", "show", "feat:a.go"); got != "package a\n\nvar answer = 42" {
+		t.Fatalf("file after apply:\n%s", got)
 	}
 }

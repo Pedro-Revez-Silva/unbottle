@@ -99,14 +99,34 @@ type chaptersArgs struct {
 	Chapters []Chapter `json:"chapters" jsonschema:"chapters in time order; replaces existing chapters. Link each to code with filePath and line, or to a walkthrough section with sectionKey"`
 }
 
+type metaArgs struct {
+	PR              int64    `json:"pr" jsonschema:"Lens PR ID"`
+	AddReviewers    []string `json:"add_reviewers,omitempty" jsonschema:"GitHub logins, or org/team-slug for teams, to request reviews from"`
+	RemoveReviewers []string `json:"remove_reviewers,omitempty" jsonschema:"logins or org/team-slug to remove as requested reviewers"`
+	AddAssignees    []string `json:"add_assignees,omitempty" jsonschema:"GitHub logins to assign"`
+	RemoveAssignees []string `json:"remove_assignees,omitempty" jsonschema:"GitHub logins to unassign"`
+	Labels          []string `json:"labels,omitempty" jsonschema:"the PR's complete label set (replaces existing labels); omit to leave labels unchanged"`
+	Draft           *bool    `json:"draft,omitempty" jsonschema:"true to convert to draft, false to mark ready for review"`
+	Base            string   `json:"base,omitempty" jsonschema:"change the base branch"`
+}
+
+type suggestionsArgs struct {
+	PR      int64           `json:"pr" jsonschema:"Lens PR ID"`
+	Items   []suggestionRef `json:"items" jsonschema:"suggestions to apply: commentId from list_comments and index of the suggestion within that comment's suggestions list (usually 0)"`
+	Message string          `json:"message,omitempty" jsonschema:"commit message (default: Apply suggestion(s) from code review)"`
+}
+
 type createPRArgs struct {
-	Repo    string `json:"repo" jsonschema:"Lens repo name"`
-	Title   string `json:"title" jsonschema:"PR title"`
-	Body    string `json:"body,omitempty" jsonschema:"PR description (markdown)"`
-	Base    string `json:"base,omitempty" jsonschema:"base branch (default main)"`
-	Head    string `json:"head" jsonschema:"head branch; must already be pushed"`
-	Publish bool   `json:"publish,omitempty" jsonschema:"also open the PR on GitHub"`
-	Draft   bool   `json:"draft,omitempty" jsonschema:"open as a draft on GitHub (with publish)"`
+	Repo      string   `json:"repo" jsonschema:"Lens repo name"`
+	Title     string   `json:"title" jsonschema:"PR title"`
+	Body      string   `json:"body,omitempty" jsonschema:"PR description (markdown)"`
+	Base      string   `json:"base,omitempty" jsonschema:"base branch (default main)"`
+	Head      string   `json:"head" jsonschema:"head branch; must already be pushed"`
+	Publish   bool     `json:"publish,omitempty" jsonschema:"also open the PR on GitHub"`
+	Draft     bool     `json:"draft,omitempty" jsonschema:"open as a draft on GitHub (with publish)"`
+	Reviewers []string `json:"reviewers,omitempty" jsonschema:"reviewers to request (logins or org/team-slug; with publish)"`
+	Assignees []string `json:"assignees,omitempty" jsonschema:"logins to assign (with publish)"`
+	Labels    []string `json:"labels,omitempty" jsonschema:"labels to set (with publish)"`
 }
 
 func text(s string) *mcp.CallToolResult {
@@ -294,8 +314,36 @@ func (s *Server) addMCPTools(srv *mcp.Server) {
 		if _, ok := auth.FromContext(ctx); !ok {
 			return nil, nil, errf(401, "not signed in")
 		}
-		p, err := s.createPRFor(ctx, createPRIn{Repo: in.Repo, Title: in.Title, Body: in.Body, BaseRef: in.Base, HeadRef: in.Head, Publish: in.Publish, Draft: in.Draft})
+		p, err := s.createPRFor(ctx, createPRIn{Repo: in.Repo, Title: in.Title, Body: in.Body, BaseRef: in.Base, HeadRef: in.Head, Publish: in.Publish, Draft: in.Draft,
+			Reviewers: in.Reviewers, Assignees: in.Assignees, Labels: in.Labels})
 		return nil, p, err
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "update_pr_meta",
+		Description: "Change a PR's reviewers, assignees, labels, draft state or base branch on GitHub, as you (needs write access; the PR must be on GitHub). " +
+			"Only the fields you pass change. Returns the metadata as GitHub reports it afterwards (GitHub silently ignores e.g. the author as a reviewer).",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in metaArgs) (*mcp.CallToolResult, any, error) {
+		p, repo, err := s.mcpPR(ctx, in.PR, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		m, err := s.updateMetaFor(ctx, p, repo, metaIn{AddReviewers: in.AddReviewers, RemoveReviewers: in.RemoveReviewers, AddAssignees: in.AddAssignees,
+			RemoveAssignees: in.RemoveAssignees, Labels: in.Labels, Draft: in.Draft, BaseRef: in.Base})
+		return nil, m, err
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "apply_suggestions",
+		Description: "Commit one or more ```suggestion blocks from review comments to the PR branch as a single commit, as you (needs write access). " +
+			"Find them in list_comments: comments with a suggestions array; pass commentId and the suggestion's index. Suggestions must be on the current head and must not overlap. Returns the new commit SHA.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in suggestionsArgs) (*mcp.CallToolResult, any, error) {
+		p, repo, err := s.mcpPR(ctx, in.PR, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		sha, err := s.applySuggestionsFor(ctx, p, repo, in.Items, in.Message)
+		return nil, map[string]string{"sha": sha}, err
 	})
 }
 
