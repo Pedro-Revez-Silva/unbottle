@@ -17,7 +17,7 @@ Each goal is done when its acceptance criteria pass in automated tests
 | 9 | Moved-code detection | done |
 | 10 | Agent interface: MCP server and walkthrough proposals | done |
 | 11 | Media from CI and transcripts | done |
-| 12 | Self-hosting: Docker image, backups, health checks | |
+| 12 | Self-hosting: Docker image, backups, health checks | done |
 
 ## 1. GitHub authentication
 
@@ -102,3 +102,4 @@ Each goal is done when its acceptance criteria pass in automated tests
 - Single Docker image (server, web, CLI, ffmpeg, git) plus compose file with
   MinIO; health and readiness endpoints; SQLite backups with Litestream; a
   documented GitHub App manifest for one-click App creation.
+  See [self-hosting.md](self-hosting.md).

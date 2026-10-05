@@ -17,6 +17,18 @@ A PR review platform that sits on top of GitHub. Developers push to GitHub as us
 
 Status: trial-ready prototype. See [docs/trial-goals.md](docs/trial-goals.md) for what the trial covers.
 
+## Self-hosting
+
+A single image contains the server, the web app, the `lens` CLI, git and ffmpeg. [`deploy/compose.yml`](deploy/compose.yml) runs it with MinIO, plus an optional Litestream sidecar for continuous SQLite backups:
+
+```sh
+cp deploy/.env.example deploy/.env       # set LENS_PUBLIC_URL and LENS_S3_SECRET_KEY
+docker compose -f deploy/compose.yml --env-file deploy/.env up -d --build
+# then open $LENS_PUBLIC_URL/setup?token=$LENS_SETUP_TOKEN to create the GitHub App
+```
+
+[docs/self-hosting.md](docs/self-hosting.md) covers the reverse proxy (Caddy with automatic TLS), webhooks, upgrades, backups and restore, and troubleshooting. `GET /healthz` (liveness) and `GET /readyz` (database, git and storage checks; 503 when a required check fails) need no authentication. `lens-server backup <path>` writes a consistent snapshot of the database while Lens runs.
+
 ## Layout
 
 ```
@@ -49,12 +61,14 @@ For frontend development, run `bun run dev` in `web/` (it proxies `/api` and `/m
 Lens has three modes:
 
 - **GitHub sign-in (team use).** Each person signs in with GitHub, and Lens acts on GitHub as them, with their permissions. Create a GitHub App (recommended) or an OAuth App with the callback URL `$LENS_PUBLIC_URL/auth/callback`, then set `LENS_GITHUB_CLIENT_ID`, `LENS_GITHUB_CLIENT_SECRET` and a random `LENS_SECRET` (32+ characters; it encrypts stored GitHub tokens). Background work (fetching, webhooks, importing PRs) uses the App's installation tokens (`LENS_GITHUB_APP_ID` plus `LENS_GITHUB_APP_PRIVATE_KEY_FILE`) or a service account's `LENS_GITHUB_BOT_TOKEN`.
-- **Single-user dev mode.** Without a client ID, Lens uses `GITHUB_TOKEN` (or `gh auth token`) for everything and needs no sign-in. It refuses to listen on a non-loopback address.
+- **Single-user dev mode.** Without a client ID, Lens uses `GITHUB_TOKEN` (or `gh auth token`) for everything and needs no sign-in. Only on a loopback address: on any other address, an unconfigured Lens serves nothing but `/setup` and the health checks.
 - **Local only.** No GitHub at all; review local repositories.
 
 The CLI signs in with `lens auth login`, which opens the browser and receives a Lens API token on a one-shot loopback port. CI uses a token created under **Settings → API tokens** (`LENS_TOKEN=lens_…`).
 
-GitHub App permissions: Pull requests (read/write), Contents (read/write, to apply suggestions and update branches), Checks (read), Commit statuses (read), Metadata (read), Members (read, for team reviewers). Subscribe the App's webhook to Push, Pull request, Pull request review, Pull request review comment, Pull request review thread, Issue comment, Check run and Status.
+The easiest way to create the App is **`/setup`**: while sign-in isn't configured, it registers a correctly configured GitHub App through GitHub's [manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest) (on github.com or GitHub Enterprise) and shows the values for your `.env`. It answers only loopback clients, or requests carrying `?token=$LENS_SETUP_TOKEN`. See [docs/self-hosting.md](docs/self-hosting.md#3-create-the-github-app).
+
+GitHub App permissions: Pull requests (read/write), Contents (read/write, to apply suggestions and update branches), Issues (read, for conversation-comment webhooks), Checks (read), Commit statuses (read), Metadata (read), Members (read, for team reviewers). Subscribe the App's webhook to Push, Pull request, Pull request review, Pull request review comment, Pull request review thread, Issue comment, Check run and Status.
 
 ### Configuration
 
@@ -66,7 +80,7 @@ GitHub App permissions: Pull requests (read/write), Contents (read/write, to app
 | `LENS_WEB_DIR` | `./web/dist` | Built frontend |
 | `LENS_SECRET` | – | Required with sign-in; encrypts stored GitHub tokens |
 | `LENS_GITHUB_CLIENT_ID` / `_CLIENT_SECRET` | – | Enables GitHub sign-in |
-| `LENS_GITHUB_APP_ID` / `_APP_PRIVATE_KEY_FILE` | – | GitHub App for background work |
+| `LENS_GITHUB_APP_ID` / `_APP_PRIVATE_KEY_FILE` | – | GitHub App for background work (`LENS_GITHUB_APP_PRIVATE_KEY` takes the PEM inline instead of a file) |
 | `LENS_GITHUB_BOT_TOKEN` | – | Alternative to the App for background work |
 | `LENS_GITHUB_WEB_URL` | `https://github.com` | GitHub Enterprise web URL (OAuth endpoints) |
 | `GITHUB_TOKEN` | `gh auth token` | Dev mode only; without it Lens runs local-only |
@@ -74,6 +88,8 @@ GitHub App permissions: Pull requests (read/write), Contents (read/write, to app
 | `LENS_WEBHOOK_SECRET` | – | Enables `POST /webhooks/github` (subscribe to push, pull_request, reviews, comments, check_run, status) |
 | `LENS_S3_ENDPOINT` / `_ACCESS_KEY` / `_SECRET_KEY` / `_BUCKET` / `_REGION` / `_SSL` | – / – / – / `lens` / `us-east-1` / `false` | Media storage |
 | `LENS_STORAGE_DIR` | – | Store media on the local filesystem instead of S3 (used when `LENS_S3_ENDPOINT` is unset) |
+| `LENS_SETUP_TOKEN` | – | Unlocks `/setup` (GitHub App creation) for non-loopback clients while sign-in is unconfigured |
+| `LENS_LOG_FORMAT` / `LENS_LOG_LEVEL` | `text` / `info` | `json` for structured logs; level `debug`, `info`, `warn` or `error` |
 | `LENS_TRANSCRIBE_CMD` | – | Speech-to-text command for video transcripts, e.g. `whisper-cli -m model.bin -ovtt -of {out} {in}` ([details](docs/ci-media.md#transcripts)) |
 
 ## Using it
