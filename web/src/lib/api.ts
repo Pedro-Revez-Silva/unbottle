@@ -35,6 +35,21 @@ export type PR = {
 };
 
 export type Label = { name: string; color: string };
+export type StackLayer = {
+  id: number;
+  title: string;
+  state: string;
+  draft: boolean;
+  headRef: string;
+  baseRef: string;
+  githubNumber: number;
+  author: string;
+  approvals: number;
+  changesRequested: number;
+  needsRebase: boolean;
+  current: boolean;
+};
+export type Stack = { layers: StackLayer[]; trunk: string };
 export type InboxItem = PR & {
   reason: string;
   waitingOn?: "reviewers" | "me" | "merge";
@@ -235,6 +250,7 @@ export const api = {
 
   prs: (state = "open") => req<PR[]>("GET", `/api/prs${q({ state })}`),
   inbox: () => req<Inbox>("GET", "/api/inbox"),
+  stack: (id: number) => req<Stack>("GET", `/api/prs/${id}/stack`),
   pr: (id: number) => req<PR>("GET", `/api/prs/${id}`),
   createPR: (body: {
     repo: string;

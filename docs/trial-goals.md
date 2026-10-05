@@ -13,7 +13,7 @@ Each goal is done when its acceptance criteria pass in automated tests
 | 5 | Full comment sync and suggested changes | done |
 | 6 | Auto-merge | done |
 | 7 | Viewed-file sync with GitHub | done |
-| 8 | Stacked PRs | |
+| 8 | Stacked PRs | done |
 | 9 | Moved-code detection | |
 | 10 | Agent interface: MCP server and walkthrough proposals | |
 | 11 | Media from CI and transcripts | |

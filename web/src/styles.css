@@ -303,3 +303,15 @@ input { min-width: 0; }
 .spacer-right { margin-right: auto; }
 .auto-merge { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 8px; border-radius: 6px; border: 1px dashed var(--border); }
 .auto-merge.on { border: 1px solid var(--add); color: var(--add); font-size: 13px; }
+
+/* Stacks */
+.stack-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; }
+.stack-layers { display: flex; list-style: none; margin: 0; padding: 0; gap: 0; }
+.stack-layers li a { display: flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--border); border-left: none; color: var(--fg); font-size: 12px; max-width: 220px; }
+.stack-layers li:first-child a { border-left: 1px solid var(--border); border-radius: 6px 0 0 6px; }
+.stack-layers li:last-child a { border-radius: 0 6px 6px 0; }
+.stack-layers li.current a { background: rgba(76, 141, 255, 0.15); border-color: var(--accent); }
+.stack-layers li.closed a { opacity: 0.55; }
+.stack-layers a:hover { text-decoration: none; background: var(--bg3); }
+.stack-num { font-weight: 600; color: var(--muted); }
+.stack-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -827,3 +827,65 @@ func TestViewedSync(t *testing.T) {
 		t.Fatalf("GitHub viewed state not pulled: %v", wt.Viewed)
 	}
 }
+
+func TestStack(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	os.MkdirAll(src, 0o755)
+	run(t, src, "git", "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(src, "a.go"), []byte("a\n"), 0o644)
+	run(t, src, "git", "add", "-A")
+	run(t, src, "git", "commit", "-qm", "init")
+	commit := func(branch, from, file string) {
+		run(t, src, "git", "checkout", "-q", "-B", branch, from)
+		os.WriteFile(filepath.Join(src, file), []byte(file+"\n"), 0o644)
+		run(t, src, "git", "add", "-A")
+		run(t, src, "git", "commit", "-qm", file)
+	}
+	commit("s1", "main", "one.go")
+	commit("s2", "s1", "two.go")
+	commit("s3", "s2", "three.go")
+	fake := ghfake.New("")
+	ts, srv := newAuthServer(t, tmp, fake)
+	srv.DB.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src)
+	a := client{t, ts.URL, signIn(t, ts, "alice")}
+	var p1, p2, p3 PR
+	a.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "One", "baseRef": "main", "headRef": "s1"}, &p1)
+	a.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "Two", "baseRef": "s1", "headRef": "s2"}, &p2)
+	a.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "Three", "baseRef": "s2", "headRef": "s3"}, &p3)
+
+	var st Stack
+	a.do("GET", fmt.Sprintf("/api/prs/%d/stack", p2.ID), nil, &st)
+	if len(st.Layers) != 3 || st.Layers[0].ID != p1.ID || st.Layers[2].ID != p3.ID || !st.Layers[1].Current || st.Trunk != "main" {
+		t.Fatalf("stack: %+v", st)
+	}
+	for _, l := range st.Layers {
+		if l.NeedsRebase {
+			t.Fatalf("fresh stack flagged for rebase: %+v", l)
+		}
+	}
+	// Each layer's diff contains only its own change.
+	var d struct{ Files []struct{ Path string } }
+	a.do("GET", fmt.Sprintf("/api/prs/%d/diff", p2.ID), nil, &d)
+	if len(d.Files) != 1 || d.Files[0].Path != "two.go" {
+		t.Fatalf("layer diff: %+v", d.Files)
+	}
+	// Amend the bottom layer: layers above now need a rebase.
+	commit("s1", "s1", "one-more.go")
+	a.do("POST", fmt.Sprintf("/api/prs/%d/refresh", p1.ID), nil, nil)
+	a.do("GET", fmt.Sprintf("/api/prs/%d/stack", p3.ID), nil, &st)
+	if st.Layers[0].NeedsRebase || !st.Layers[1].NeedsRebase || st.Layers[2].NeedsRebase {
+		t.Fatalf("rebase flags after lower layer changed: %+v", st.Layers)
+	}
+	// A lone PR has no stack.
+	var solo PR
+	commit("solo", "main", "solo.go")
+	a.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "Solo", "baseRef": "main", "headRef": "solo"}, &solo)
+	a.do("GET", fmt.Sprintf("/api/prs/%d/stack", solo.ID), nil, &st)
+	if len(st.Layers) != 0 {
+		t.Fatalf("solo PR has a stack: %+v", st)
+	}
+}

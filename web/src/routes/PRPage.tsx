@@ -8,6 +8,7 @@ import { CommentView, DiffView, type DiffViewHandle, type Focus } from "../compo
 import { MediaPanel } from "../components/MediaPanel";
 import { WalkthroughEditor, draftFrom, type DraftSection } from "../components/WalkthroughEditor";
 import { ReviewBar } from "../components/ReviewBar";
+import { StackBar } from "../components/StackBar";
 import { CommentProvider, useCommentActions, useCommentCtx } from "../lib/comments";
 import { LabelChip, MetaPanel } from "../components/MetaPanel";
 
@@ -181,6 +182,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           </button>
         </div>
         <ReviewBar pr={p} me={me.data?.user ?? ""} comments={comments.data ?? []} />
+        <StackBar prId={id} headSha={p.headSha} />
         {sinceRev && (
           <div className="since-banner">
             Showing changes since {short(sinceRev.headSha)}, including any force-pushes. <Link to="/prs/$id" params={{ id: String(id) }}>Show all changes</Link>
