@@ -34,13 +34,15 @@ Usage:
   lens media add <id> <file>... [-title T]  upload videos, images or HTML
   lens diagram add <id> <steps.json>        add an animated diagram ({"title":..., "steps":[...]})
   lens repo add <owner/repo | url | path>
+  lens auth login | logout | status         sign in through GitHub in your browser
 
 Environment:
-  LENS_URL   server address (default http://127.0.0.1:7420)
-  LENS_USER  identity sent with requests (default: git user.name)
+  LENS_URL    server address (default: saved by "auth login", else http://127.0.0.1:7420)
+  LENS_TOKEN  API token (default: saved by "auth login"); create one in Settings for CI
 `
 
-var base = strings.TrimRight(envOr("LENS_URL", "http://127.0.0.1:7420"), "/")
+var cfg = loadConfig()
+var base = strings.TrimRight(envOr("LENS_URL", firstOf(cfg.URL, "http://127.0.0.1:7420")), "/")
 
 func main() {
 	if len(os.Args) < 3 {
@@ -73,6 +75,12 @@ func main() {
 		err = diagramAdd(args)
 	case "repo add":
 		err = repoAdd(args)
+	case "auth login":
+		err = authLogin(args)
+	case "auth logout":
+		err = authLogout()
+	case "auth status":
+		err = authStatus()
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
@@ -535,14 +543,16 @@ func do(method, path string, body io.Reader, ct string) (*http.Response, error) 
 	if ct != "" {
 		req.Header.Set("Content-Type", ct)
 	}
-	if u := envOr("LENS_USER", ""); u != "" {
-		req.Header.Set("X-Lens-User", u)
-	} else if u, err := git("config", "user.name"); err == nil && u != "" {
-		req.Header.Set("X-Lens-User", u)
+	if t := envOr("LENS_TOKEN", cfg.tokenFor(base)); t != "" {
+		req.Header.Set("Authorization", "Bearer "+t)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("can't reach Lens at %s (set LENS_URL): %w", base, err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		resp.Body.Close()
+		return nil, fmt.Errorf("not signed in to %s; run: lens auth login", base)
 	}
 	if resp.StatusCode >= 400 {
 		defer resp.Body.Close()

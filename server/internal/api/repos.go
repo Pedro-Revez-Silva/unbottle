@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"os"
@@ -44,7 +45,6 @@ func (s *Server) mirror(r Repo) (*gitx.Mirror, error) {
 	if err != nil {
 		return nil, err
 	}
-	m.Env = s.GitEnv
 	actual, _ := s.mirrors.LoadOrStore(r.Name, m)
 	return actual.(*gitx.Mirror), nil
 }
@@ -54,7 +54,7 @@ func (s *Server) fetch(ctx context.Context, r Repo) error {
 	if err != nil {
 		return err
 	}
-	if err := m.Fetch(ctx); err != nil {
+	if err := m.Fetch(ctx, s.gitEnv(ctx, r)); err != nil {
 		return err
 	}
 	_, err = s.DB.ExecContext(ctx, `UPDATE repos SET last_fetched=? WHERE id=?`, time.Now().UTC().Format(time.RFC3339), r.ID)
@@ -144,6 +144,24 @@ func (s *Server) addRepo(w http.ResponseWriter, r *http.Request) error {
 	return writeJSON(w, http.StatusCreated, repo)
 }
 
+// gitEnv passes credentials to git at runtime only; nothing is written to the mirror's
+// config. Fetches use the bot so mirrors don't depend on who triggered them.
+func (s *Server) gitEnv(ctx context.Context, r Repo) []string {
+	if r.GitHubOwner == "" || !strings.HasPrefix(r.Source, "https://") || s.Bot == nil {
+		return nil
+	}
+	c := s.Bot(ctx, r.GitHubOwner, r.GitHubRepo)
+	if c == nil || c.Token() == "" {
+		return nil
+	}
+	host := r.Source[:strings.Index(r.Source[len("https://"):], "/")+len("https://")]
+	return []string{
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=http." + host + "/.extraheader",
+		"GIT_CONFIG_VALUE_0=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+c.Token())),
+	}
+}
+
 func nameIf(owner, name string) string {
 	if owner == "" {
 		return ""
@@ -221,13 +239,13 @@ func (s *Server) importGitHub(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if s.GH == nil || repo.GitHubOwner == "" {
+	if !s.hasGH(r.Context(), repo) || repo.GitHubOwner == "" {
 		return errf(400, "repo is not linked to GitHub or no GitHub token configured")
 	}
 	if err := s.fetch(r.Context(), repo); err != nil {
 		return err
 	}
-	prs, err := s.GH.ListOpenPRs(r.Context(), repo.GitHubOwner, repo.GitHubRepo)
+	prs, err := s.ghc(r.Context(), repo).ListOpenPRs(r.Context(), repo.GitHubOwner, repo.GitHubRepo)
 	if err != nil {
 		return err
 	}

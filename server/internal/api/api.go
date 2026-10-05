@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/Pedro-Revez-Silva/lens/server/internal/auth"
 	"github.com/Pedro-Revez-Silva/lens/server/internal/diff"
 	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
 	"github.com/Pedro-Revez-Silva/lens/server/internal/media"
@@ -18,11 +19,13 @@ import (
 )
 
 type Server struct {
-	DB            *sql.DB
-	MirrorRoot    string
-	GitEnv        []string
-	Cache         *diff.Cache
-	GH            *gh.Client // nil when no token: Lens works local-only
+	DB         *sql.DB
+	MirrorRoot string
+	Cache      *diff.Cache
+	Auth       *auth.Service
+	// Bot acts for background work (fetches, webhooks, imports). It returns a client
+	// for a repo's owner, or nil when GitHub isn't configured. See BotFromApp/BotFromToken.
+	Bot           func(ctx context.Context, owner, repo string) *gh.Client
 	Store         *storage.Store
 	Media         *media.Processor
 	PublicURL     string
@@ -33,6 +36,8 @@ type Server struct {
 	checks  checksCache
 }
 
+// Routes returns the full HTTP surface. Everything under /api and /media requires a
+// signed-in user; /auth and /webhooks authenticate on their own terms.
 func (s *Server) Routes() http.Handler {
 	s.Events.User = s.user
 	mux := http.NewServeMux()
@@ -44,6 +49,9 @@ func (s *Server) Routes() http.Handler {
 		})
 	}
 	h("GET /api/me", s.me)
+	h("GET /api/tokens", s.listTokens)
+	h("POST /api/tokens", s.createToken)
+	h("DELETE /api/tokens/{tid}", s.revokeToken)
 	h("GET /api/repos", s.listRepos)
 	h("POST /api/repos", s.addRepo)
 	h("POST /api/repos/{repo}/fetch", s.fetchRepo)
@@ -88,7 +96,70 @@ func (s *Server) Routes() http.Handler {
 	h("GET /api/prs/{id}/agent-context", s.agentContext)
 	mux.HandleFunc("GET /api/events", s.Events.ServeHTTP)
 	h("POST /webhooks/github", s.webhook)
-	return mux
+
+	root := http.NewServeMux()
+	root.HandleFunc("GET /auth/login", s.Auth.Login)
+	root.HandleFunc("GET /auth/callback", s.Auth.Callback)
+	root.HandleFunc("POST /auth/logout", s.Auth.Logout)
+	root.Handle("/webhooks/", mux)
+	root.Handle("/", s.requireUser(mux))
+	return root
+}
+
+// requireUser attaches the caller's identity and enforces CSRF on cookie-authenticated writes.
+func (s *Server) requireUser(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, err := s.Auth.Authenticate(r)
+		if err != nil {
+			if r.URL.Path == "/api/me" {
+				// Lets the SPA discover that it must sign in, and whether sign-in exists.
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error(), "signIn": "/auth/login"})
+				return
+			}
+			writeErr(w, errf(http.StatusUnauthorized, "%v", err))
+			return
+		}
+		if !auth.CheckCSRF(r, id) {
+			writeErr(w, errf(http.StatusForbidden, "missing or invalid CSRF token"))
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
+	})
+}
+
+// ghc returns the GitHub client for the current caller: the signed-in user inside a
+// request, so actions are attributed to them, otherwise the bot.
+func (s *Server) ghc(ctx context.Context, repo Repo) *gh.Client {
+	if id, ok := auth.FromContext(ctx); ok && id.GH != nil {
+		return id.GH
+	}
+	if s.Bot != nil && repo.GitHubOwner != "" {
+		return s.Bot(ctx, repo.GitHubOwner, repo.GitHubRepo)
+	}
+	return nil
+}
+
+func (s *Server) hasGH(ctx context.Context, repo Repo) bool { return s.ghc(ctx, repo) != nil }
+
+// BotFromToken uses one token for all background work (dev mode or a service account).
+func BotFromToken(c *gh.Client) func(context.Context, string, string) *gh.Client {
+	return func(context.Context, string, string) *gh.Client { return c }
+}
+
+// BotFromApp uses GitHub App installation tokens, minted per installation and cached.
+func BotFromApp(app *gh.App, apiURL string) func(context.Context, string, string) *gh.Client {
+	return func(ctx context.Context, owner, repo string) *gh.Client {
+		tok, err := app.InstallationToken(ctx, owner, repo)
+		if err != nil {
+			slog.Warn("GitHub App installation token", "repo", owner+"/"+repo, "err", err)
+			return nil
+		}
+		c, err := gh.NewWithToken(tok, apiURL)
+		if err != nil {
+			return nil
+		}
+		return c
+	}
 }
 
 type httpError struct {
@@ -143,22 +214,68 @@ func pathID(r *http.Request, name string) (int64, error) {
 	return id, nil
 }
 
-// user identifies the reviewer. The PoC trusts a header (set by the CLI or UI);
-// real auth (GitHub OAuth sessions) replaces this.
+// user is the signed-in user's GitHub login, which is also how authorship is recorded.
 func (s *Server) user(r *http.Request) string {
-	if u := r.Header.Get("X-Lens-User"); u != "" {
-		return u
+	if id, ok := auth.FromContext(r.Context()); ok {
+		return id.User.Login
 	}
-	if s.GH != nil {
-		return s.GH.Login
-	}
-	return "local"
+	return ""
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) error {
+	id, _ := auth.FromContext(r.Context())
 	return ok(w, map[string]any{
-		"user":    s.user(r),
-		"github":  s.GH != nil,
+		"user":    id.User.Login,
+		"profile": id.User,
+		"github":  id.GH != nil,
 		"storage": s.Store != nil,
+		"auth":    s.Auth.Enabled(),
+		"csrf":    id.CSRF,
 	})
+}
+
+func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) error {
+	id, _ := auth.FromContext(r.Context())
+	if !s.Auth.Enabled() {
+		return errf(400, "API tokens need GitHub sign-in to be configured")
+	}
+	ts, err := s.Auth.ListAPITokens(r.Context(), id.User.ID)
+	if err != nil {
+		return err
+	}
+	return ok(w, ts)
+}
+
+func (s *Server) createToken(w http.ResponseWriter, r *http.Request) error {
+	id, _ := auth.FromContext(r.Context())
+	if !s.Auth.Enabled() {
+		return errf(400, "API tokens need GitHub sign-in to be configured")
+	}
+	var in struct {
+		Name string `json:"name"`
+	}
+	if err := decode(r, &in); err != nil {
+		return err
+	}
+	if in.Name == "" {
+		return errf(400, "name is required")
+	}
+	tok, err := s.Auth.CreateAPIToken(r.Context(), id.User.ID, in.Name)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusCreated, map[string]string{"token": tok})
+}
+
+func (s *Server) revokeToken(w http.ResponseWriter, r *http.Request) error {
+	id, _ := auth.FromContext(r.Context())
+	tid, err := pathID(r, "tid")
+	if err != nil {
+		return err
+	}
+	if err := s.Auth.RevokeAPIToken(r.Context(), id.User.ID, tid); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
 }

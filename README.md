@@ -38,6 +38,18 @@ LENS_S3_ENDPOINT=127.0.0.1:9000 LENS_S3_ACCESS_KEY=lens LENS_S3_SECRET_KEY=lens-
 
 For frontend development, run `bun run dev` in `web/` (it proxies `/api` and `/media` to the server).
 
+### Signing in
+
+Lens has three modes:
+
+- **GitHub sign-in (team use).** Each person signs in with GitHub, and Lens acts on GitHub as them, with their permissions. Create a GitHub App (recommended) or an OAuth App with the callback URL `$LENS_PUBLIC_URL/auth/callback`, then set `LENS_GITHUB_CLIENT_ID`, `LENS_GITHUB_CLIENT_SECRET` and a random `LENS_SECRET` (32+ characters; it encrypts stored GitHub tokens). Background work (fetching, webhooks, importing PRs) uses the App's installation tokens (`LENS_GITHUB_APP_ID` plus `LENS_GITHUB_APP_PRIVATE_KEY_FILE`) or a service account's `LENS_GITHUB_BOT_TOKEN`.
+- **Single-user dev mode.** Without a client ID, Lens uses `GITHUB_TOKEN` (or `gh auth token`) for everything and needs no sign-in. It refuses to listen on a non-loopback address.
+- **Local only.** No GitHub at all; review local repositories.
+
+The CLI signs in with `lens auth login`, which opens the browser and receives a Lens API token on a one-shot loopback port. CI uses a token created under **Settings → API tokens** (`LENS_TOKEN=lens_…`).
+
+GitHub App permissions: Pull requests (read/write), Contents (read/write, to apply suggestions and update branches), Checks (read), Commit statuses (read), Metadata (read), Members (read, for team reviewers). Subscribe the App's webhook to Push, Pull request, Pull request review, Pull request review comment, Pull request review thread, Issue comment, Check run and Status.
+
 ### Configuration
 
 | Variable | Default | Purpose |
@@ -46,7 +58,12 @@ For frontend development, run `bun run dev` in `web/` (it proxies `/api` and `/m
 | `LENS_DATA_DIR` | `./data` | SQLite DB, git mirrors, scratch space |
 | `LENS_PUBLIC_URL` | `http://$LENS_ADDR` | Links written into GitHub PR bodies |
 | `LENS_WEB_DIR` | `./web/dist` | Built frontend |
-| `GITHUB_TOKEN` | `gh auth token` | GitHub access; without it Lens runs local-only |
+| `LENS_SECRET` | – | Required with sign-in; encrypts stored GitHub tokens |
+| `LENS_GITHUB_CLIENT_ID` / `_CLIENT_SECRET` | – | Enables GitHub sign-in |
+| `LENS_GITHUB_APP_ID` / `_APP_PRIVATE_KEY_FILE` | – | GitHub App for background work |
+| `LENS_GITHUB_BOT_TOKEN` | – | Alternative to the App for background work |
+| `LENS_GITHUB_WEB_URL` | `https://github.com` | GitHub Enterprise web URL (OAuth endpoints) |
+| `GITHUB_TOKEN` | `gh auth token` | Dev mode only; without it Lens runs local-only |
 | `LENS_GITHUB_API_URL` | github.com | GitHub Enterprise (or the fake below) REST base URL |
 | `LENS_WEBHOOK_SECRET` | – | Enables `POST /webhooks/github` (subscribe to push, pull_request, reviews, comments, check_run, status) |
 | `LENS_S3_ENDPOINT` / `_ACCESS_KEY` / `_SECRET_KEY` / `_BUCKET` / `_REGION` / `_SSL` | – / – / – / `lens` / `us-east-1` / `false` | Media storage |
@@ -74,6 +91,10 @@ lens pr merge 12 -method squash
 go build -o bin/lens-fakegh ./server/cmd/lens-fakegh
 ./bin/lens-fakegh -head <sha> -annotate path/to/file.go:24 &
 GITHUB_TOKEN=fake LENS_GITHUB_API_URL=http://127.0.0.1:7421/api/v3 ./bin/lens-server
+# or, to exercise sign-in (the fake's consent screen auto-approves):
+LENS_SECRET=$(openssl rand -hex 32) LENS_GITHUB_CLIENT_ID=x LENS_GITHUB_CLIENT_SECRET=x \
+  LENS_GITHUB_WEB_URL=http://127.0.0.1:7421 LENS_GITHUB_API_URL=http://127.0.0.1:7421/api/v3 \
+  LENS_GITHUB_BOT_TOKEN=bot ./bin/lens-server
 ```
 
 In the UI:
@@ -93,7 +114,6 @@ In the UI:
 
 ## Known gaps (PoC)
 
-- Auth trusts an `X-Lens-User` header; this needs GitHub OAuth sessions and a GitHub App.
 - No reviewer requests, labels or assignees yet.
 - Comments edited on github.com aren't re-synced; only new ones are imported.
 - No auto-merge or merge queue.

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -20,28 +19,29 @@ import (
 type Client struct {
 	c          *github.Client
 	graphqlURL string
+	token      string
 	Login      string
 }
 
-// New connects to github.com, or to a GitHub Enterprise server when apiURL is set
-// (e.g. https://ghe.example.com/api/v3/).
+func newRaw(token string) *github.Client { return github.NewClient(nil).WithAuthToken(token) }
+
+// New connects with token and resolves the user it belongs to. apiURL selects
+// GitHub Enterprise (e.g. https://ghe.example.com/api/v3/) or a test fake.
 func New(ctx context.Context, token, apiURL string) (*Client, error) {
-	c := github.NewClient(nil).WithAuthToken(token)
-	gql := "https://api.github.com/graphql"
-	if apiURL != "" {
-		u, err := url.Parse(strings.TrimSuffix(apiURL, "/") + "/")
-		if err != nil {
-			return nil, err
-		}
-		c.BaseURL = u
-		gql = strings.TrimSuffix(strings.TrimSuffix(apiURL, "/"), "/v3") + "/graphql"
+	c, err := NewWithToken(token, apiURL)
+	if err != nil {
+		return nil, err
 	}
-	u, _, err := c.Users.Get(ctx, "")
+	u, _, err := c.c.Users.Get(ctx, "")
 	if err != nil {
 		return nil, fmt.Errorf("github auth: %w", err)
 	}
-	return &Client{c: c, graphqlURL: gql, Login: u.GetLogin()}, nil
+	c.Login = u.GetLogin()
+	return c, nil
 }
+
+// Token is the credential this client acts with; git fetches reuse it.
+func (c *Client) Token() string { return c.token }
 
 type PR struct {
 	Number  int

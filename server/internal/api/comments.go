@@ -130,7 +130,7 @@ func (s *Server) createComment(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	id, _ := res.LastInsertId()
-	if !in.Pending && s.GH != nil && p.GitHubNumber > 0 {
+	if !in.Pending && s.hasGH(r.Context(), repo) && p.GitHubNumber > 0 {
 		s.pushComment(r.Context(), p, repo, id)
 	}
 	if in.Pending {
@@ -164,19 +164,19 @@ func (s *Server) pushComment(ctx context.Context, p PR, repo Repo, id int64) {
 		var parentKind string
 		s.DB.QueryRowContext(ctx, `SELECT github_id, github_kind FROM comments WHERE id=?`, c.ParentID).Scan(&parentGH, &parentKind)
 		if parentGH > 0 && parentKind == "review" {
-			gc, err = s.GH.Reply(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, parentGH, c.Body)
+			gc, err = s.ghc(ctx, repo).Reply(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, parentGH, c.Body)
 		} else {
 			body := fmt.Sprintf("Reply on **`%s` line %d** ([view in Lens](%s))\n\n%s", c.FilePath, c.Line, s.commentLink(p.ID, c.ParentID), c.Body)
-			gc, err = s.GH.IssueComment(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, body)
+			gc, err = s.ghc(ctx, repo).IssueComment(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, body)
 		}
 	case c.FilePath != "" && c.Line > 0:
-		gc, err = s.GH.ReviewComment(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, c.CommitSHA, c.FilePath, c.Line, c.Side, c.Body)
+		gc, err = s.ghc(ctx, repo).ReviewComment(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, c.CommitSHA, c.FilePath, c.Line, c.Side, c.Body)
 		if err != nil {
 			slog.Info("line comment rejected by GitHub; falling back to conversation comment", "comment", id, "err", err)
-			gc, err = s.GH.IssueComment(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, s.anchoredBody(p.ID, c))
+			gc, err = s.ghc(ctx, repo).IssueComment(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, s.anchoredBody(p.ID, c))
 		}
 	default:
-		gc, err = s.GH.IssueComment(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, c.Body)
+		gc, err = s.ghc(ctx, repo).IssueComment(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, c.Body)
 	}
 	if err != nil {
 		s.DB.ExecContext(ctx, `UPDATE comments SET sync_error=? WHERE id=?`, err.Error(), id)
@@ -231,11 +231,15 @@ func (s *Server) updateComment(w http.ResponseWriter, r *http.Request) error {
 		var thread, kind string
 		var ghID int64
 		s.DB.QueryRowContext(r.Context(), `SELECT github_thread, github_kind, github_id FROM comments WHERE id=?`, root).Scan(&thread, &kind, &ghID)
-		if s.GH != nil && thread == "" && kind == "review" && ghID > 0 {
+		_, repo, err := s.loadPR(r.Context(), prID)
+		if err != nil {
+			return err
+		}
+		if s.hasGH(r.Context(), repo) && thread == "" && kind == "review" && ghID > 0 {
 			thread = s.lookupThread(r.Context(), prID, ghID)
 		}
-		if s.GH != nil && thread != "" {
-			if err := s.GH.ResolveThread(r.Context(), thread, *in.Resolved); err != nil {
+		if s.hasGH(r.Context(), repo) && thread != "" {
+			if err := s.ghc(r.Context(), repo).ResolveThread(r.Context(), thread, *in.Resolved); err != nil {
 				slog.Warn("resolve on GitHub", "comment", root, "err", err)
 			}
 		}
@@ -285,10 +289,10 @@ func (s *Server) syncComments(w http.ResponseWriter, r *http.Request) error {
 // pullComments imports comments made on github.com, rebuilds reply threads and copies
 // thread resolution. Unique github_id makes it idempotent.
 func (s *Server) pullComments(ctx context.Context, p PR, repo Repo) (int, error) {
-	if s.GH == nil || p.GitHubNumber == 0 {
+	if !s.hasGH(ctx, repo) || p.GitHubNumber == 0 {
 		return 0, nil
 	}
-	cs, err := s.GH.ListComments(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
+	cs, err := s.ghc(ctx, repo).ListComments(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
 	if err != nil {
 		return 0, err
 	}
@@ -312,7 +316,7 @@ func (s *Server) pullComments(ctx context.Context, p PR, repo Repo) (int, error)
 			n++
 		}
 	}
-	if threads, err := s.GH.Threads(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber); err == nil {
+	if threads, err := s.ghc(ctx, repo).Threads(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber); err == nil {
 		for _, t := range threads {
 			if len(t.CommentIDs) == 0 {
 				continue
@@ -330,10 +334,13 @@ func (s *Server) pullComments(ctx context.Context, p PR, repo Repo) (int, error)
 // thread ID GitHub doesn't return on creation.
 func (s *Server) lookupThread(ctx context.Context, prID, githubID int64) string {
 	p, repo, err := s.loadPR(ctx, prID)
+	if err == nil && !s.hasGH(ctx, repo) {
+		return ""
+	}
 	if err != nil || p.GitHubNumber == 0 {
 		return ""
 	}
-	threads, err := s.GH.Threads(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
+	threads, err := s.ghc(ctx, repo).Threads(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
 	if err != nil {
 		slog.Warn("read review threads", "pr", prID, "err", err)
 		return ""

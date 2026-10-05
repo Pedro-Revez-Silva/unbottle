@@ -1,0 +1,184 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"time"
+)
+
+// config is stored at ~/.config/lens/config.json (0600). Tokens are keyed by server URL
+// so one machine can talk to several Lens instances.
+type config struct {
+	URL    string            `json:"url,omitempty"`
+	Tokens map[string]string `json:"tokens,omitempty"`
+	Logins map[string]string `json:"logins,omitempty"`
+}
+
+func configPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		dir = filepath.Join(os.Getenv("HOME"), ".config")
+	}
+	return filepath.Join(dir, "lens", "config.json")
+}
+
+func loadConfig() config {
+	var c config
+	if b, err := os.ReadFile(configPath()); err == nil {
+		json.Unmarshal(b, &c)
+	}
+	if c.Tokens == nil {
+		c.Tokens = map[string]string{}
+	}
+	if c.Logins == nil {
+		c.Logins = map[string]string{}
+	}
+	return c
+}
+
+func (c config) tokenFor(u string) string { return c.Tokens[u] }
+
+func (c config) save() error {
+	p := configPath()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(c, "", "  ")
+	return os.WriteFile(p, b, 0o600)
+}
+
+func firstOf(a ...string) string {
+	for _, s := range a {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// authLogin opens the browser to Lens's GitHub sign-in. Lens redirects back to a one-shot
+// listener on 127.0.0.1 with a new Lens API token; the GitHub token never leaves the server.
+func authLogin(args []string) error {
+	fs := flag.NewFlagSet("auth login", flag.ExitOnError)
+	server := fs.String("server", "", "Lens URL (default: current)")
+	fs.Parse(args)
+	if *server != "" {
+		base = trimSlash(*server)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	nb := make([]byte, 16)
+	rand.Read(nb)
+	nonce := hex.EncodeToString(nb)
+
+	type result struct {
+		token, login string
+		err          error
+	}
+	done := make(chan result, 1)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/callback" {
+			http.NotFound(w, r)
+			return
+		}
+		q := r.URL.Query()
+		if q.Get("nonce") != nonce || q.Get("token") == "" {
+			http.Error(w, "unexpected sign-in response", http.StatusBadRequest)
+			done <- result{err: errors.New("sign-in response didn't match this login attempt")}
+			return
+		}
+		fmt.Fprint(w, "<!doctype html><title>Lens</title><body style='font:16px system-ui;text-align:center;padding:60px'>Signed in to Lens. You can close this tab.</body>")
+		done <- result{token: q.Get("token"), login: q.Get("login")}
+	})}
+	go srv.Serve(ln)
+	defer srv.Shutdown(context.Background())
+
+	u := base + "/auth/login?" + url.Values{"cli_port": {fmt.Sprint(port)}, "cli_nonce": {nonce}}.Encode()
+	fmt.Printf("Opening your browser to sign in:\n  %s\n", u)
+	openBrowser(u)
+
+	select {
+	case res := <-done:
+		if res.err != nil {
+			return res.err
+		}
+		c := loadConfig()
+		c.URL = base
+		c.Tokens[base] = res.token
+		c.Logins[base] = res.login
+		if err := c.save(); err != nil {
+			return err
+		}
+		fmt.Printf("Signed in to %s as @%s\n", base, res.login)
+		return nil
+	case <-time.After(5 * time.Minute):
+		return errors.New("timed out waiting for sign-in")
+	}
+}
+
+func authLogout() error {
+	c := loadConfig()
+	delete(c.Tokens, base)
+	delete(c.Logins, base)
+	if err := c.save(); err != nil {
+		return err
+	}
+	fmt.Printf("Signed out of %s (the token remains listed in Settings until revoked)\n", base)
+	return nil
+}
+
+func authStatus() error {
+	var me struct {
+		User   string `json:"user"`
+		Auth   bool   `json:"auth"`
+		GitHub bool   `json:"github"`
+	}
+	if err := call("GET", "/api/me", nil, &me); err != nil {
+		return err
+	}
+	mode := "GitHub sign-in"
+	if !me.Auth {
+		mode = "single-user dev mode"
+	}
+	fmt.Printf("%s: @%s (%s, GitHub %v)\n", base, me.User, mode, me.GitHub)
+	return nil
+}
+
+func openBrowser(u string) {
+	var cmd string
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = "open"
+	case "windows":
+		exec.Command("rundll32", "url.dll,FileProtocolHandler", u).Start()
+		return
+	default:
+		cmd = "xdg-open"
+	}
+	if _, err := exec.LookPath(cmd); err == nil {
+		exec.Command(cmd, u).Start()
+	}
+}
+
+func trimSlash(s string) string {
+	for len(s) > 0 && s[len(s)-1] == '/' {
+		s = s[:len(s)-1]
+	}
+	return s
+}

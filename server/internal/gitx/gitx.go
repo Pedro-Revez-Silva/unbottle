@@ -17,9 +17,7 @@ import (
 type Mirror struct {
 	Dir    string
 	Source string
-	// Env carries runtime-only git config (e.g. an auth header) so credentials never land in the mirror's config file.
-	Env []string
-	mu  sync.Mutex
+	mu     sync.Mutex
 }
 
 func Open(root, name, source string) (*Mirror, error) {
@@ -47,10 +45,12 @@ func Open(root, name, source string) (*Mirror, error) {
 	return m, nil
 }
 
-func (m *Mirror) Fetch(ctx context.Context) error {
+// Fetch updates the mirror. env carries runtime-only git config (e.g. an auth header) so
+// credentials never land in the mirror's config file.
+func (m *Mirror) Fetch(ctx context.Context, env []string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_, err := m.run(ctx, "fetch", "--prune", "--quiet", "origin")
+	_, err := m.runEnv(ctx, env, "fetch", "--prune", "--quiet", "origin")
 	return err
 }
 
@@ -84,7 +84,6 @@ func (m *Mirror) HasCommit(ctx context.Context, sha string) bool {
 func (m *Mirror) Diff(ctx context.Context, from, to string, w io.Writer) error {
 	cmd := exec.CommandContext(ctx, "git", "-C", m.Dir, "-c", "core.quotepath=off", "diff",
 		"--no-color", "--no-ext-diff", "--find-renames", "--unified=3", "--full-index", from, to)
-	cmd.Env = append(os.Environ(), m.Env...)
 	var stderr bytes.Buffer
 	cmd.Stdout = w
 	cmd.Stderr = &stderr
@@ -136,8 +135,12 @@ func (m *Mirror) Log(ctx context.Context, from, to string) ([]Commit, error) {
 }
 
 func (m *Mirror) run(ctx context.Context, args ...string) ([]byte, error) {
+	return m.runEnv(ctx, nil, args...)
+}
+
+func (m *Mirror) runEnv(ctx context.Context, env []string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", m.Dir}, args...)...)
-	cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), m.Env...)
+	cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

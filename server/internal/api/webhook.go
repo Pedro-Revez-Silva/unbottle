@@ -101,10 +101,10 @@ func (s *Server) handleEvent(ctx context.Context, repo Repo, kind string, pr *st
 			}
 		}
 	case "pull_request":
-		if pr == nil || s.GH == nil {
+		if pr == nil || !s.hasGH(ctx, repo) {
 			return
 		}
-		gp, err := s.GH.GetPR(ctx, repo.GitHubOwner, repo.GitHubRepo, pr.Number)
+		gp, err := s.ghc(ctx, repo).GetPR(ctx, repo.GitHubOwner, repo.GitHubRepo, pr.Number)
 		if err != nil {
 			log.Error("get PR", "err", err)
 			return

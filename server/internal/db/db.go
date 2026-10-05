@@ -36,6 +36,43 @@ var migrations = []string{
 	 CREATE INDEX IF NOT EXISTS pr_reviews_pr ON pr_reviews(pr_id);
 	 ALTER TABLE prs ADD COLUMN draft INTEGER NOT NULL DEFAULT 0;
 	 ALTER TABLE prs ADD COLUMN merged_sha TEXT NOT NULL DEFAULT '';`,
+	// 3: accounts. GitHub tokens are encrypted; session and API token secrets are stored as hashes.
+	`CREATE TABLE IF NOT EXISTS users (
+	   id                 INTEGER PRIMARY KEY,
+	   github_id          INTEGER NOT NULL UNIQUE,
+	   login              TEXT NOT NULL,
+	   name               TEXT NOT NULL DEFAULT '',
+	   avatar_url         TEXT NOT NULL DEFAULT '',
+	   access_token       BLOB,
+	   refresh_token      BLOB,
+	   token_expires_at   TEXT NOT NULL DEFAULT '',
+	   refresh_expires_at TEXT NOT NULL DEFAULT '',
+	   created_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+	   last_seen_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+	 );
+	 CREATE TABLE IF NOT EXISTS sessions (
+	   id_hash     TEXT PRIMARY KEY,
+	   user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	   csrf        TEXT NOT NULL,
+	   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+	   expires_at  TEXT NOT NULL
+	 );
+	 CREATE TABLE IF NOT EXISTS api_tokens (
+	   id          INTEGER PRIMARY KEY,
+	   user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	   name        TEXT NOT NULL,
+	   hash        TEXT NOT NULL UNIQUE,
+	   prefix      TEXT NOT NULL,
+	   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+	   last_used_at TEXT NOT NULL DEFAULT ''
+	 );
+	 CREATE TABLE IF NOT EXISTS oauth_states (
+	   state       TEXT PRIMARY KEY,
+	   return_to   TEXT NOT NULL DEFAULT '',
+	   cli_port    INTEGER NOT NULL DEFAULT 0,
+	   cli_nonce   TEXT NOT NULL DEFAULT '',
+	   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+	 );`,
 }
 
 func Open(path string) (*sql.DB, error) {

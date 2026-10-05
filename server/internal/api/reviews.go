@@ -95,7 +95,7 @@ func (s *Server) submitReview(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	rv := Review{Author: user, State: state, Body: in.Body, CommitSHA: p.HeadSHA}
-	if s.GH != nil && p.GitHubNumber > 0 {
+	if s.hasGH(r.Context(), repo) && p.GitHubNumber > 0 {
 		if err := s.submitToGitHub(r.Context(), p, repo, in.Event, in.Body, pending, &rv); err != nil {
 			return errf(502, "GitHub rejected the review: %v", err)
 		}
@@ -139,14 +139,14 @@ func (s *Server) submitToGitHub(ctx context.Context, p PR, repo Repo, event, bod
 			fallback = append(fallback, c)
 		}
 	}
-	res, err := s.GH.SubmitReview(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, p.HeadSHA, event, body, drafts)
+	res, err := s.ghc(ctx, repo).SubmitReview(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, p.HeadSHA, event, body, drafts)
 	if err != nil {
 		return err
 	}
 	rv.ID, rv.GitHubURL = res.ID, res.URL
 	if len(drafts) > 0 {
 		// Map the created GitHub comments back to ours so replies and resolution sync.
-		created, err := s.GH.ListReviewComments(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, res.ID)
+		created, err := s.ghc(ctx, repo).ListReviewComments(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, res.ID)
 		if err == nil {
 			used := map[int64]bool{}
 			for _, c := range pending {
@@ -161,7 +161,7 @@ func (s *Server) submitToGitHub(ctx context.Context, p PR, repo Repo, event, bod
 		}
 	}
 	for _, c := range fallback {
-		gc, err := s.GH.IssueComment(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, s.anchoredBody(p.ID, c))
+		gc, err := s.ghc(ctx, repo).IssueComment(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, s.anchoredBody(p.ID, c))
 		if err != nil {
 			s.DB.ExecContext(ctx, `UPDATE comments SET sync_error=?, pending=0 WHERE id=?`, err.Error(), c.ID)
 			continue
@@ -195,10 +195,10 @@ func (s *Server) githubPlaceable(ctx context.Context, repo Repo, p PR) (func(pat
 }
 
 func (s *Server) pullReviews(ctx context.Context, p PR, repo Repo) (int, error) {
-	if s.GH == nil || p.GitHubNumber == 0 {
+	if !s.hasGH(ctx, repo) || p.GitHubNumber == 0 {
 		return 0, nil
 	}
-	rs, err := s.GH.ListReviews(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
+	rs, err := s.ghc(ctx, repo).ListReviews(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
 	if err != nil {
 		return 0, err
 	}
@@ -320,9 +320,9 @@ func (s *Server) status(ctx context.Context, p PR, repo Repo) (Status, error) {
 	}
 	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM comments WHERE pr_id=? AND parent_id=0 AND resolved=0 AND pending=0 AND file_path<>''`, p.ID).Scan(&st.Unresolved)
 
-	if s.GH != nil && repo.GitHubOwner != "" && p.HeadSHA != "" {
+	if s.hasGH(ctx, repo) && repo.GitHubOwner != "" && p.HeadSHA != "" {
 		cs, err := s.checks.get(repo.Name+"@"+p.HeadSHA, 20*time.Second, func() ([]gh.Check, error) {
-			return s.GH.Checks(ctx, repo.GitHubOwner, repo.GitHubRepo, p.HeadSHA)
+			return s.ghc(ctx, repo).Checks(ctx, repo.GitHubOwner, repo.GitHubRepo, p.HeadSHA)
 		})
 		if err != nil {
 			st.ChecksErr = err.Error()
@@ -330,7 +330,7 @@ func (s *Server) status(ctx context.Context, p PR, repo Repo) (Status, error) {
 			st.Checks = cs
 		}
 		if p.GitHubNumber > 0 && p.State == "open" {
-			if mi, err := s.GH.MergeInfo(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber); err == nil {
+			if mi, err := s.ghc(ctx, repo).MergeInfo(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber); err == nil {
 				st.Merge = &mi
 			}
 		}
@@ -409,13 +409,13 @@ func (s *Server) mergePR(w http.ResponseWriter, r *http.Request) error {
 	if in.Method != "merge" && in.Method != "squash" && in.Method != "rebase" {
 		return errf(400, "method must be merge, squash or rebase")
 	}
-	if s.GH == nil || p.GitHubNumber == 0 {
+	if !s.hasGH(r.Context(), repo) || p.GitHubNumber == 0 {
 		return errf(400, "PR isn't on GitHub")
 	}
 	if in.Method == "squash" && in.Title == "" {
 		in.Title = fmt.Sprintf("%s (#%d)", p.Title, p.GitHubNumber)
 	}
-	sha, err := s.GH.Merge(r.Context(), repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, in.Method, in.Title, in.Message, p.HeadSHA)
+	sha, err := s.ghc(r.Context(), repo).Merge(r.Context(), repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, in.Method, in.Title, in.Message, p.HeadSHA)
 	if err != nil {
 		return errf(409, "%v", err)
 	}
@@ -436,10 +436,10 @@ func (s *Server) updateBranch(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if s.GH == nil || p.GitHubNumber == 0 {
+	if !s.hasGH(r.Context(), repo) || p.GitHubNumber == 0 {
 		return errf(400, "PR isn't on GitHub")
 	}
-	if err := s.GH.UpdateBranch(r.Context(), repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, p.HeadSHA); err != nil {
+	if err := s.ghc(r.Context(), repo).UpdateBranch(r.Context(), repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, p.HeadSHA); err != nil {
 		return errf(409, "%v", err)
 	}
 	return ok(w, map[string]string{"status": "updating"})
@@ -447,8 +447,8 @@ func (s *Server) updateBranch(w http.ResponseWriter, r *http.Request) error {
 
 // setPRState closes or reopens, mirroring to GitHub.
 func (s *Server) setPRState(ctx context.Context, p PR, repo Repo, state string) error {
-	if s.GH != nil && p.GitHubNumber > 0 && (state == "open" || state == "closed") {
-		return s.GH.SetState(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, state)
+	if s.hasGH(ctx, repo) && p.GitHubNumber > 0 && (state == "open" || state == "closed") {
+		return s.ghc(ctx, repo).SetState(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, state)
 	}
 	return nil
 }

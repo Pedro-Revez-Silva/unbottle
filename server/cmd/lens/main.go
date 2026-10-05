@@ -2,20 +2,24 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
+	"database/sql"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Pedro-Revez-Silva/lens/server/internal/api"
+	"github.com/Pedro-Revez-Silva/lens/server/internal/auth"
 	"github.com/Pedro-Revez-Silva/lens/server/internal/db"
 	"github.com/Pedro-Revez-Silva/lens/server/internal/diff"
 	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
@@ -64,22 +68,8 @@ func run() error {
 		Events:        api.NewHub(),
 	}
 
-	if token := githubToken(); token != "" {
-		c, err := gh.New(ctx, token, os.Getenv("LENS_GITHUB_API_URL"))
-		if err != nil {
-			slog.Warn("GitHub disabled", "err", err)
-		} else {
-			srv.GH = c
-			// Supply credentials to git at runtime only; nothing is written to mirror config.
-			srv.GitEnv = []string{
-				"GIT_CONFIG_COUNT=1",
-				"GIT_CONFIG_KEY_0=http.https://github.com/.extraheader",
-				"GIT_CONFIG_VALUE_0=Authorization: Basic " + basic("x-access-token", token),
-			}
-			slog.Info("GitHub connected", "user", c.Login)
-		}
-	} else {
-		slog.Warn("no GitHub token (set GITHUB_TOKEN or log in with gh); running local-only")
+	if err := configureAuth(ctx, srv, database, addr); err != nil {
+		return err
 	}
 
 	if ep := os.Getenv("LENS_S3_ENDPOINT"); ep != "" {
@@ -109,6 +99,7 @@ func run() error {
 	mux.Handle("/api/", routes)
 	mux.Handle("/media/", routes)
 	mux.Handle("/webhooks/", routes)
+	mux.Handle("/auth/", routes)
 	mux.Handle("/", spa(env("LENS_WEB_DIR", "./web/dist")))
 
 	hs := &http.Server{Addr: addr, Handler: logRequests(mux), ReadHeaderTimeout: 10 * time.Second}
@@ -123,6 +114,95 @@ func run() error {
 		return err
 	}
 	return nil
+}
+
+// configureAuth picks one of three modes:
+//   - GitHub sign-in (LENS_GITHUB_CLIENT_ID/SECRET + LENS_SECRET): every user acts as
+//     themselves; background work uses the GitHub App (LENS_GITHUB_APP_ID + key) or
+//     LENS_GITHUB_BOT_TOKEN.
+//   - Single-user dev mode: no sign-in, one token (GITHUB_TOKEN or `gh auth token`).
+//     Only allowed on a loopback address.
+//   - Local-only: no GitHub at all.
+func configureAuth(ctx context.Context, srv *api.Server, database *sql.DB, addr string) error {
+	apiURL := os.Getenv("LENS_GITHUB_API_URL")
+	clientID := os.Getenv("LENS_GITHUB_CLIENT_ID")
+
+	if clientID == "" {
+		if !isLoopback(addr) {
+			return fmt.Errorf("LENS_ADDR %s is not loopback: configure GitHub sign-in (LENS_GITHUB_CLIENT_ID, LENS_GITHUB_CLIENT_SECRET, LENS_SECRET) before exposing Lens", addr)
+		}
+		a, _ := auth.New(database, strings.Repeat("dev", 11))
+		srv.Auth = a
+		a.DevUser = auth.User{Login: "local"}
+		if token := githubToken(); token != "" {
+			c, err := gh.New(ctx, token, apiURL)
+			if err != nil {
+				slog.Warn("GitHub disabled", "err", err)
+				return nil
+			}
+			a.DevUser = auth.User{Login: c.Login}
+			a.DevClient = c
+			srv.Bot = api.BotFromToken(c)
+			slog.Info("single-user dev mode", "github", c.Login)
+		} else {
+			slog.Warn("no GitHub token (set GITHUB_TOKEN or log in with gh); running local-only")
+		}
+		return nil
+	}
+
+	a, err := auth.New(database, os.Getenv("LENS_SECRET"))
+	if err != nil {
+		return err
+	}
+	a.OAuth = &gh.OAuth{ClientID: clientID, ClientSecret: os.Getenv("LENS_GITHUB_CLIENT_SECRET"), WebURL: os.Getenv("LENS_GITHUB_WEB_URL")}
+	if a.OAuth.ClientSecret == "" {
+		return errors.New("LENS_GITHUB_CLIENT_SECRET is required with LENS_GITHUB_CLIENT_ID")
+	}
+	a.APIURL = apiURL
+	a.PublicURL = srv.PublicURL
+	srv.Auth = a
+
+	switch {
+	case os.Getenv("LENS_GITHUB_APP_ID") != "":
+		appID, err := strconv.ParseInt(os.Getenv("LENS_GITHUB_APP_ID"), 10, 64)
+		if err != nil {
+			return fmt.Errorf("LENS_GITHUB_APP_ID: %w", err)
+		}
+		pemBytes := []byte(os.Getenv("LENS_GITHUB_APP_PRIVATE_KEY"))
+		if f := os.Getenv("LENS_GITHUB_APP_PRIVATE_KEY_FILE"); f != "" {
+			if pemBytes, err = os.ReadFile(f); err != nil {
+				return err
+			}
+		}
+		key, err := gh.ParsePrivateKey(pemBytes)
+		if err != nil {
+			return err
+		}
+		srv.Bot = api.BotFromApp(&gh.App{ID: appID, Key: key, APIURL: apiURL}, apiURL)
+		slog.Info("GitHub sign-in enabled; background work uses the GitHub App", "app", appID)
+	case os.Getenv("LENS_GITHUB_BOT_TOKEN") != "":
+		c, err := gh.New(ctx, os.Getenv("LENS_GITHUB_BOT_TOKEN"), apiURL)
+		if err != nil {
+			return fmt.Errorf("LENS_GITHUB_BOT_TOKEN: %w", err)
+		}
+		srv.Bot = api.BotFromToken(c)
+		slog.Info("GitHub sign-in enabled; background work uses a bot token", "bot", c.Login)
+	default:
+		slog.Warn("GitHub sign-in enabled without an App or bot token: webhooks and background fetches of private repos will fail")
+	}
+	return nil
+}
+
+func isLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func githubToken() string {
@@ -183,8 +263,4 @@ func logRequests(h http.Handler) http.Handler {
 			slog.Info("http", "method", r.Method, "path", r.URL.Path, "status", sw.code, "dur", time.Since(start).Round(time.Millisecond))
 		}
 	})
-}
-
-func basic(user, pass string) string {
-	return base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
 }

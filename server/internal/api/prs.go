@@ -339,7 +339,7 @@ func (s *Server) publish(ctx context.Context, id int64, draft bool) error {
 	if err != nil {
 		return err
 	}
-	if s.GH == nil {
+	if !s.hasGH(ctx, repo) {
 		return errf(400, "no GitHub token configured")
 	}
 	if repo.GitHubOwner == "" {
@@ -349,7 +349,7 @@ func (s *Server) publish(ctx context.Context, id int64, draft bool) error {
 		return s.syncGitHubBody(ctx, id)
 	}
 	body := gh.MergeBody("", s.githubBlock(ctx, p))
-	gp, err := s.GH.CreatePR(ctx, repo.GitHubOwner, repo.GitHubRepo, p.Title, body, p.BaseRef, p.HeadRef, draft)
+	gp, err := s.ghc(ctx, repo).CreatePR(ctx, repo.GitHubOwner, repo.GitHubRepo, p.Title, body, p.BaseRef, p.HeadRef, draft)
 	if err != nil {
 		return err
 	}
@@ -377,14 +377,14 @@ func (s *Server) publish(ctx context.Context, id int64, draft bool) error {
 
 func (s *Server) syncGitHubBody(ctx context.Context, id int64) error {
 	p, repo, err := s.loadPR(ctx, id)
-	if err != nil || s.GH == nil || p.GitHubNumber == 0 {
+	if err != nil || !s.hasGH(ctx, repo) || p.GitHubNumber == 0 {
 		return err
 	}
-	cur, err := s.GH.GetPR(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
+	cur, err := s.ghc(ctx, repo).GetPR(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
 	if err != nil {
 		return err
 	}
-	return s.GH.UpdateBody(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, gh.MergeBody(cur.Body, s.githubBlock(ctx, p)))
+	return s.ghc(ctx, repo).UpdateBody(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, gh.MergeBody(cur.Body, s.githubBlock(ctx, p)))
 }
 
 func (s *Server) githubBlock(ctx context.Context, p PR) string {

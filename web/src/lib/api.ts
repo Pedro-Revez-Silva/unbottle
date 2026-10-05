@@ -140,7 +140,24 @@ export type Status = {
   headSha: string;
 };
 
-export type Me = { user: string; github: boolean; storage: boolean };
+export type Me = {
+  user: string;
+  profile: { id: number; login: string; name: string; avatarUrl: string };
+  github: boolean;
+  storage: boolean;
+  auth: boolean;
+  csrf: string;
+};
+export type APIToken = { id: number; name: string; prefix: string; createdAt: string; lastUsedAt?: string };
+
+// Set from /api/me; sent on every write so cookie sessions are CSRF-safe.
+let csrf = "";
+export function setCSRF(v: string) {
+  csrf = v;
+}
+export function getCSRF() {
+  return csrf;
+}
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -149,7 +166,7 @@ export class ApiError extends Error {
 }
 
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const init: RequestInit = { method, headers: {} };
+  const init: RequestInit = { method, headers: method === "GET" ? {} : { "X-CSRF-Token": csrf } };
   if (body instanceof FormData) {
     init.body = body;
   } else if (body !== undefined) {
@@ -157,6 +174,9 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
     (init.headers as Record<string, string>)["Content-Type"] = "application/json";
   }
   const res = await fetch(path, init);
+  if (res.status === 401 && path !== "/api/me") {
+    window.location.href = `/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`;
+  }
   if (!res.ok) {
     let msg = res.statusText;
     try {
@@ -178,7 +198,15 @@ const q = (params: Record<string, string | undefined>) => {
 export type Range = { since?: string };
 
 export const api = {
-  me: () => req<Me>("GET", "/api/me"),
+  me: async () => {
+    const m = await req<Me>("GET", "/api/me");
+    setCSRF(m.csrf);
+    return m;
+  },
+  logout: () => req<void>("POST", "/auth/logout"),
+  tokens: () => req<APIToken[]>("GET", "/api/tokens"),
+  createToken: (name: string) => req<{ token: string }>("POST", "/api/tokens", { name }),
+  revokeToken: (id: number) => req<void>("DELETE", `/api/tokens/${id}`),
   repos: () => req<Repo[]>("GET", "/api/repos"),
   addRepo: (source: string, name?: string) => req<Repo>("POST", "/api/repos", { source, name }),
   fetchRepo: (name: string) => req<{ refreshed: number }>("POST", `/api/repos/${name}/fetch`),
@@ -240,6 +268,7 @@ export function uploadMedia(prId: number, file: Blob, name: string, title: strin
     fd.append("file", file, name);
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `/api/prs/${prId}/media`);
+    xhr.setRequestHeader("X-CSRF-Token", getCSRF());
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) resolve(JSON.parse(xhr.responseText));

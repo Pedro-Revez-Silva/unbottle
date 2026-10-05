@@ -7,12 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 )
 
 func New(headSHA string) *Fake {
-	return &Fake{prs: map[int]map[string]any{}, resolved: map[string]bool{}, headSHA: headSHA, annPath: "a.go", annLine: 2}
+	return &Fake{prs: map[int]map[string]any{}, resolved: map[string]bool{}, headSHA: headSHA, annPath: "a.go", annLine: 2, defaultLogin: "reviewer"}
 }
 
 // SetHead changes the head SHA the fake reports, simulating a push GitHub has seen.
@@ -59,6 +60,33 @@ type Fake struct {
 	headSHA   string
 	annPath   string
 	annLine   int
+	tokenTTL  int
+	actors    []string
+	// defaultLogin is who the fake consent screen signs in when no ?login= is given.
+	defaultLogin string
+}
+
+func (f *Fake) SetDefaultLogin(l string) { f.mu.Lock(); f.defaultLogin = l; f.mu.Unlock() }
+
+// Actors lists write calls as "METHOD path by <login-or-token>", to verify attribution.
+func (f *Fake) Actors() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.actors...)
+}
+
+// SetTokenTTL controls expires_in on issued user tokens (0 = non-expiring).
+func (f *Fake) SetTokenTTL(sec int) { f.mu.Lock(); f.tokenTTL = sec; f.mu.Unlock() }
+
+func idFor(login string) int64 {
+	var h int64 = 7
+	for _, c := range login {
+		h = h*31 + int64(c)
+	}
+	if h < 0 {
+		h = -h
+	}
+	return h%1_000_000 + 1
 }
 
 // SetAnnotation moves the failing lint annotation, so demos can point it at real code.
@@ -74,15 +102,55 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	body, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(strings.NewReader(string(body)))
 	var in map[string]any
 	json.Unmarshal(body, &in)
 	path := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/api/v3"), "/api")
+	if strings.HasPrefix(r.URL.Path, "/login/oauth/") {
+		path = r.URL.Path
+	}
 	f.calls = append(f.calls, r.Method+" "+path)
+	if a := r.Header.Get("Authorization"); r.Method != "GET" && a != "" {
+		f.actors = append(f.actors, r.Method+" "+path+" by "+strings.TrimPrefix(strings.TrimPrefix(a, "Bearer "), "tok-"))
+	}
 	w.Header().Set("Content-Type", "application/json")
-	user := map[string]any{"login": "reviewer"}
+	// The bearer token identifies the user: "tok-<login>" acts as <login>, anything else
+	// is "reviewer". OAuth codes "code-<login>" exchange for "tok-<login>".
+	login := "reviewer"
+	if a := r.Header.Get("Authorization"); strings.HasPrefix(a, "Bearer tok-") {
+		login = strings.TrimPrefix(a, "Bearer tok-")
+	}
+	user := map[string]any{"login": login, "id": idFor(login), "name": strings.ToUpper(login[:1]) + login[1:], "avatar_url": ""}
 	send := func(v any) { json.NewEncoder(w).Encode(v) }
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	switch {
+	case r.URL.Path == "/login/oauth/authorize":
+		// Stand-in for GitHub's consent screen: ?login=<user> picks who signs in (default "reviewer").
+		who := r.URL.Query().Get("login")
+		if who == "" {
+			who = f.defaultLogin
+		}
+		cb, _ := url.Parse(r.URL.Query().Get("redirect_uri"))
+		q := cb.Query()
+		q.Set("code", "code-"+who)
+		q.Set("state", r.URL.Query().Get("state"))
+		cb.RawQuery = q.Encode()
+		w.Header().Del("Content-Type")
+		http.Redirect(w, r, cb.String(), http.StatusFound)
+	case path == "/login/oauth/access_token":
+		vals, _ := url.ParseQuery(string(body))
+		code := vals.Get("code")
+		if rt := vals.Get("refresh_token"); rt != "" {
+			f.calls = append(f.calls, "REFRESH "+rt)
+			send(map[string]any{"access_token": strings.Replace(rt, "refresh-", "tok-", 1), "refresh_token": rt, "expires_in": 28800})
+			return
+		}
+		if !strings.HasPrefix(code, "code-") {
+			send(map[string]any{"error": "bad_verification_code"})
+			return
+		}
+		u := strings.TrimPrefix(code, "code-")
+		send(map[string]any{"access_token": "tok-" + u, "refresh_token": "refresh-" + u, "expires_in": f.tokenTTL})
 	case path == "/user":
 		send(user)
 	case path == "/graphql":

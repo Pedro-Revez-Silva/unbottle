@@ -1,5 +1,7 @@
 // Command lens-fakegh serves an in-memory fake of GitHub's API for local demos and UI tests.
-// Point Lens at it with LENS_GITHUB_API_URL=http://127.0.0.1:7421/api/v3 and GITHUB_TOKEN=fake.
+// Point Lens at it with LENS_GITHUB_API_URL=http://127.0.0.1:7421/api/v3 and either
+// GITHUB_TOKEN=fake (dev mode) or LENS_GITHUB_WEB_URL=http://127.0.0.1:7421 with any
+// client ID/secret (sign-in; the consent screen auto-approves, ?login=<user> picks who).
 package main
 
 import (
@@ -26,6 +28,9 @@ func main() {
 	mux.Handle("/", f)
 	mux.HandleFunc("POST /_fake/head", func(w http.ResponseWriter, r *http.Request) {
 		f.SetHead(r.URL.Query().Get("sha"))
+	})
+	mux.HandleFunc("POST /_fake/login", func(w http.ResponseWriter, r *http.Request) {
+		f.SetDefaultLogin(r.URL.Query().Get("as"))
 	})
 	log.Printf("fake GitHub on http://%s/api/v3", *addr)
 	log.Fatal(http.ListenAndServe(*addr, mux))
