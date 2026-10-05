@@ -489,3 +489,68 @@ func TestAccessControl(t *testing.T) {
 		t.Fatalf("reader create PR = %d, want 403", code)
 	}
 }
+
+func TestPRMetadata(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	os.MkdirAll(src, 0o755)
+	run(t, src, "git", "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(src, "a.go"), []byte("package a\n"), 0o644)
+	run(t, src, "git", "add", "-A")
+	run(t, src, "git", "commit", "-qm", "init")
+	run(t, src, "git", "branch", "release")
+	run(t, src, "git", "checkout", "-qb", "feat")
+	os.WriteFile(filepath.Join(src, "a.go"), []byte("package a\n\nvar x = 1\n"), 0o644)
+	run(t, src, "git", "commit", "-qam", "feat")
+
+	fake := ghfake.New(run(t, src, "git", "rev-parse", "HEAD"))
+	ts, srv := newAuthServer(t, tmp, fake)
+	srv.DB.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src)
+	author := client{t, ts.URL, signIn(t, ts, "author")}
+
+	var pr PR
+	if code := author.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "Feat", "baseRef": "main", "headRef": "feat", "publish": true, "draft": true,
+		"reviewers": []string{"reviewer", "o/backend"}, "labels": []string{"bug"}}, &pr); code != 201 {
+		t.Fatalf("create: %d", code)
+	}
+	author.do("GET", fmt.Sprintf("/api/prs/%d", pr.ID), nil, &pr)
+	if !pr.Draft || len(pr.Meta.Reviewers) != 1 || pr.Meta.Reviewers[0] != "reviewer" || len(pr.Meta.TeamReviewers) != 1 || len(pr.Meta.Labels) != 1 {
+		t.Fatalf("initial meta not applied: draft=%v %+v", pr.Draft, pr.Meta)
+	}
+	base := fmt.Sprintf("/api/prs/%d/meta", pr.ID)
+
+	var cands map[string]any
+	author.do("GET", fmt.Sprintf("/api/prs/%d/candidates", pr.ID), nil, &cands)
+	for _, p := range cands["people"].([]any) {
+		if p.(map[string]any)["login"] == "author" {
+			t.Fatal("author offered as their own reviewer")
+		}
+	}
+	if len(cands["labels"].([]any)) != 2 {
+		t.Fatalf("labels: %v", cands["labels"])
+	}
+
+	var meta gh.Meta
+	f := false
+	if code := author.do("PATCH", base, map[string]any{"addReviewers": []string{"carol"}, "removeReviewers": []string{"reviewer", "o/backend"},
+		"addAssignees": []string{"author"}, "labels": []string{"needs-video"}, "draft": &f, "baseRef": "release"}, &meta); code != 200 {
+		t.Fatalf("update meta: %d", code)
+	}
+	if len(meta.Reviewers) != 1 || meta.Reviewers[0] != "carol" || len(meta.TeamReviewers) != 0 || meta.Assignees[0] != "author" ||
+		meta.Labels[0].Name != "needs-video" || meta.Draft || meta.BaseRef != "release" {
+		t.Fatalf("meta after update: %+v", meta)
+	}
+	author.do("GET", fmt.Sprintf("/api/prs/%d", pr.ID), nil, &pr)
+	if pr.BaseRef != "release" || pr.Draft {
+		t.Fatalf("PR not updated locally: base=%s draft=%v", pr.BaseRef, pr.Draft)
+	}
+	if !contains(fake.Actors(), "POST /repos/o/r/pulls/1/requested_reviewers by author") {
+		t.Fatalf("reviewers not requested as the author: %v", fake.Actors())
+	}
+	if code := author.do("PATCH", base, map[string]any{"addReviewers": []string{"author"}}, nil); code != 422 {
+		t.Fatalf("GitHub rejection should surface as 422, got %d", code)
+	}
+}

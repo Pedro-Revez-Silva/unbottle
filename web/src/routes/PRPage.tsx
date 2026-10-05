@@ -8,6 +8,7 @@ import { CommentView, DiffView, type DiffViewHandle, type Focus } from "../compo
 import { MediaPanel } from "../components/MediaPanel";
 import { WalkthroughEditor, draftFrom, type DraftSection } from "../components/WalkthroughEditor";
 import { ReviewBar } from "../components/ReviewBar";
+import { LabelChip, MetaPanel } from "../components/MetaPanel";
 
 export function PRPage({ id, since }: { id: number; since?: string }) {
   const qc = useQueryClient();
@@ -121,7 +122,10 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             ← PRs
           </Link>
           <h1>{p.title}</h1>
-          <span className={`state state-${p.state}`}>{p.draft && p.state === "open" ? "draft" : p.state}</span>
+          <span className={`state state-${p.draft && p.state === "open" ? "draft" : p.state}`}>{p.draft && p.state === "open" ? "draft" : p.state}</span>
+          {p.meta.labels.map((l) => (
+            <LabelChip key={l.name} l={l} />
+          ))}
         </div>
         <div className="pr-meta">
           <span>
@@ -311,7 +315,12 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
               currentCode={currentCode}
             />
           )}
-          {tab === "overview" && <Overview id={id} />}
+          {tab === "overview" && (
+            <>
+              <MetaPanel pr={p} canEdit={!!me.data?.github} />
+              <Overview id={id} />
+            </>
+          )}
           {tab === "conversation" && (
             <Conversation
               id={id}

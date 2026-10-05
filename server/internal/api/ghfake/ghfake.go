@@ -171,6 +171,13 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/graphql":
 		q, _ := in["query"].(string)
 		vars, _ := in["variables"].(map[string]any)
+		if strings.Contains(q, "PullRequestReadyForReview") || strings.Contains(q, "convertPullRequestToDraft") {
+			var n int
+			fmt.Sscanf(vars["id"].(string), "PR_%d", &n)
+			f.prs[n]["draft"] = strings.Contains(q, "convertPullRequestToDraft")
+			send(map[string]any{"data": map[string]any{}})
+			return
+		}
 		if strings.Contains(q, "resolveReviewThread") || strings.Contains(q, "unresolveReviewThread") {
 			f.resolved[vars["id"].(string)] = !strings.Contains(q, "unresolve")
 			send(map[string]any{"data": map[string]any{}})
@@ -199,9 +206,76 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Sscan(parts[4], &n)
 		pr := f.prs[n]
 		for k, v := range in {
+			if k == "base" {
+				ref := v
+				if m, ok := v.(map[string]any); ok {
+					ref = m["ref"]
+				}
+				pr["base"] = map[string]any{"ref": ref}
+				continue
+			}
 			pr[k] = v
 		}
+		pr["node_id"] = fmt.Sprintf("PR_%d", n)
 		send(pr)
+	case len(parts) == 6 && parts[3] == "pulls" && parts[5] == "requested_reviewers":
+		var n int
+		fmt.Sscan(parts[4], &n)
+		pr := f.prs[n]
+		users, _ := pr["requested_reviewers"].([]any)
+		teams, _ := pr["requested_teams"].([]any)
+		rs, _ := in["reviewers"].([]any)
+		ts, _ := in["team_reviewers"].([]any)
+		if r.Method == "POST" {
+			for _, u := range rs {
+				if u == pr["user"].(map[string]any)["login"] {
+					w.WriteHeader(422)
+					send(map[string]any{"message": "Review cannot be requested from pull request author."})
+					return
+				}
+				users = append(users, map[string]any{"login": u})
+			}
+			for _, t := range ts {
+				teams = append(teams, map[string]any{"slug": t})
+			}
+		} else {
+			users = without(users, "login", rs)
+			teams = without(teams, "slug", ts)
+		}
+		pr["requested_reviewers"], pr["requested_teams"] = users, teams
+		send(pr)
+	case len(parts) == 6 && parts[3] == "issues" && parts[5] == "assignees":
+		var n int
+		fmt.Sscan(parts[4], &n)
+		pr := f.prs[n]
+		as, _ := pr["assignees"].([]any)
+		in2, _ := in["assignees"].([]any)
+		if r.Method == "POST" {
+			for _, u := range in2 {
+				as = append(as, map[string]any{"login": u})
+			}
+		} else {
+			as = without(as, "login", in2)
+		}
+		pr["assignees"] = as
+		send(pr)
+	case len(parts) == 6 && parts[3] == "issues" && parts[5] == "labels" && r.Method == "PUT":
+		var n int
+		fmt.Sscan(parts[4], &n)
+		var ls []any
+		json.Unmarshal(body, &ls)
+		out := []any{}
+		for _, l := range ls {
+			out = append(out, map[string]any{"name": l, "color": "ededed"})
+		}
+		f.prs[n]["labels"] = out
+		send(out)
+	case len(parts) == 4 && parts[3] == "assignees":
+		send([]any{map[string]any{"login": "author"}, map[string]any{"login": "reviewer"}, map[string]any{"login": "carol"}})
+	case len(parts) == 4 && parts[3] == "teams":
+		send([]any{map[string]any{"slug": "backend", "name": "Backend"}})
+	case len(parts) == 4 && parts[3] == "labels":
+		send([]any{map[string]any{"name": "bug", "color": "d73a4a"}, map[string]any{"name": "needs-video", "color": "0e8a16"}})
 	case len(parts) == 6 && parts[3] == "pulls" && parts[5] == "merge":
 		var n int
 		fmt.Sscan(parts[4], &n)
@@ -311,4 +385,20 @@ func (f *Fake) Called(prefix string) int {
 		}
 	}
 	return n
+}
+
+func without(xs []any, key string, remove []any) []any {
+	out := []any{}
+	for _, x := range xs {
+		keep := true
+		for _, r := range remove {
+			if x.(map[string]any)[key] == r {
+				keep = false
+			}
+		}
+		if keep {
+			out = append(out, x)
+		}
+	}
+	return out
 }

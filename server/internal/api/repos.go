@@ -293,6 +293,9 @@ func (s *Server) upsertGitHubPR(ctx context.Context, repo Repo, p gh.PR) (int64,
 	err := s.DB.QueryRowContext(ctx, `SELECT id FROM prs WHERE repo_id=? AND github_number=?`, repo.ID, p.Number).Scan(&id)
 	if err == nil {
 		_, err = s.DB.ExecContext(ctx, `UPDATE prs SET title=?, state=?, base_ref=?, github_url=?, draft=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, p.Title, p.State, p.BaseRef, p.URL, p.Draft, id)
+		if err == nil {
+			s.storeMeta(ctx, id, p.Meta)
+		}
 		return id, false, err
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -304,6 +307,7 @@ func (s *Server) upsertGitHubPR(ctx context.Context, repo Repo, p gh.PR) (int64,
 		return 0, false, err
 	}
 	id, _ = res.LastInsertId()
+	s.storeMeta(ctx, id, p.Meta)
 	return id, true, nil
 }
 

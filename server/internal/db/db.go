@@ -73,6 +73,8 @@ var migrations = []string{
 	   cli_nonce   TEXT NOT NULL DEFAULT '',
 	   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 	 );`,
+	// 4: reviewers, assignees and labels mirrored from GitHub (JSON), for the inbox and header.
+	`ALTER TABLE prs ADD COLUMN meta TEXT NOT NULL DEFAULT '{}';`,
 }
 
 func Open(path string) (*sql.DB, error) {

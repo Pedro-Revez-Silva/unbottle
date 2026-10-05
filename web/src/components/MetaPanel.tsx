@@ -1,0 +1,156 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { api, type Candidate, type Label, type PR } from "../lib/api";
+
+// Reviewers, assignees, labels and draft state, edited in place and synced to GitHub.
+export function MetaPanel({ pr, canEdit }: { pr: PR; canEdit: boolean }) {
+  const qc = useQueryClient();
+  const m = pr.meta;
+  const cands = useQuery({ queryKey: ["candidates", pr.id], queryFn: () => api.candidates(pr.id), enabled: canEdit && pr.githubNumber > 0, staleTime: 5 * 60_000 });
+  const update = useMutation({
+    mutationFn: (body: Parameters<typeof api.updateMeta>[1]) => api.updateMeta(pr.id, body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["pr", pr.id] }),
+  });
+  if (!pr.githubNumber) return null;
+  const org = cands.data?.org;
+  const requested = [...m.reviewers, ...m.teamReviewers.map((t) => `${org ?? ""}/${t}`)];
+
+  return (
+    <div className="meta-panel">
+      <Field
+        label="Reviewers"
+        editable={canEdit}
+        values={requested}
+        render={(v) => (v.includes("/") ? <span className="team">👥 {v.split("/")[1]}</span> : <>@{v}</>)}
+        options={(cands.data?.people ?? []).map((c: Candidate) => (c.team ? `${org}/${c.login}` : c.login))}
+        onAdd={(v) => update.mutate({ addReviewers: [v] })}
+        onRemove={(v) => update.mutate({ removeReviewers: [v] })}
+        empty="No one requested"
+      />
+      <Field
+        label="Assignees"
+        editable={canEdit}
+        values={m.assignees}
+        render={(v) => <>@{v}</>}
+        options={(cands.data?.people ?? []).filter((c) => !c.team).map((c) => c.login)}
+        onAdd={(v) => update.mutate({ addAssignees: [v] })}
+        onRemove={(v) => update.mutate({ removeAssignees: [v] })}
+        empty="Unassigned"
+      />
+      <Field
+        label="Labels"
+        editable={canEdit}
+        values={m.labels.map((l) => l.name)}
+        render={(v) => <LabelChip l={m.labels.find((l) => l.name === v) ?? cands.data?.labels.find((l) => l.name === v) ?? { name: v, color: "888888" }} />}
+        options={(cands.data?.labels ?? []).map((l) => l.name)}
+        onAdd={(v) => update.mutate({ labels: [...m.labels.map((l) => l.name), v] })}
+        onRemove={(v) => update.mutate({ labels: m.labels.map((l) => l.name).filter((x) => x !== v) })}
+        empty="None"
+      />
+      {canEdit && pr.state === "open" && (
+        <div className="meta-row">
+          <span className="meta-label">Status</span>
+          <button className="small" disabled={update.isPending} onClick={() => update.mutate({ draft: !pr.draft })}>
+            {pr.draft ? "Ready for review" : "Convert to draft"}
+          </button>
+        </div>
+      )}
+      {update.error && <p className="warn small">{update.error.message}</p>}
+    </div>
+  );
+}
+
+export function LabelChip({ l }: { l: Label }) {
+  const c = `#${l.color || "888888"}`;
+  return (
+    <span className="label-chip" style={{ borderColor: c, color: c, background: `${c}22` }}>
+      {l.name}
+    </span>
+  );
+}
+
+function Field({
+  label,
+  values,
+  options,
+  render,
+  onAdd,
+  onRemove,
+  editable,
+  empty,
+}: {
+  label: string;
+  values: string[];
+  options: string[];
+  render: (v: string) => React.ReactNode;
+  onAdd: (v: string) => void;
+  onRemove: (v: string) => void;
+  editable: boolean;
+  empty: string;
+}) {
+  const [adding, setAdding] = useState(false);
+  const [q, setQ] = useState("");
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!adding) return;
+    const close = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setAdding(false);
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [adding]);
+  const avail = options.filter((o) => !values.includes(o) && o.toLowerCase().includes(q.toLowerCase())).slice(0, 12);
+  return (
+    <div className="meta-row" ref={ref}>
+      <span className="meta-label">{label}</span>
+      <div className="meta-values">
+        {values.length === 0 && <span className="muted small">{empty}</span>}
+        {values.map((v) => (
+          <span key={v} className="meta-value">
+            {render(v)}
+            {editable && (
+              <button className="link x" title="Remove" onClick={() => onRemove(v)}>
+                ×
+              </button>
+            )}
+          </span>
+        ))}
+        {editable && (
+          <button className="link small" onClick={() => setAdding(!adding)}>
+            + Add
+          </button>
+        )}
+      </div>
+      {adding && (
+        <div className="picker">
+          <input
+            autoFocus
+            value={q}
+            placeholder="Filter…"
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (avail[0] || q.trim())) {
+                onAdd(avail[0] ?? q.trim());
+                setQ("");
+                setAdding(false);
+              }
+              if (e.key === "Escape") setAdding(false);
+            }}
+          />
+          {avail.map((o) => (
+            <button
+              key={o}
+              className="picker-item"
+              onClick={() => {
+                onAdd(o);
+                setQ("");
+                setAdding(false);
+              }}
+            >
+              {o}
+            </button>
+          ))}
+          {avail.length === 0 && <span className="muted small">No matches; Enter adds “{q}”</span>}
+        </div>
+      )}
+    </div>
+  );
+}

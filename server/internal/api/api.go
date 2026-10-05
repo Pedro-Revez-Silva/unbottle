@@ -66,6 +66,8 @@ func (s *Server) Routes() http.Handler {
 	h("PATCH /api/prs/{id}", s.updatePR)
 	h("POST /api/prs/{id}/refresh", s.refreshPR)
 	h("POST /api/prs/{id}/publish", s.publishPR)
+	h("PATCH /api/prs/{id}/meta", s.updateMeta)
+	h("GET /api/prs/{id}/candidates", s.candidates)
 
 	h("GET /api/prs/{id}/diff", s.getDiff)
 	h("GET /api/prs/{id}/hunks", s.getHunks)

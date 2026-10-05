@@ -131,6 +131,7 @@ export function NewPRPage() {
   const [body, setBody] = useState("");
   const [publish, setPublish] = useState(true);
   const [draft, setDraft] = useState(false);
+  const [reviewers, setReviewers] = useState("");
 
   useEffect(() => {
     if (!repo && repos.data?.[0]) setRepo(repos.data[0].name);
@@ -151,7 +152,17 @@ export function NewPRPage() {
   const repoInfo = repos.data?.find((r) => r.name === repo);
   const canPublish = !!me.data?.github && !!repoInfo?.githubOwner;
   const create = useMutation({
-    mutationFn: () => api.createPR({ repo, title, body, baseRef: base, headRef: head, publish: publish && canPublish, draft }),
+    mutationFn: () =>
+      api.createPR({
+        repo,
+        title,
+        body,
+        baseRef: base,
+        headRef: head,
+        publish: publish && canPublish,
+        draft,
+        reviewers: reviewers.split(/[\s,]+/).map((r) => r.replace(/^@/, "")).filter(Boolean),
+      }),
     onSuccess: (p) => navigate({ to: "/prs/$id", params: { id: String(p.id) } }),
   });
 
@@ -188,6 +199,8 @@ export function NewPRPage() {
         <input value={title} onChange={(e) => setTitle(e.target.value)} />
         <label>Description</label>
         <textarea rows={8} value={body} placeholder="Why this change? What should reviewers focus on? (Markdown)" onChange={(e) => setBody(e.target.value)} />
+        <label>Reviewers</label>
+        <input value={reviewers} placeholder="@alice, @bob, org/team" disabled={!publish || !canPublish} onChange={(e) => setReviewers(e.target.value)} />
         <label />
         <div className="row">
           <label className="check" title={canPublish ? "" : "Repo not linked to GitHub or no token"}>

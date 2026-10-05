@@ -31,7 +31,12 @@ export type PR = {
   revisions?: Revision[];
   commits?: Commit[];
   lastReviewed?: string;
+  meta: PRMeta;
 };
+
+export type Label = { name: string; color: string };
+export type PRMeta = { reviewers: string[]; teamReviewers: string[]; assignees: string[]; labels: Label[]; draft: boolean; baseRef: string };
+export type Candidate = { login: string; avatarUrl?: string; team?: boolean; name?: string };
 
 export type Line = { k: " " | "+" | "-"; o?: number; n?: number; t: string; noeol?: boolean };
 
@@ -215,11 +220,26 @@ export const api = {
 
   prs: (state = "open") => req<PR[]>("GET", `/api/prs${q({ state })}`),
   pr: (id: number) => req<PR>("GET", `/api/prs/${id}`),
-  createPR: (body: { repo: string; title: string; body: string; baseRef: string; headRef: string; publish: boolean; draft: boolean }) =>
+  createPR: (body: {
+    repo: string;
+    title: string;
+    body: string;
+    baseRef: string;
+    headRef: string;
+    publish: boolean;
+    draft: boolean;
+    reviewers?: string[];
+    labels?: string[];
+  }) =>
     req<PR>("POST", "/api/prs", body),
   updatePR: (id: number, body: Partial<Pick<PR, "title" | "body" | "state">>) => req<PR>("PATCH", `/api/prs/${id}`, body),
   refreshPR: (id: number) => req<{ changed: boolean }>("POST", `/api/prs/${id}/refresh`),
   publishPR: (id: number, draft = false) => req<PR>("POST", `/api/prs/${id}/publish`, { draft }),
+  updateMeta: (
+    id: number,
+    body: Partial<{ addReviewers: string[]; removeReviewers: string[]; addAssignees: string[]; removeAssignees: string[]; labels: string[]; draft: boolean; baseRef: string }>,
+  ) => req<PRMeta>("PATCH", `/api/prs/${id}/meta`, body),
+  candidates: (id: number) => req<{ people: Candidate[]; labels: Label[]; org?: string }>("GET", `/api/prs/${id}/candidates`),
 
   diff: (id: number, r: Range) => req<DiffManifest>("GET", `/api/prs/${id}/diff${q({ since: r.since })}`),
   hunks: (id: number, ids: string[], r: Range) =>

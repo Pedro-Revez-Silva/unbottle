@@ -23,7 +23,9 @@ import (
 const usage = `lens — PR reviews with walkthroughs, video and diagrams
 
 Usage:
-  lens pr create [-title T] [-body B] [-base main] [-draft] [-no-github]   open a PR for the current branch
+  lens pr create [-title T] [-body B] [-base main] [-draft] [-no-github] [-reviewer a,b] [-label x]
+  lens pr edit <id> [-add-reviewer a,org/team] [-remove-reviewer a] [-add-assignee a] [-remove-assignee a]
+                    [-labels x,y] [-ready | -draft] [-base B]
   lens pr list [-state open|closed|merged|all]
   lens pr view <id>                         open in the browser
   lens pr context <id> [-since SHA] [-json] agent-ready context (markdown by default)
@@ -65,6 +67,8 @@ func main() {
 		err = prComment(args)
 	case "pr review":
 		err = prReview(args)
+	case "pr edit":
+		err = prEdit(args)
 	case "pr status":
 		err = prStatus(args)
 	case "pr merge":
@@ -118,6 +122,8 @@ func prCreate(args []string) error {
 	baseRef := fs.String("base", "", "base branch (default: origin's default branch)")
 	draft := fs.Bool("draft", false, "open as draft on GitHub")
 	noGH := fs.Bool("no-github", false, "create in Lens only")
+	reviewers := fs.String("reviewer", "", "comma-separated reviewers (users or org/team)")
+	labels := fs.String("label", "", "comma-separated labels")
 	fs.Parse(args)
 
 	branch, err := git("rev-parse", "--abbrev-ref", "HEAD")
@@ -151,6 +157,7 @@ func prCreate(args []string) error {
 	err = call("POST", "/api/prs", map[string]any{
 		"repo": r.Name, "title": *title, "body": *body, "baseRef": *baseRef, "headRef": branch,
 		"publish": !*noGH && r.GitHubOwner != "", "draft": *draft,
+		"reviewers": splitList(*reviewers), "labels": splitList(*labels),
 	}, &out)
 	if err != nil {
 		return err
@@ -289,6 +296,67 @@ func prComment(args []string) error {
 		return err
 	}
 	fmt.Printf("Comment %d posted %s\n", out.ID, out.GitHubURL)
+	return nil
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, x := range strings.Split(s, ",") {
+		if x = strings.TrimPrefix(strings.TrimSpace(x), "@"); x != "" {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func prEdit(args []string) error {
+	id, rest, err := idArg(args, "pr edit")
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("pr edit", flag.ExitOnError)
+	addR := fs.String("add-reviewer", "", "request reviews (users or org/team)")
+	rmR := fs.String("remove-reviewer", "", "remove review requests")
+	addA := fs.String("add-assignee", "", "assign")
+	rmA := fs.String("remove-assignee", "", "unassign")
+	labels := fs.String("labels", "\x00", "replace labels (comma-separated; empty clears)")
+	ready := fs.Bool("ready", false, "mark ready for review")
+	draft := fs.Bool("draft", false, "convert to draft")
+	baseRef := fs.String("base", "", "change the base branch")
+	fs.Parse(rest)
+	body := map[string]any{
+		"addReviewers": splitList(*addR), "removeReviewers": splitList(*rmR),
+		"addAssignees": splitList(*addA), "removeAssignees": splitList(*rmA), "baseRef": *baseRef,
+	}
+	if *labels != "\x00" {
+		l := splitList(*labels)
+		if l == nil {
+			l = []string{}
+		}
+		body["labels"] = l
+	}
+	if *ready || *draft {
+		body["draft"] = *draft
+	}
+	var meta struct {
+		Reviewers     []string `json:"reviewers"`
+		TeamReviewers []string `json:"teamReviewers"`
+		Assignees     []string `json:"assignees"`
+		Labels        []struct {
+			Name string `json:"name"`
+		} `json:"labels"`
+		Draft   bool   `json:"draft"`
+		BaseRef string `json:"baseRef"`
+	}
+	if err := call("PATCH", "/api/prs/"+id+"/meta", body, &meta); err != nil {
+		return err
+	}
+	var ls []string
+	for _, l := range meta.Labels {
+		ls = append(ls, l.Name)
+	}
+	fmt.Printf("Reviewers: %s\nAssignees: %s\nLabels:    %s\nDraft:     %v\nBase:      %s\n",
+		strings.Join(append(meta.Reviewers, meta.TeamReviewers...), ", "), strings.Join(meta.Assignees, ", "), strings.Join(ls, ", "), meta.Draft, meta.BaseRef)
 	return nil
 }
 

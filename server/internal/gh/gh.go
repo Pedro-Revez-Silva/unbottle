@@ -54,6 +54,7 @@ type PR struct {
 	HeadSHA string
 	State   string
 	Draft   bool
+	Meta    Meta
 }
 
 func toPR(p *github.PullRequest) PR {
@@ -64,7 +65,7 @@ func toPR(p *github.PullRequest) PR {
 	return PR{
 		Number: p.GetNumber(), URL: p.GetHTMLURL(), Title: p.GetTitle(), Body: p.GetBody(),
 		Author: p.GetUser().GetLogin(), BaseRef: p.GetBase().GetRef(), HeadRef: p.GetHead().GetRef(),
-		HeadSHA: p.GetHead().GetSHA(), State: state, Draft: p.GetDraft(),
+		HeadSHA: p.GetHead().GetSHA(), State: state, Draft: p.GetDraft(), Meta: metaOf(p),
 	}
 }
 
@@ -528,4 +529,138 @@ func (c *Client) RepoPermission(ctx context.Context, owner, repo string) (string
 		return "", nil
 	}
 	return "pull", nil
+}
+
+// Meta is the people-and-labels side of a PR that Lens mirrors locally.
+type Meta struct {
+	Reviewers     []string `json:"reviewers"`     // requested users (pending review)
+	TeamReviewers []string `json:"teamReviewers"` // requested team slugs
+	Assignees     []string `json:"assignees"`
+	Labels        []Label  `json:"labels"`
+	Draft         bool     `json:"draft"`
+	BaseRef       string   `json:"baseRef"`
+}
+
+type Label struct {
+	Name  string `json:"name"`
+	Color string `json:"color"`
+}
+
+func (c *Client) Meta(ctx context.Context, owner, repo string, number int) (Meta, error) {
+	p, _, err := c.c.PullRequests.Get(ctx, owner, repo, number)
+	if err != nil {
+		return Meta{}, err
+	}
+	return metaOf(p), nil
+}
+
+func metaOf(p *github.PullRequest) Meta {
+	m := Meta{Reviewers: []string{}, TeamReviewers: []string{}, Assignees: []string{}, Labels: []Label{}, Draft: p.GetDraft(), BaseRef: p.GetBase().GetRef()}
+	for _, u := range p.RequestedReviewers {
+		m.Reviewers = append(m.Reviewers, u.GetLogin())
+	}
+	for _, t := range p.RequestedTeams {
+		m.TeamReviewers = append(m.TeamReviewers, t.GetSlug())
+	}
+	for _, u := range p.Assignees {
+		m.Assignees = append(m.Assignees, u.GetLogin())
+	}
+	for _, l := range p.Labels {
+		m.Labels = append(m.Labels, Label{l.GetName(), l.GetColor()})
+	}
+	return m
+}
+
+func (c *Client) RequestReviewers(ctx context.Context, owner, repo string, number int, users, teams []string) error {
+	_, _, err := c.c.PullRequests.RequestReviewers(ctx, owner, repo, number, github.ReviewersRequest{Reviewers: users, TeamReviewers: teams})
+	return err
+}
+
+func (c *Client) RemoveReviewers(ctx context.Context, owner, repo string, number int, users, teams []string) error {
+	_, err := c.c.PullRequests.RemoveReviewers(ctx, owner, repo, number, github.ReviewersRequest{Reviewers: users, TeamReviewers: teams})
+	return err
+}
+
+func (c *Client) AddAssignees(ctx context.Context, owner, repo string, number int, users []string) error {
+	_, _, err := c.c.Issues.AddAssignees(ctx, owner, repo, number, users)
+	return err
+}
+
+func (c *Client) RemoveAssignees(ctx context.Context, owner, repo string, number int, users []string) error {
+	_, _, err := c.c.Issues.RemoveAssignees(ctx, owner, repo, number, users)
+	return err
+}
+
+func (c *Client) SetLabels(ctx context.Context, owner, repo string, number int, labels []string) error {
+	if labels == nil {
+		labels = []string{}
+	}
+	_, _, err := c.c.Issues.ReplaceLabelsForIssue(ctx, owner, repo, number, labels)
+	return err
+}
+
+func (c *Client) SetBase(ctx context.Context, owner, repo string, number int, base string) error {
+	_, _, err := c.c.PullRequests.Edit(ctx, owner, repo, number, &github.PullRequest{Base: &github.PullRequestBranch{Ref: &base}})
+	return err
+}
+
+// SetDraft converts between draft and ready for review. GitHub only exposes this through
+// GraphQL mutations keyed by the PR's node ID.
+func (c *Client) SetDraft(ctx context.Context, owner, repo string, number int, draft bool) error {
+	p, _, err := c.c.PullRequests.Get(ctx, owner, repo, number)
+	if err != nil {
+		return err
+	}
+	m := "markPullRequestReadyForReview"
+	if draft {
+		m = "convertPullRequestToDraft"
+	}
+	return c.graphql(ctx, `mutation($id:ID!){`+m+`(input:{pullRequestId:$id}){pullRequest{isDraft}}}`, map[string]any{"id": p.GetNodeID()}, nil)
+}
+
+type Candidate struct {
+	Login     string `json:"login"`
+	AvatarURL string `json:"avatarUrl,omitempty"`
+	Team      bool   `json:"team,omitempty"`
+	Name      string `json:"name,omitempty"`
+}
+
+// Candidates lists people and teams who can be asked to review, and the repo's labels.
+func (c *Client) Candidates(ctx context.Context, owner, repo string) ([]Candidate, []Label, error) {
+	var people []Candidate
+	opt := &github.ListOptions{PerPage: 100}
+	for {
+		us, resp, err := c.c.Issues.ListAssignees(ctx, owner, repo, opt)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, u := range us {
+			people = append(people, Candidate{Login: u.GetLogin(), AvatarURL: u.GetAvatarURL()})
+		}
+		if resp.NextPage == 0 || len(people) >= 500 {
+			break
+		}
+		opt.Page = resp.NextPage
+	}
+	if ts, _, err := c.c.Repositories.ListTeams(ctx, owner, repo, &github.ListOptions{PerPage: 100}); err == nil {
+		for _, t := range ts {
+			people = append(people, Candidate{Login: t.GetSlug(), Name: t.GetName(), Team: true})
+		}
+	}
+	var labels []Label
+	lopt := &github.ListOptions{PerPage: 100}
+	for {
+		ls, resp, err := c.c.Issues.ListLabels(ctx, owner, repo, lopt)
+		if err != nil {
+			return people, labels, nil
+		}
+		for _, l := range ls {
+			labels = append(labels, Label{l.GetName(), l.GetColor()})
+		}
+		if resp.NextPage == 0 {
+			break
+		}
+		lopt.Page = resp.NextPage
+	}
+	return people, labels, nil
 }

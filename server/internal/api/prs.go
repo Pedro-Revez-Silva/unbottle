@@ -34,6 +34,7 @@ type PR struct {
 	Revisions    []Revision    `json:"revisions,omitempty"`
 	Commits      []gitx.Commit `json:"commits,omitempty"`
 	LastReviewed string        `json:"lastReviewed,omitempty"`
+	Meta         gh.Meta       `json:"meta"`
 }
 
 type PRStats struct {
@@ -50,11 +51,13 @@ type Revision struct {
 	SeenAt  string `json:"seenAt"`
 }
 
-const prCols = `p.id, r.name, p.title, p.body, p.author, p.base_ref, p.head_ref, p.base_sha, p.head_sha, p.merge_base, p.state, p.draft, p.github_number, p.github_url, p.created_at, p.updated_at`
+const prCols = `p.id, r.name, p.title, p.body, p.author, p.base_ref, p.head_ref, p.base_sha, p.head_sha, p.merge_base, p.state, p.draft, p.github_number, p.github_url, p.created_at, p.updated_at, p.meta`
 
 func scanPR(sc interface{ Scan(...any) error }) (PR, error) {
 	var p PR
-	err := sc.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt)
+	var meta string
+	err := sc.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &meta)
+	p.Meta = parseMeta(meta)
 	return p, err
 }
 
@@ -135,10 +138,12 @@ func (s *Server) listPRs(w http.ResponseWriter, r *http.Request) error {
 	for rows.Next() {
 		var p PR
 		var repoID int64
+		var meta string
 		st := &PRStats{}
-		if err := rows.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &repoID, &st.Comments, &st.Media); err != nil {
+		if err := rows.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &meta, &repoID, &st.Comments, &st.Media); err != nil {
 			return err
 		}
+		p.Meta = parseMeta(meta)
 		if readable != nil && !readable[repoID] {
 			continue
 		}
@@ -151,13 +156,16 @@ func (s *Server) listPRs(w http.ResponseWriter, r *http.Request) error {
 
 func (s *Server) createPR(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
-		Repo    string `json:"repo"`
-		Title   string `json:"title"`
-		Body    string `json:"body"`
-		BaseRef string `json:"baseRef"`
-		HeadRef string `json:"headRef"`
-		Publish bool   `json:"publish"`
-		Draft   bool   `json:"draft"`
+		Repo      string   `json:"repo"`
+		Title     string   `json:"title"`
+		Body      string   `json:"body"`
+		BaseRef   string   `json:"baseRef"`
+		HeadRef   string   `json:"headRef"`
+		Publish   bool     `json:"publish"`
+		Draft     bool     `json:"draft"`
+		Reviewers []string `json:"reviewers"`
+		Assignees []string `json:"assignees"`
+		Labels    []string `json:"labels"`
 	}
 	if err := decode(r, &in); err != nil {
 		return err
@@ -199,6 +207,9 @@ func (s *Server) createPR(w http.ResponseWriter, r *http.Request) error {
 	if in.Publish {
 		if err := s.publish(r.Context(), id, in.Draft); err != nil {
 			return errf(502, "PR saved in Lens (id %d) but GitHub publish failed: %v", id, err)
+		}
+		if err := s.applyInitialMeta(r.Context(), id, in.Reviewers, in.Assignees, in.Labels); err != nil {
+			return errf(502, "PR opened, but setting reviewers/labels failed: %v", err)
 		}
 	}
 	p, _, err := s.loadPR(r.Context(), id)
@@ -478,3 +489,32 @@ func firstNonEmpty(a ...string) string {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+func (s *Server) applyInitialMeta(ctx context.Context, id int64, reviewers, assignees, labels []string) error {
+	p, repo, err := s.loadPR(ctx, id)
+	if err != nil {
+		return err
+	}
+	c := s.ghc(ctx, repo)
+	if c == nil || p.GitHubNumber == 0 {
+		return nil
+	}
+	o, n, num := repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber
+	if users, teams := splitTeams(reviewers); len(users)+len(teams) > 0 {
+		if err := c.RequestReviewers(ctx, o, n, num, users, teams); err != nil {
+			return err
+		}
+	}
+	if len(assignees) > 0 {
+		if err := c.AddAssignees(ctx, o, n, num, assignees); err != nil {
+			return err
+		}
+	}
+	if len(labels) > 0 {
+		if err := c.SetLabels(ctx, o, n, num, labels); err != nil {
+			return err
+		}
+	}
+	_, err = s.refreshMeta(ctx, p, repo)
+	return err
+}
