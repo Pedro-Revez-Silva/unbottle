@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
 )
@@ -26,13 +27,26 @@ type Comment struct {
 	GitHubURL string `json:"githubUrl,omitempty"`
 	SyncError string `json:"syncError,omitempty"`
 	CreatedAt string `json:"createdAt"`
+	EditedAt  string `json:"editedAt,omitempty"`
+	Deleted   bool   `json:"deleted,omitempty"`
+	// AppliedSHA is the commit that applied this comment's suggestion, if any.
+	AppliedSHA  string       `json:"appliedSha,omitempty"`
+	Suggestions []Suggestion `json:"suggestions,omitempty"`
+	githubKind  string
 }
 
-const commentCols = `id, parent_id, author, body, file_path, line, side, hunk_id, commit_sha, resolved, pending, github_id, github_url, sync_error, created_at`
+const commentCols = `id, parent_id, author, body, file_path, line, side, hunk_id, commit_sha, resolved, pending, github_id, github_url, sync_error, created_at, edited_at, deleted, applied_sha, github_kind`
 
 func scanComment(sc interface{ Scan(...any) error }) (Comment, error) {
 	var c Comment
-	err := sc.Scan(&c.ID, &c.ParentID, &c.Author, &c.Body, &c.FilePath, &c.Line, &c.Side, &c.HunkID, &c.CommitSHA, &c.Resolved, &c.Pending, &c.GitHubID, &c.GitHubURL, &c.SyncError, &c.CreatedAt)
+	err := sc.Scan(&c.ID, &c.ParentID, &c.Author, &c.Body, &c.FilePath, &c.Line, &c.Side, &c.HunkID, &c.CommitSHA, &c.Resolved, &c.Pending, &c.GitHubID, &c.GitHubURL, &c.SyncError, &c.CreatedAt,
+		&c.EditedAt, &c.Deleted, &c.AppliedSHA, &c.githubKind)
+	if c.Deleted {
+		c.Body = ""
+	}
+	if err == nil && !c.Deleted && c.FilePath != "" && c.Line > 0 {
+		c.Suggestions = parseSuggestions(c.Body)
+	}
 	return c, err
 }
 
@@ -214,13 +228,33 @@ func (s *Server) updateComment(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if in.Body != nil {
-		if c.Author != s.user(r) {
+		if !strings.EqualFold(c.Author, s.user(r)) {
 			return errf(403, "only the author can edit a comment")
 		}
-		if !c.Pending && c.GitHubID > 0 {
-			return errf(409, "comment is already on GitHub; edit it there")
+		if c.Deleted {
+			return errf(409, "comment was deleted")
 		}
-		if _, err := s.DB.ExecContext(r.Context(), `UPDATE comments SET body=? WHERE id=?`, *in.Body, id); err != nil {
+		if strings.TrimSpace(*in.Body) == "" {
+			return errf(400, "body is required")
+		}
+		if c.GitHubID > 0 {
+			_, repo, err := s.loadPR(r.Context(), prID)
+			if err != nil {
+				return err
+			}
+			gc := s.ghc(r.Context(), repo)
+			if gc == nil {
+				return errf(409, "GitHub isn't reachable; can't edit a synced comment")
+			}
+			if err := gc.EditComment(r.Context(), repo.GitHubOwner, repo.GitHubRepo, c.githubKind, c.GitHubID, *in.Body); err != nil {
+				return errf(502, "GitHub: %v", err)
+			}
+		}
+		edited := ""
+		if !c.Pending {
+			edited = time.Now().UTC().Format(time.RFC3339)
+		}
+		if _, err := s.DB.ExecContext(r.Context(), `UPDATE comments SET body=?, edited_at=CASE WHEN ?<>'' THEN ? ELSE edited_at END WHERE id=?`, *in.Body, edited, edited, id); err != nil {
 			return err
 		}
 	}
@@ -253,6 +287,8 @@ func (s *Server) updateComment(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// deleteComment removes a pending comment outright, or deletes a published one (on
+// GitHub too) leaving a tombstone so its replies keep their thread.
 func (s *Server) deleteComment(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r, "cid")
 	if err != nil {
@@ -267,13 +303,32 @@ func (s *Server) deleteComment(w http.ResponseWriter, r *http.Request) error {
 	if err := s.authorizeReview(r, prID); err != nil {
 		return err
 	}
-	if !c.Pending || c.Author != s.user(r) {
-		return errf(409, "only your own pending comments can be deleted")
+	if !strings.EqualFold(c.Author, s.user(r)) {
+		return errf(403, "only the author can delete a comment")
 	}
-	if _, err := s.DB.ExecContext(r.Context(), `DELETE FROM comments WHERE id=?`, id); err != nil {
+	if c.Pending {
+		if _, err := s.DB.ExecContext(r.Context(), `DELETE FROM comments WHERE id=?`, id); err != nil {
+			return err
+		}
+		s.Events.PublishTo(s.user(r), Event{Type: "comments", PR: prID})
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+	if c.GitHubID > 0 {
+		_, repo, err := s.loadPR(r.Context(), prID)
+		if err != nil {
+			return err
+		}
+		if gc := s.ghc(r.Context(), repo); gc != nil {
+			if err := gc.DeleteComment(r.Context(), repo.GitHubOwner, repo.GitHubRepo, c.githubKind, c.GitHubID); err != nil && !isNotFound(err) {
+				return errf(502, "GitHub: %v", err)
+			}
+		}
+	}
+	if _, err := s.DB.ExecContext(r.Context(), `UPDATE comments SET deleted=1, body='' WHERE id=?`, id); err != nil {
 		return err
 	}
-	s.Events.PublishTo(s.user(r), Event{Type: "comments", PR: prID})
+	s.Events.Publish(Event{Type: "comments", PR: prID})
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
@@ -304,6 +359,7 @@ func (s *Server) pullComments(ctx context.Context, p PR, repo Repo) (int, error)
 		return 0, err
 	}
 	n := 0
+	seen := map[int64]bool{}
 	for _, c := range cs {
 		side := c.Side
 		if side == "" {
@@ -314,12 +370,41 @@ func (s *Server) pullComments(ctx context.Context, p PR, repo Repo) (int, error)
 			s.DB.QueryRowContext(ctx, `SELECT id FROM comments WHERE github_id=?`, c.InReplyTo).Scan(&parent)
 		}
 		created := c.Created.UTC().Format("2006-01-02T15:04:05Z")
+		seen[c.ID] = true
 		res, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO comments(pr_id, parent_id, author, body, file_path, line, side, commit_sha, github_id, github_url, github_kind, created_at)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, p.ID, parent, c.Author, c.Body, c.Path, c.Line, side, c.Commit, c.ID, c.URL, c.Kind, created)
 		if err != nil {
 			return n, err
 		}
 		if k, _ := res.RowsAffected(); k > 0 {
+			n++
+			continue
+		}
+		// Existing comment: pick up edits made on github.com.
+		edited := ""
+		if !c.Updated.IsZero() && c.Updated.Sub(c.Created) > time.Second {
+			edited = c.Updated.UTC().Format(time.RFC3339)
+		}
+		if res, err := s.DB.ExecContext(ctx, `UPDATE comments SET body=?, edited_at=CASE WHEN ?<>'' THEN ? ELSE edited_at END
+			WHERE github_id=? AND pr_id=? AND deleted=0 AND body<>?`, c.Body, edited, edited, c.ID, p.ID, c.Body); err == nil {
+			if k, _ := res.RowsAffected(); k > 0 {
+				n++
+			}
+		}
+	}
+	// Comments that disappeared from GitHub were deleted there.
+	if rows, err := s.DB.QueryContext(ctx, `SELECT id, github_id FROM comments WHERE pr_id=? AND github_id>0 AND deleted=0`, p.ID); err == nil {
+		var gone []int64
+		for rows.Next() {
+			var id, gid int64
+			rows.Scan(&id, &gid)
+			if !seen[gid] {
+				gone = append(gone, id)
+			}
+		}
+		rows.Close()
+		for _, id := range gone {
+			s.DB.ExecContext(ctx, `UPDATE comments SET deleted=1, body='' WHERE id=?`, id)
 			n++
 		}
 	}

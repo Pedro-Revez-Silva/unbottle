@@ -8,7 +8,7 @@ import { ago } from "../lib/util";
 export function HomePage() {
   const [state, setState] = useState("inbox");
   const inbox = useQuery({ queryKey: ["prs", "inbox"], queryFn: api.inbox, enabled: state === "inbox" });
-  const prs = useQuery({ queryKey: ["prs", state], queryFn: () => api.prs(state), enabled: state !== "inbox" });
+  const prs = useQuery({ queryKey: ["prs", "list", state], queryFn: () => api.prs(state), enabled: state !== "inbox" });
   const repos = useQuery({ queryKey: ["repos"], queryFn: api.repos });
   const me = useQuery({ queryKey: ["me"], queryFn: api.me, staleTime: Infinity });
   const ib = inbox.data;

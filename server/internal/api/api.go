@@ -86,6 +86,7 @@ func (s *Server) Routes() http.Handler {
 	h("POST /api/prs/{id}/merge", s.mergePR)
 	h("POST /api/prs/{id}/update-branch", s.updateBranch)
 	h("POST /api/prs/{id}/sync-comments", s.syncComments)
+	h("POST /api/prs/{id}/apply-suggestions", s.applySuggestions)
 
 	h("PUT /api/prs/{id}/viewed", s.setViewed)
 	h("POST /api/prs/{id}/reviewed", s.markReviewed)

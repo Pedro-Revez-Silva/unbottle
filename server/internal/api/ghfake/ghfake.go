@@ -8,6 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -66,6 +69,58 @@ type Fake struct {
 	defaultLogin string
 	// perms maps "owner/repo" -> login -> permission; unlisted users get write.
 	perms map[string]map[string]string
+	// GitDir, when set, backs the git data API with a real repository so commits made
+	// through the API (e.g. applied suggestions) land where Lens fetches from.
+	GitDir string
+	blobs  map[string]string
+	trees  map[string][]map[string]any
+	edits  []string
+}
+
+// Comment edits seen by the fake, for tests.
+func (f *Fake) Edits() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.edits...)
+}
+
+// EditCommentAs simulates an edit on github.com.
+func (f *Fake) EditCommentAs(id int64, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, list := range [][]map[string]any{f.rcomments, f.icomments} {
+		for _, c := range list {
+			if fmt.Sprint(c["id"]) == fmt.Sprint(id) {
+				c["body"] = body
+				c["updated_at"] = "2026-10-05T11:00:00Z"
+			}
+		}
+	}
+}
+
+// DeleteCommentAs simulates a deletion on github.com.
+func (f *Fake) DeleteCommentAs(id int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rcomments = dropID(f.rcomments, id)
+	f.icomments = dropID(f.icomments, id)
+}
+
+func dropID(xs []map[string]any, id int64) []map[string]any {
+	out := xs[:0]
+	for _, c := range xs {
+		if fmt.Sprint(c["id"]) != fmt.Sprint(id) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (f *Fake) git(args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", f.GitDir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=fake", "GIT_AUTHOR_EMAIL=f@f", "GIT_COMMITTER_NAME=fake", "GIT_COMMITTER_EMAIL=f@f", "GIT_CONFIG_GLOBAL=/dev/null")
+	out, err := cmd.Output()
+	return strings.TrimSpace(string(out)), err
 }
 
 // SetPermission sets a user's access to a repo: admin, push, triage, pull or "" (none: 404).
@@ -360,6 +415,101 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		send(map[string]any{"name": parts[2], "full_name": parts[1] + "/" + parts[2], "private": true, "permissions": ps})
+	case (r.Method == "PATCH" || r.Method == "DELETE") && len(parts) == 6 && (parts[3] == "pulls" || parts[3] == "issues") && parts[4] == "comments":
+		var id int64
+		fmt.Sscan(parts[5], &id)
+		if r.Method == "DELETE" {
+			f.rcomments = dropID(f.rcomments, id)
+			f.icomments = dropID(f.icomments, id)
+			f.edits = append(f.edits, fmt.Sprintf("delete %d", id))
+			w.WriteHeader(204)
+			return
+		}
+		for _, list := range [][]map[string]any{f.rcomments, f.icomments} {
+			for _, c := range list {
+				if fmt.Sprint(c["id"]) == fmt.Sprint(id) {
+					c["body"] = in["body"]
+					f.edits = append(f.edits, fmt.Sprintf("edit %d: %v", id, in["body"]))
+					send(c)
+					return
+				}
+			}
+		}
+		w.WriteHeader(404)
+		send(map[string]any{"message": "Not Found"})
+	case f.GitDir != "" && len(parts) >= 6 && parts[3] == "git" && parts[4] == "ref" && r.Method == "GET":
+		ref := strings.Join(parts[5:], "/")
+		sha, err := f.git("rev-parse", "refs/"+ref)
+		if err != nil {
+			w.WriteHeader(404)
+			send(map[string]any{"message": "Not Found"})
+			return
+		}
+		send(map[string]any{"ref": "refs/" + ref, "object": map[string]any{"sha": sha, "type": "commit"}})
+	case f.GitDir != "" && len(parts) >= 6 && parts[3] == "git" && parts[4] == "refs" && r.Method == "PATCH":
+		ref := strings.Join(parts[5:], "/")
+		cur, _ := f.git("rev-parse", "refs/"+ref)
+		nsha := in["sha"].(string)
+		if anc, _ := f.git("merge-base", "--is-ancestor", cur, nsha); anc != "" {
+			_ = anc
+		}
+		if _, err := f.git("merge-base", "--is-ancestor", cur, nsha); err != nil && in["force"] != true {
+			w.WriteHeader(422)
+			send(map[string]any{"message": "Update is not a fast forward"})
+			return
+		}
+		f.git("update-ref", "refs/"+ref, nsha)
+		send(map[string]any{"ref": "refs/" + ref, "object": map[string]any{"sha": nsha}})
+	case f.GitDir != "" && len(parts) == 6 && parts[3] == "git" && parts[4] == "commits" && r.Method == "GET":
+		tree, err := f.git("rev-parse", parts[5]+"^{tree}")
+		if err != nil {
+			w.WriteHeader(404)
+			send(map[string]any{"message": "Not Found"})
+			return
+		}
+		send(map[string]any{"sha": parts[5], "tree": map[string]any{"sha": tree}})
+	case f.GitDir != "" && len(parts) == 5 && parts[3] == "git" && parts[4] == "blobs":
+		if f.blobs == nil {
+			f.blobs = map[string]string{}
+		}
+		cmd := exec.Command("git", "-C", f.GitDir, "hash-object", "-w", "--stdin")
+		cmd.Stdin = strings.NewReader(in["content"].(string))
+		out, _ := cmd.Output()
+		sha := strings.TrimSpace(string(out))
+		w.WriteHeader(201)
+		send(map[string]any{"sha": sha})
+	case f.GitDir != "" && len(parts) == 5 && parts[3] == "git" && parts[4] == "trees":
+		// Build a tree from base_tree plus replaced entries via a temporary index.
+		idx := filepath.Join(os.TempDir(), fmt.Sprintf("ghfake-index-%d", f.id()))
+		defer os.Remove(idx)
+		run := func(args ...string) (string, error) {
+			cmd := exec.Command("git", append([]string{"-C", f.GitDir}, args...)...)
+			cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+idx)
+			out, err := cmd.Output()
+			return strings.TrimSpace(string(out)), err
+		}
+		run("read-tree", in["base_tree"].(string))
+		for _, e := range in["tree"].([]any) {
+			e := e.(map[string]any)
+			run("update-index", "--add", "--cacheinfo", fmt.Sprintf("%v,%v,%v", e["mode"], e["sha"], e["path"]))
+		}
+		sha, _ := run("write-tree")
+		w.WriteHeader(201)
+		send(map[string]any{"sha": sha})
+	case f.GitDir != "" && len(parts) == 5 && parts[3] == "git" && parts[4] == "commits" && r.Method == "POST":
+		tree := in["tree"].(string)
+		args := []string{"commit-tree", tree, "-m", in["message"].(string)}
+		for _, p := range in["parents"].([]any) {
+			args = append(args, "-p", p.(string))
+		}
+		sha, err := f.git(args...)
+		if err != nil {
+			w.WriteHeader(422)
+			send(map[string]any{"message": err.Error()})
+			return
+		}
+		w.WriteHeader(201)
+		send(map[string]any{"sha": sha})
 	case len(parts) == 6 && parts[5] == "check-runs":
 		send(map[string]any{"total_count": 2, "check_runs": []any{
 			map[string]any{"id": 1, "name": "build", "status": "completed", "conclusion": "success", "html_url": "https://ci/1", "output": map[string]any{}},

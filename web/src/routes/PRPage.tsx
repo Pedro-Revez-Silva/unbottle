@@ -8,6 +8,7 @@ import { CommentView, DiffView, type DiffViewHandle, type Focus } from "../compo
 import { MediaPanel } from "../components/MediaPanel";
 import { WalkthroughEditor, draftFrom, type DraftSection } from "../components/WalkthroughEditor";
 import { ReviewBar } from "../components/ReviewBar";
+import { CommentProvider, useCommentActions, useCommentCtx } from "../lib/comments";
 import { LabelChip, MetaPanel } from "../components/MetaPanel";
 
 export function PRPage({ id, since }: { id: number; since?: string }) {
@@ -114,7 +115,11 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
     return { sectionKey: activeSection || undefined, filePath: sec?.hunks[0]?.file };
   };
 
+  const meLogin = me.data?.user ?? "";
+  const isAuthor = meLogin.toLowerCase() === p.author.toLowerCase();
   return (
+    <CommentProvider prId={id} me={meLogin} isAuthor={isAuthor} canApply={(isAuthor || !!me.data?.github) && p.state === "open" && !since}>
+    <BatchBar />
     <div className="pr-page">
       <header className="pr-header">
         <div className="pr-title-row">
@@ -333,6 +338,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
         </aside>
       </div>
     </div>
+    </CommentProvider>
   );
 }
 
@@ -477,4 +483,22 @@ function Conversation({
 
 function reviewVerb(state: string) {
   return { APPROVED: "approved", CHANGES_REQUESTED: "requested changes", COMMENTED: "reviewed", DISMISSED: "review dismissed" }[state] ?? state.toLowerCase();
+}
+
+function BatchBar() {
+  const ctx = useCommentCtx();
+  const { apply } = useCommentActions();
+  if (!ctx || ctx.batch.size === 0) return null;
+  return (
+    <div className="batch-bar">
+      {ctx.batch.size} suggestion{ctx.batch.size > 1 ? "s" : ""} selected
+      <button className="primary small" disabled={apply.isPending} onClick={() => apply.mutate([...ctx.batch.values()])}>
+        Commit as one change
+      </button>
+      <button className="link" onClick={ctx.clearBatch}>
+        Clear
+      </button>
+      {apply.error && <span className="warn small">{apply.error.message}</span>}
+    </div>
+  );
 }

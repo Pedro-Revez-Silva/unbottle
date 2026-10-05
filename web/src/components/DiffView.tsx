@@ -3,6 +3,7 @@ import { forwardRef, memo, useEffect, useImperativeHandle, useMemo, useRef, useS
 import { api, type Annotation, type Comment, type DiffManifest, type FileDiff, type Hunk, type Line, type Section } from "../lib/api";
 import { useHighlight, type Token } from "../lib/highlight";
 import { ago, markdown } from "../lib/util";
+import { useCommentActions, useCommentCtx } from "../lib/comments";
 
 export type Focus = { sectionKey?: string; filePath?: string; line?: number; hunkId?: string };
 
@@ -358,6 +359,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
               {r.t === "composer" && (
                 <Composer
                   review
+                  suggestFrom={r.side === "RIGHT" ? p.lines.get(r.hunk.id)?.find((l) => l.n === r.line && l.k !== "-")?.t : undefined}
                   onCancel={() => setComposer(null)}
                   onSubmit={async (body, pending) => {
                     await p.onComment({ body, filePath: r.file.path, line: r.line, side: r.side, hunkId: r.hunk.id, pending });
@@ -597,11 +599,23 @@ export function CommentView({
   onResolve?: (id: number, r: boolean) => void;
   onDeletePending?: (id: number) => void;
 }) {
+  const ctx = useCommentCtx();
+  const { edit, del, apply } = useCommentActions();
+  const [editing, setEditing] = useState<string | null>(null);
+  const viewer = me ?? ctx?.me ?? "";
+  const mine = !!viewer && c.author.toLowerCase() === viewer.toLowerCase();
+  if (c.deleted)
+    return (
+      <div className="comment deleted" id={`comment-${c.id}`}>
+        <span className="muted small">@{c.author}'s comment was deleted</span>
+      </div>
+    );
   return (
     <div className="comment" id={`comment-${c.id}`}>
       <div className="comment-head">
         <strong>@{c.author}</strong>
         <span className="muted">{ago(c.createdAt)}</span>
+        {c.editedAt && <span className="muted small" title={`Edited ${ago(c.editedAt)}`}>(edited)</span>}
         {c.pending && <span className="tag pending-tag">Pending</span>}
         {c.githubUrl && (
           <a href={c.githubUrl} target="_blank" rel="noreferrer" className="muted" title="Synced with GitHub">
@@ -614,10 +628,22 @@ export function CommentView({
           </span>
         )}
         <span className="spacer" />
-        {c.pending && c.author === me && onDeletePending && (
+        {mine && editing === null && (
+          <button className="link" onClick={() => setEditing(c.body)}>
+            Edit
+          </button>
+        )}
+        {c.pending && mine && onDeletePending ? (
           <button className="link danger" onClick={() => onDeletePending(c.id)}>
             Delete
           </button>
+        ) : (
+          mine &&
+          !c.pending && (
+            <button className="link danger" onClick={() => confirm("Delete this comment here and on GitHub?") && del.mutate(c.id)}>
+              Delete
+            </button>
+          )
         )}
         {!c.pending && onResolve && (
           <button className="link" onClick={() => onResolve(c.id, !c.resolved)}>
@@ -625,13 +651,92 @@ export function CommentView({
           </button>
         )}
       </div>
-      <div className="md" dangerouslySetInnerHTML={{ __html: markdown(c.body) }} />
+      {editing !== null ? (
+        <div className="composer inline">
+          <textarea autoFocus value={editing} onChange={(e) => setEditing(e.target.value)} />
+          <div className="row-end">
+            <button onClick={() => setEditing(null)}>Cancel</button>
+            <button
+              className="primary"
+              disabled={!editing.trim() || edit.isPending}
+              onClick={() => edit.mutate({ id: c.id, body: editing }, { onSuccess: () => setEditing(null) })}
+            >
+              Save
+            </button>
+          </div>
+          {edit.error && <p className="warn small">{edit.error.message}</p>}
+        </div>
+      ) : (
+        <CommentBody c={c} />
+      )}
+      {(c.suggestions?.length ?? 0) > 0 && ctx && (
+        <div className="suggestion-actions">
+          {c.appliedSha ? (
+            <span className="good-text small">✓ Applied in {c.appliedSha.slice(0, 7)}</span>
+          ) : ctx.canApply ? (
+            c.suggestions!.map((sg) => {
+              const k = `${c.id}:${sg.index}`;
+              return (
+                <span key={k} className="row">
+                  <button className="small primary" disabled={apply.isPending} onClick={() => apply.mutate([{ commentId: c.id, index: sg.index }])}>
+                    Commit suggestion{c.suggestions!.length > 1 ? ` ${sg.index + 1}` : ""}
+                  </button>
+                  <label className="check">
+                    <input type="checkbox" checked={ctx.batch.has(k)} onChange={() => ctx.toggleBatch(c.id, sg.index)} /> Add to batch
+                  </label>
+                </span>
+              );
+            })
+          ) : (
+            <span className="muted small">The PR author can commit this suggestion.</span>
+          )}
+          {apply.error && <span className="warn small">{apply.error.message}</span>}
+        </div>
+      )}
     </div>
   );
 }
 
-function Composer({ onSubmit, onCancel, review }: { onSubmit: (body: string, pending: boolean) => Promise<void>; onCancel: () => void; review?: boolean }) {
+// Renders markdown, but shows ```suggestion blocks as the proposed replacement lines.
+function CommentBody({ c }: { c: Comment }) {
+  if (!c.suggestions?.length) return <div className="md" dangerouslySetInnerHTML={{ __html: markdown(c.body) }} />;
+  const parts = c.body.split(/^[ \t]*```suggestion[ \t]*\n[\s\S]*?^[ \t]*```[ \t]*$/m);
+  return (
+    <div className="md">
+      {parts.map((p, i) => (
+        <div key={i}>
+          {p.trim() && <div dangerouslySetInnerHTML={{ __html: markdown(p) }} />}
+          {i < c.suggestions!.length && (
+            <div className="suggestion">
+              <div className="suggestion-head">Suggested change{c.line ? ` to line ${c.line}` : ""}</div>
+              {(c.suggestions![i].text === "" ? [] : c.suggestions![i].text.split("\n")).map((l, j) => (
+                <div key={j} className="line add">
+                  <span className="sign">+</span>
+                  <span className="code">{l}</span>
+                </div>
+              ))}
+              {c.suggestions![i].text === "" && <div className="muted small suggestion-empty">Delete this line</div>}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Composer({
+  onSubmit,
+  onCancel,
+  review,
+  suggestFrom,
+}: {
+  onSubmit: (body: string, pending: boolean) => Promise<void>;
+  onCancel: () => void;
+  review?: boolean;
+  suggestFrom?: string; // current text of the line, to prefill a suggestion
+}) {
   const [body, setBody] = useState("");
+  const ref = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
   const submit = async (pending: boolean) => {
     if (!body.trim()) return;
@@ -645,6 +750,7 @@ function Composer({ onSubmit, onCancel, review }: { onSubmit: (body: string, pen
   return (
     <div className="composer">
       <textarea
+        ref={ref}
         autoFocus
         value={body}
         placeholder={review ? "Comment (Markdown). ⌘/Ctrl+Enter adds to your review, Esc cancels." : "Reply (Markdown). ⌘/Ctrl+Enter to post."}
@@ -655,6 +761,18 @@ function Composer({ onSubmit, onCancel, review }: { onSubmit: (body: string, pen
         }}
       />
       <div className="row-end">
+        {suggestFrom !== undefined && (
+          <button
+            className="link spacer-right"
+            title="Propose replacement code the author can commit"
+            onClick={() => {
+              setBody((b) => `${b}${b && !b.endsWith("\n") ? "\n" : ""}\`\`\`suggestion\n${suggestFrom}\n\`\`\`\n`);
+              ref.current?.focus();
+            }}
+          >
+            ± Suggest change
+          </button>
+        )}
         <button onClick={onCancel}>Cancel</button>
         {review && (
           <button disabled={busy || !body.trim()} onClick={() => submit(false)} title="Post immediately">

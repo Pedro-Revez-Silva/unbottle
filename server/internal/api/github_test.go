@@ -617,3 +617,136 @@ func TestInbox(t *testing.T) {
 		t.Fatalf("alice recent: %+v", in.Recent)
 	}
 }
+
+func TestCommentSyncAndSuggestions(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	os.MkdirAll(src, 0o755)
+	run(t, src, "git", "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(src, "a.go"), []byte("package a\n"), 0o644)
+	run(t, src, "git", "add", "-A")
+	run(t, src, "git", "commit", "-qm", "init")
+	run(t, src, "git", "checkout", "-qb", "feat")
+	os.WriteFile(filepath.Join(src, "a.go"), []byte("package a\n\nvar x = 1\nvar y = 2\nvar z = 3\n"), 0o644)
+	run(t, src, "git", "commit", "-qam", "feat")
+	run(t, src, "git", "checkout", "-q", "main") // keep feat's worktree clean so the fake can move it
+	head := run(t, src, "git", "rev-parse", "feat")
+
+	fake := ghfake.New(head)
+	fake.GitDir = src
+	ts, srv := newAuthServer(t, tmp, fake)
+	srv.DB.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src)
+	author := client{t, ts.URL, signIn(t, ts, "author")}
+	rev := client{t, ts.URL, signIn(t, ts, "reviewer")}
+
+	var pr PR
+	author.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "Feat", "baseRef": "main", "headRef": "feat", "publish": true}, &pr)
+	base := fmt.Sprintf("/api/prs/%d", pr.ID)
+
+	// Two suggestions on different lines, plus a plain comment.
+	var s1, s2, plain Comment
+	rev.do("POST", base+"/comments", map[string]any{"body": "Name it better:\n```suggestion\nvar answer = 42\n```", "filePath": "a.go", "line": 3, "side": "RIGHT"}, &s1)
+	rev.do("POST", base+"/comments", map[string]any{"body": "```suggestion\n```", "filePath": "a.go", "line": 5, "side": "RIGHT"}, &s2)
+	rev.do("POST", base+"/comments", map[string]any{"body": "typo here"}, &plain)
+	if len(s1.Suggestions) != 1 || s1.Suggestions[0].Text != "var answer = 42" || len(s2.Suggestions) != 1 || s2.Suggestions[0].Text != "" {
+		t.Fatalf("suggestions not parsed: %+v %+v", s1.Suggestions, s2.Suggestions)
+	}
+
+	// Edit in Lens -> GitHub; only the author may edit.
+	if code := author.do("PATCH", fmt.Sprintf("/api/comments/%d", plain.ID), map[string]string{"body": "x"}, nil); code != 403 {
+		t.Fatalf("non-author edit = %d", code)
+	}
+	if code := rev.do("PATCH", fmt.Sprintf("/api/comments/%d", plain.ID), map[string]string{"body": "typo here (fixed wording)"}, nil); code != 204 {
+		t.Fatalf("edit = %d", code)
+	}
+	if !contains(fake.Edits(), fmt.Sprintf("edit %d: typo here (fixed wording)", plain.GitHubID)) {
+		t.Fatalf("edit not sent to GitHub: %v", fake.Edits())
+	}
+
+	// Edits and deletions made on github.com flow back on sync.
+	fake.EditCommentAs(s1.GitHubID, s1.Body+"\n\n(edited on GitHub)")
+	fake.DeleteCommentAs(plain.GitHubID)
+	author.do("POST", base+"/sync-comments", nil, nil)
+	var cs []Comment
+	author.do("GET", base+"/comments", nil, &cs)
+	byID := map[int64]Comment{}
+	for _, c := range cs {
+		byID[c.ID] = c
+	}
+	if !strings.Contains(byID[s1.ID].Body, "(edited on GitHub)") || byID[s1.ID].EditedAt == "" {
+		t.Fatalf("GitHub edit not synced: %+v", byID[s1.ID])
+	}
+	if !byID[plain.ID].Deleted || byID[plain.ID].Body != "" {
+		t.Fatalf("GitHub deletion not synced: %+v", byID[plain.ID])
+	}
+
+	// Apply both suggestions as one commit, as the author.
+	var res map[string]string
+	if code := author.do("POST", base+"/apply-suggestions", map[string]any{"items": []map[string]any{{"commentId": s1.ID, "index": 0}, {"commentId": s2.ID, "index": 0}}}, &res); code != 200 {
+		t.Fatalf("apply = %d", code)
+	}
+	got := run(t, src, "git", "show", "feat:a.go")
+	if got != "package a\n\nvar answer = 42\nvar y = 2" {
+		t.Fatalf("file after applying suggestions:\n%s", got)
+	}
+	msg := run(t, src, "git", "log", "-1", "--format=%B", "feat")
+	if !strings.Contains(msg, "Apply 2 suggestions") || !strings.Contains(msg, "Co-authored-by: reviewer") {
+		t.Fatalf("commit message: %s", msg)
+	}
+	if run(t, src, "git", "rev-parse", "feat^") != head {
+		t.Fatal("suggestion commit not parented on the reviewed head")
+	}
+	author.do("GET", base+"/comments", nil, &cs)
+	for _, c := range cs {
+		if c.ID == s1.ID && (c.AppliedSHA != res["sha"] || !c.Resolved) {
+			t.Fatalf("applied suggestion not marked: %+v", c)
+		}
+	}
+	author.do("GET", base, nil, &pr)
+	if pr.HeadSHA != res["sha"] {
+		t.Fatalf("PR head not refreshed after applying: %s vs %s", pr.HeadSHA, res["sha"])
+	}
+
+	// Re-applying, or applying an old-push suggestion, is refused.
+	if code := author.do("POST", base+"/apply-suggestions", map[string]any{"items": []map[string]any{{"commentId": s1.ID, "index": 0}}}, nil); code != 409 {
+		t.Fatalf("re-apply = %d", code)
+	}
+
+	// Deleting your own published comment leaves a tombstone and deletes it on GitHub.
+	var mine Comment
+	rev.do("POST", base+"/comments", map[string]any{"body": "never mind"}, &mine)
+	if code := author.do("DELETE", fmt.Sprintf("/api/comments/%d", mine.ID), nil, nil); code != 403 {
+		t.Fatalf("non-author delete = %d", code)
+	}
+	if code := rev.do("DELETE", fmt.Sprintf("/api/comments/%d", mine.ID), nil, nil); code != 204 {
+		t.Fatalf("delete = %d", code)
+	}
+	if !contains(fake.Edits(), fmt.Sprintf("delete %d", mine.GitHubID)) {
+		t.Fatalf("delete not sent to GitHub: %v", fake.Edits())
+	}
+}
+
+func TestParseSuggestions(t *testing.T) {
+	cases := map[string][]string{
+		"no blocks":                                        nil,
+		"```suggestion\na\nb\n```":                         {"a\nb"},
+		"x\n```suggestion\n```\ny":                         {""},
+		"```suggestion\nunterminated":                      nil,
+		"```go\nnot a suggestion\n```":                     nil,
+		"```suggestion\none\n```\n```suggestion\ntwo\n```": {"one", "two"},
+	}
+	for in, want := range cases {
+		got := parseSuggestions(in)
+		if len(got) != len(want) {
+			t.Fatalf("%q: got %d suggestions, want %d", in, len(got), len(want))
+		}
+		for i := range got {
+			if got[i].Text != want[i] {
+				t.Fatalf("%q: suggestion %d = %q, want %q", in, i, got[i].Text, want[i])
+			}
+		}
+	}
+}

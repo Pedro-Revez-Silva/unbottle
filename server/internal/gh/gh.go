@@ -123,6 +123,7 @@ type Comment struct {
 	Kind      string // review (line comment) | issue (conversation)
 	ReviewID  int64
 	Created   time.Time
+	Updated   time.Time
 }
 
 // ReviewComment posts on a diff line. GitHub only accepts lines inside its own diff,
@@ -162,7 +163,7 @@ func (c *Client) ListComments(ctx context.Context, owner, repo string, number in
 			out = append(out, Comment{
 				ID: rc.GetID(), URL: rc.GetHTMLURL(), Author: rc.GetUser().GetLogin(), Body: rc.GetBody(),
 				Path: rc.GetPath(), Line: line, Side: rc.GetSide(), Commit: rc.GetCommitID(),
-				InReplyTo: rc.GetInReplyTo(), Kind: "review", ReviewID: rc.GetPullRequestReviewID(), Created: rc.GetCreatedAt().Time,
+				InReplyTo: rc.GetInReplyTo(), Kind: "review", ReviewID: rc.GetPullRequestReviewID(), Created: rc.GetCreatedAt().Time, Updated: rc.GetUpdatedAt().Time,
 			})
 		}
 		if resp.NextPage == 0 {
@@ -177,7 +178,7 @@ func (c *Client) ListComments(ctx context.Context, owner, repo string, number in
 			return nil, err
 		}
 		for _, ic := range ics {
-			out = append(out, Comment{ID: ic.GetID(), URL: ic.GetHTMLURL(), Author: ic.GetUser().GetLogin(), Body: ic.GetBody(), Kind: "issue", Created: ic.GetCreatedAt().Time})
+			out = append(out, Comment{ID: ic.GetID(), URL: ic.GetHTMLURL(), Author: ic.GetUser().GetLogin(), Body: ic.GetBody(), Kind: "issue", Created: ic.GetCreatedAt().Time, Updated: ic.GetUpdatedAt().Time})
 		}
 		if resp.NextPage == 0 {
 			break
@@ -663,4 +664,77 @@ func (c *Client) Candidates(ctx context.Context, owner, repo string) ([]Candidat
 		lopt.Page = resp.NextPage
 	}
 	return people, labels, nil
+}
+
+func (c *Client) EditComment(ctx context.Context, owner, repo, kind string, id int64, body string) error {
+	if kind == "issue" {
+		_, _, err := c.c.Issues.EditComment(ctx, owner, repo, id, &github.IssueComment{Body: &body})
+		return err
+	}
+	_, _, err := c.c.PullRequests.EditComment(ctx, owner, repo, id, &github.PullRequestComment{Body: &body})
+	return err
+}
+
+func (c *Client) DeleteComment(ctx context.Context, owner, repo, kind string, id int64) error {
+	var err error
+	if kind == "issue" {
+		_, err = c.c.Issues.DeleteComment(ctx, owner, repo, id)
+	} else {
+		_, err = c.c.PullRequests.DeleteComment(ctx, owner, repo, id)
+	}
+	return err
+}
+
+// FileChange replaces a file's content in a commit.
+type FileChange struct {
+	Path    string
+	Content string
+	Mode    string // git file mode, e.g. 100644
+}
+
+// CommitFiles creates one commit on branch with the given file contents, parented on
+// expectedHead. It refuses (409-like error) if the branch moved, so nothing is overwritten.
+func (c *Client) CommitFiles(ctx context.Context, owner, repo, branch, expectedHead, message string, files []FileChange) (string, error) {
+	ref, _, err := c.c.Git.GetRef(ctx, owner, repo, "heads/"+branch)
+	if err != nil {
+		return "", err
+	}
+	if ref.GetObject().GetSHA() != expectedHead {
+		return "", fmt.Errorf("branch %s moved to %.7s; refresh and try again", branch, ref.GetObject().GetSHA())
+	}
+	parent, _, err := c.c.Git.GetCommit(ctx, owner, repo, expectedHead)
+	if err != nil {
+		return "", err
+	}
+	var entries []*github.TreeEntry
+	for _, f := range files {
+		f := f
+		enc := "utf-8"
+		blob, _, err := c.c.Git.CreateBlob(ctx, owner, repo, &github.Blob{Content: &f.Content, Encoding: &enc})
+		if err != nil {
+			return "", fmt.Errorf("blob %s: %w", f.Path, err)
+		}
+		mode := f.Mode
+		if mode == "" {
+			mode = "100644"
+		}
+		typ := "blob"
+		entries = append(entries, &github.TreeEntry{Path: &f.Path, Mode: &mode, Type: &typ, SHA: blob.SHA})
+	}
+	tree, _, err := c.c.Git.CreateTree(ctx, owner, repo, parent.GetTree().GetSHA(), entries)
+	if err != nil {
+		return "", err
+	}
+	commit, _, err := c.c.Git.CreateCommit(ctx, owner, repo, &github.Commit{
+		Message: &message, Tree: tree, Parents: []*github.Commit{{SHA: &expectedHead}},
+	}, nil)
+	if err != nil {
+		return "", err
+	}
+	sha := commit.GetSHA()
+	ref.Object.SHA = &sha
+	if _, _, err := c.c.Git.UpdateRef(ctx, owner, repo, ref, false); err != nil {
+		return "", err
+	}
+	return sha, nil
 }

@@ -75,6 +75,10 @@ var migrations = []string{
 	 );`,
 	// 4: reviewers, assignees and labels mirrored from GitHub (JSON), for the inbox and header.
 	`ALTER TABLE prs ADD COLUMN meta TEXT NOT NULL DEFAULT '{}';`,
+	// 5: edit/delete sync. Deleted comments keep a tombstone so replies stay threaded.
+	`ALTER TABLE comments ADD COLUMN edited_at TEXT NOT NULL DEFAULT '';
+	 ALTER TABLE comments ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+	 ALTER TABLE comments ADD COLUMN applied_sha TEXT NOT NULL DEFAULT '';`,
 }
 
 func Open(path string) (*sql.DB, error) {

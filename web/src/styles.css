@@ -290,3 +290,14 @@ input { min-width: 0; }
 .waiting-me { color: var(--warn); }
 .waiting-merge { color: var(--add); }
 .state-dot.state-draft { background: #6e7681; }
+
+/* Suggestions, edits */
+.comment.deleted { font-style: italic; }
+.composer.inline { margin: 6px 0; }
+.suggestion { margin: 6px 0; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; font-family: var(--mono); font-size: 12px; }
+.suggestion-head { padding: 4px 8px; background: var(--bg3); color: var(--muted); font-family: system-ui, sans-serif; }
+.suggestion .line { height: auto; min-height: 20px; }
+.suggestion-empty { padding: 4px 8px; }
+.suggestion-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 6px; }
+.batch-bar { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 40; display: flex; gap: 10px; align-items: center; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--accent); background: var(--bg2); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
+.spacer-right { margin-right: auto; }

@@ -84,6 +84,10 @@ export type Comment = {
   id: number;
   parentId?: number;
   pending?: boolean;
+  editedAt?: string;
+  deleted?: boolean;
+  appliedSha?: string;
+  suggestions?: { index: number; text: string }[];
   author: string;
   body: string;
   filePath?: string;
@@ -274,6 +278,8 @@ export const api = {
   resolveComment: (cid: number, resolved: boolean) => req<void>("PATCH", `/api/comments/${cid}`, { resolved }),
   editComment: (cid: number, body: string) => req<void>("PATCH", `/api/comments/${cid}`, { body }),
   deleteComment: (cid: number) => req<void>("DELETE", `/api/comments/${cid}`),
+  applySuggestions: (id: number, items: { commentId: number; index: number }[], message?: string) =>
+    req<{ sha: string }>("POST", `/api/prs/${id}/apply-suggestions`, { items, message }),
   reviews: (id: number) => req<Review[]>("GET", `/api/prs/${id}/reviews`),
   submitReview: (id: number, event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT", body: string) =>
     req<Review>("POST", `/api/prs/${id}/reviews`, { event, body }),
