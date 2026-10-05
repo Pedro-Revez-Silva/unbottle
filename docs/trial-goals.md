@@ -14,7 +14,7 @@ Each goal is done when its acceptance criteria pass in automated tests
 | 6 | Auto-merge | done |
 | 7 | Viewed-file sync with GitHub | done |
 | 8 | Stacked PRs | done |
-| 9 | Moved-code detection | |
+| 9 | Moved-code detection | done |
 | 10 | Agent interface: MCP server and walkthrough proposals | |
 | 11 | Media from CI and transcripts | done |
 | 12 | Self-hosting: Docker image, backups, health checks | |
@@ -71,6 +71,16 @@ Each goal is done when its acceptance criteria pass in automated tests
 
 - Blocks of lines moved within the PR are detected and shown as moves, not as
   unrelated deletions and additions.
+- A move is a run of 3+ deleted lines that reappears as added lines elsewhere (another
+  file or the same file), compared ignoring surrounding whitespace and blank lines.
+  Blocks that are at least 80% the same still count and are flagged as edited; exact
+  and reindented moves are flagged as such. Generated files are skipped.
+- The diff manifest lists each hunk's moves (`moves`: id, direction, line range,
+  counterpart path, line and hunk); `/hunks` marks moved lines with `m`.
+- The diff view styles moved lines in purple with a `»`/`«` gutter marker and a
+  "Moved to/from path:line" link to the other side. "Dim moved code" (on by default)
+  fades exact moves. Agent context lists moves once and omits the deleted side of
+  exact moves.
 
 ## 10. Agent interface
 

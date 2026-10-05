@@ -1,11 +1,12 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { forwardRef, memo, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { api, type Annotation, type Comment, type DiffManifest, type FileDiff, type Hunk, type Line, type Section } from "../lib/api";
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { api, type Annotation, type Comment, type DiffManifest, type FileDiff, type Hunk, type Line, type MoveRef, type Section } from "../lib/api";
 import { useHighlight, type Token } from "../lib/highlight";
 import { ago, markdown } from "../lib/util";
 import { useCommentActions, useCommentCtx } from "../lib/comments";
 
-export type Focus = { sectionKey?: string; filePath?: string; line?: number; hunkId?: string };
+// side "LEFT" makes line an old-file line number (a deleted line), as for comments.
+export type Focus = { sectionKey?: string; filePath?: string; line?: number; side?: "LEFT" | "RIGHT"; hunkId?: string };
 
 type Row =
   | { t: "section"; key: string; section: Section; index: number; total: number; viewed: number }
@@ -55,8 +56,9 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   const [expandedGenerated, setExpandedGenerated] = useState<Set<string>>(() => new Set());
   const [composer, setComposer] = useState<{ hunkId: string; line: number; side: "LEFT" | "RIGHT" } | null>(null);
   const [extraCtx, setExtraCtx] = useState<Map<string, { start: number; lines: string[] }>>(() => new Map());
-  const [highlightLine, setHighlightLine] = useState<{ file: string; line: number } | null>(null);
+  const [highlightLine, setHighlightLine] = useState<{ file: string; line: number; left?: boolean } | null>(null);
   const [showViewed, setShowViewed] = useState(false);
+  const [dimMoved, setDimMoved] = useState(true);
 
   const files = useMemo(() => new Map(p.manifest.files.map((f) => [f.path, f])), [p.manifest]);
   const hunks = useMemo(() => {
@@ -222,26 +224,33 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   const doFocus = (f: Focus) => {
     let idx = -1;
     if (f.filePath && f.line) {
+      const left = f.side === "LEFT";
       idx = rows.findIndex((r) => {
-        if (r.t !== "line" || r.file.path !== f.filePath) return false;
+        if (r.t !== "line" || r.file.path !== f.filePath || (f.hunkId && r.hunk.id !== f.hunkId)) return false;
         const l = p.lines.get(r.hunk.id)?.[r.i];
-        return l?.n === f.line;
+        return left ? l?.k === "-" && l.o === f.line : l?.n === f.line;
       });
       if (idx < 0) {
         // Line not loaded yet or outside the diff: fall back to the nearest hunk in that file.
-        idx = rows.findIndex(
-          (r) => r.t === "hunk" && r.file.path === f.filePath && f.line! >= r.hunk.newStart - 3 && f.line! <= r.hunk.newStart + r.hunk.newLines + 3,
-        );
+        idx = rows.findIndex((r) => {
+          if (r.t !== "hunk" || r.file.path !== f.filePath) return false;
+          const [start, n] = left ? [r.hunk.oldStart, r.hunk.oldLines] : [r.hunk.newStart, r.hunk.newLines];
+          return f.line! >= start - 3 && f.line! <= start + n + 3;
+        });
         const h = idx >= 0 ? (rows[idx] as Extract<Row, { t: "hunk" }>).hunk : undefined;
         if (h) p.requestLines([h.id]);
       }
-      setHighlightLine({ file: f.filePath, line: f.line });
+      setHighlightLine({ file: f.filePath, line: f.line, left });
     }
     if (idx < 0 && f.hunkId) idx = rows.findIndex((r) => r.t === "hunk" && r.hunk.id === f.hunkId);
     if (idx < 0 && f.filePath) idx = rows.findIndex((r) => r.t === "file" && r.file.path === f.filePath);
     if (idx < 0 && f.sectionKey) idx = rows.findIndex((r) => r.t === "section" && r.section.key === f.sectionKey);
     if (idx >= 0) v.scrollToIndex(idx, { align: f.line ? "center" : "start" });
   };
+
+  const focusRef = useRef(doFocus);
+  focusRef.current = doFocus;
+  const jump = useCallback((f: Focus) => focusRef.current(f), []);
 
   useEffect(() => {
     if (p.focus) doFocus(p.focus);
@@ -304,7 +313,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   };
 
   return (
-    <div className="diff-scroll" ref={parentRef}>
+    <div className={`diff-scroll ${dimMoved ? "dim-moved" : ""}`} ref={parentRef}>
       <div className="diff-toolbar">
         <span>
           {p.manifest.files.length} files · <span className="add">+{p.manifest.adds}</span> <span className="del">−{p.manifest.dels}</span> ·{" "}
@@ -312,6 +321,9 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
         </span>
         <label className="check">
           <input type="checkbox" checked={showViewed} onChange={(e) => setShowViewed(e.target.checked)} /> Show viewed
+        </label>
+        <label className="check" title="De-emphasise code moved without changes, so real changes stand out">
+          <input type="checkbox" checked={dimMoved} onChange={(e) => setDimMoved(e.target.checked)} /> Dim moved code
         </label>
       </div>
       <div style={{ height: v.getTotalSize(), position: "relative" }}>
@@ -344,7 +356,9 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
                   path={r.file.path}
                   i={r.i}
                   lines={p.lines.get(r.hunk.id)}
+                  moves={r.hunk.moves}
                   highlighted={highlightLine}
+                  onJump={jump}
                   onComment={
                     p.canComment
                       ? (line, side) => setComposer({ hunkId: r.hunk.id, line, side })
@@ -465,25 +479,32 @@ const LineRow = memo(function LineRow({
   path,
   i,
   lines,
+  moves,
   highlighted,
   onComment,
+  onJump,
 }: {
   hunkId: string;
   path: string;
   i: number;
   lines?: Line[];
-  highlighted: { file: string; line: number } | null;
+  moves?: MoveRef[];
+  highlighted: { file: string; line: number; left?: boolean } | null;
   onComment?: (line: number, side: "LEFT" | "RIGHT") => void;
+  onJump: (f: Focus) => void;
 }) {
   const tokens = useHighlight(hunkId, path, lines);
   const l = lines?.[i];
   if (!l) return <div className="line placeholder" />;
   const cls = l.k === "+" ? "add" : l.k === "-" ? "del" : "ctx";
-  const hl = highlighted && highlighted.file === path && l.n === highlighted.line;
+  const hl =
+    highlighted && highlighted.file === path && (highlighted.left ? l.k === "-" && l.o === highlighted.line : l.n === highlighted.line);
   const side = l.k === "-" ? "LEFT" : "RIGHT";
   const num = l.k === "-" ? l.o! : l.n!;
+  const mv = l.m ? moves?.find((m) => m.id === l.m) : undefined;
+  const moveCls = mv ? ` moved moved-${mv.dir} ${mv.exact ? "exact" : ""}` : "";
   return (
-    <div className={`line ${cls} ${hl ? "focus" : ""}`}>
+    <div className={`line ${cls}${moveCls} ${hl ? "focus" : ""}`}>
       <span className="ln" onClick={() => onComment?.(num, side)}>
         {l.o ?? ""}
       </span>
@@ -491,12 +512,30 @@ const LineRow = memo(function LineRow({
         {l.n ?? ""}
         {onComment && <span className="add-comment">+</span>}
       </span>
-      <span className="sign">{l.k}</span>
+      <span className="sign" title={mv ? (mv.dir === "to" ? "Moved away" : "Moved here") : undefined}>
+        {mv ? (mv.dir === "to" ? "»" : "«") : l.k}
+      </span>
       <span className="code">{tokens?.[i] ? <Tokens t={tokens[i]} /> : l.t}</span>
       {l.noeol && <span className="noeol" title="No newline at end of file">⊘</span>}
+      {mv && num === mv.start && <MoveLink m={mv} onJump={onJump} />}
     </div>
   );
 });
+
+function MoveLink({ m, onJump }: { m: MoveRef; onJump: (f: Focus) => void }) {
+  const kind = m.reindent ? " (reindented)" : m.exact ? "" : " (edited)";
+  return (
+    <button
+      className="move-link"
+      title="Jump to the other side of this move"
+      // Counterpart lines are new-file lines for "to" moves and old-file (deleted) lines for "from" moves.
+      onClick={() => onJump({ filePath: m.path, line: m.line, side: m.dir === "to" ? "RIGHT" : "LEFT", hunkId: m.hunk })}
+    >
+      {m.dir === "to" ? "Moved to" : "Moved from"} {m.path}:{m.line}
+      {kind}
+    </button>
+  );
+}
 
 function Tokens({ t }: { t: Token[] }) {
   return (

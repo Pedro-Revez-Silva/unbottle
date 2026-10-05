@@ -5,6 +5,7 @@ A PR review platform that sits on top of GitHub. Developers push to GitHub as us
 - **Walkthroughs**: code is read in a logical order (sections of hunks), not alphabetically. Every changed hunk must appear somewhere, so nothing can hide.
 - **Video and animated diagrams**: video chapters and diagram steps link to code, so the diff follows along as they play.
 - **Big diffs**: Lens computes diffs itself from a git mirror. Nothing is truncated, and the virtualized viewer stays smooth at 100k+ lines.
+- **Moved code**: blocks moved between or within files show as moves (purple, linked to the other side), not as deletions and additions. Exact moves are dimmed so real changes stand out.
 - **Review across force-pushes**: every head is pinned, so you can view "changes since your last review" even after history rewrites.
 - **Review and merge**: approve or request changes with batched pending comments, threaded replies, and resolution synced with GitHub. CI checks show in the header, and failing-check annotations appear on the exact diff lines. Merges pin the head you reviewed.
 - **Inbox**: PRs grouped by what you should do next: reviews requested from you, your PRs and what each is waiting on, and PRs that changed since you reviewed them.
@@ -121,6 +122,7 @@ CI uploads with an API token, by Lens PR id or by repository plus branch or GitH
 ## How it works
 
 - **Diffs:** `git diff --find-renames` runs against a bare mirror and is parsed in a streaming pass (about 16 ms for 100k lines). Results are cached by commit pair. The client loads a manifest first and fetches hunk bodies lazily for whatever is on screen.
+- **Moved code:** after parsing, deleted and added lines are hashed (trimmed, blank lines skipped), matched from lines that are rare on the added side, and chained across small edits; the longest blocks win and each line joins at most one move. It adds about 3 ms to the 100k-line parse.
 - **Hunk IDs** are content hashes (file + changed lines), so viewed state and walkthrough assignments survive pushes that leave a hunk unchanged. When a push rewrites an assigned hunk, the file's new hunks take its place in the same section.
 - **Media:** uploads stream straight to S3 (or a local directory). Videos are transcoded to H.264 MP4 with a poster frame and GIF preview, and are served through the API with Range support. HTML is served with a CSP sandbox and rendered in a sandboxed iframe. Media is flagged stale when the files it references change after the commit it was made for.
 - **Transcripts:** when `LENS_TRANSCRIBE_CMD` is set, the processor extracts 16 kHz mono audio after transcoding, runs the command, and parses the VTT, SRT or whisper JSON it writes into timed segments. The segments are indexed with SQLite FTS5 and served as a WebVTT caption track.

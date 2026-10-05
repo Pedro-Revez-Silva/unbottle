@@ -24,19 +24,21 @@ type Line struct {
 	New   int    `json:"n,omitempty"`
 	Text  string `json:"t"`
 	NoEOL bool   `json:"noeol,omitempty"`
+	Move  int32  `json:"m,omitempty"` // ID of the moved block this line belongs to
 }
 
 type Hunk struct {
-	ID       string `json:"id"`
-	OldStart int    `json:"oldStart"`
-	OldLines int    `json:"oldLines"`
-	NewStart int    `json:"newStart"`
-	NewLines int    `json:"newLines"`
-	Header   string `json:"header"`
-	Adds     int    `json:"adds"`
-	Dels     int    `json:"dels"`
-	Count    int    `json:"count"` // number of lines, so clients can size rows before loading them
-	Lines    []Line `json:"lines,omitempty"`
+	ID       string    `json:"id"`
+	OldStart int       `json:"oldStart"`
+	OldLines int       `json:"oldLines"`
+	NewStart int       `json:"newStart"`
+	NewLines int       `json:"newLines"`
+	Header   string    `json:"header"`
+	Adds     int       `json:"adds"`
+	Dels     int       `json:"dels"`
+	Count    int       `json:"count"` // number of lines, so clients can size rows before loading them
+	Moves    []MoveRef `json:"moves,omitempty"`
+	Lines    []Line    `json:"lines,omitempty"`
 }
 
 type File struct {
@@ -56,6 +58,7 @@ type Diff struct {
 	Files []*File `json:"files"`
 	Adds  int     `json:"adds"`
 	Dels  int     `json:"dels"`
+	Moves []*Move `json:"-"`
 
 	hunks    map[string]*Hunk
 	hunkFile map[string]string
@@ -190,7 +193,11 @@ func Parse(r io.Reader) (*Diff, error) {
 		}
 	}
 	finishFile()
-	return d, sc.Err()
+	if err := sc.Err(); err != nil {
+		return d, err
+	}
+	d.detectMoves()
+	return d, nil
 }
 
 func parseHunkHeader(line string) *Hunk {

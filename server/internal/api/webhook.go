@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Pedro-Revez-Silva/lens/server/internal/diff"
 	"github.com/Pedro-Revez-Silva/lens/server/internal/walkthrough"
 )
 
@@ -266,6 +267,14 @@ func (s *Server) agentContext(w http.ResponseWriter, r *http.Request) error {
 			fmt.Fprintf(&b, "- @%s %s: %s\n", c.Author, loc(c.FilePath, c.Line), oneLine(c.Body))
 		}
 	}
+	moves := map[int32]*diff.Move{}
+	if len(d.Moves) > 0 {
+		b.WriteString("\n## Moved code\n")
+		for _, m := range d.Moves {
+			moves[int32(m.ID)] = m
+			fmt.Fprintf(&b, "- %s:%d-%d → %s:%d-%d (%s)\n", m.From.Path, m.From.Start, m.From.End, m.To.Path, m.To.Start, m.To.End, moveKind(m))
+		}
+	}
 	for i, sec := range wt.Sections {
 		fmt.Fprintf(&b, "\n## %d. %s\n", i+1, sec.Title)
 		if sec.Body != "" {
@@ -292,10 +301,32 @@ func (s *Server) agentContext(w http.ResponseWriter, r *http.Request) error {
 				continue
 			}
 			fmt.Fprintf(&b, "```diff\n@@ -%d,%d +%d,%d @@ %s\n", h.OldStart, h.OldLines, h.NewStart, h.NewLines, h.Header)
-			for i, l := range h.Lines {
-				if i == maxHunk {
-					fmt.Fprintf(&b, "… %d more lines (use maxHunkLines to raise the limit)\n", len(h.Lines)-maxHunk)
+			announced := map[int32]bool{}
+			for i := 0; i < len(h.Lines); i++ {
+				if i >= maxHunk {
+					fmt.Fprintf(&b, "… %d more lines (use maxHunkLines to raise the limit)\n", len(h.Lines)-i)
 					break
+				}
+				l := h.Lines[i]
+				if m := moves[l.Move]; m != nil {
+					// Exact moves show their code once, at the destination.
+					if l.Kind == "-" && m.Exact {
+						n := 1
+						for i+n < len(h.Lines) && h.Lines[i+n].Move == l.Move {
+							n++
+						}
+						fmt.Fprintf(&b, "… %d lines moved to %s:%d (%s)\n", n, m.To.Path, m.To.Start, moveKind(m))
+						i += n - 1
+						continue
+					}
+					if !announced[l.Move] {
+						announced[l.Move] = true
+						if l.Kind == "-" {
+							fmt.Fprintf(&b, "… lines %d-%d moved to %s:%d (%s):\n", m.From.Start, m.From.End, m.To.Path, m.To.Start, moveKind(m))
+						} else {
+							fmt.Fprintf(&b, "… lines %d-%d moved from %s:%d-%d (%s):\n", m.To.Start, m.To.End, m.From.Path, m.From.Start, m.From.End, moveKind(m))
+						}
+					}
 				}
 				b.WriteString(l.Kind)
 				b.WriteString(l.Text)
@@ -314,6 +345,16 @@ func (s *Server) agentContext(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	_, err = io.WriteString(w, b.String())
 	return err
+}
+
+func moveKind(m *diff.Move) string {
+	switch {
+	case m.Reindent:
+		return "reindented"
+	case m.Exact:
+		return "unchanged"
+	}
+	return "edited"
 }
 
 func short(sha string) string {

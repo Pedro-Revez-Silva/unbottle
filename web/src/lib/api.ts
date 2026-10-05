@@ -63,7 +63,22 @@ export type Inbox = { reviewRequested: InboxItem[]; mine: InboxItem[]; updatedSi
 export type PRMeta = { reviewers: string[]; teamReviewers: string[]; assignees: string[]; labels: Label[]; draft: boolean; baseRef: string };
 export type Candidate = { login: string; avatarUrl?: string; team?: boolean; name?: string };
 
-export type Line = { k: " " | "+" | "-"; o?: number; n?: number; t: string; noeol?: boolean };
+// m is the ID of the moved block a line belongs to; the hunk's moves describe it.
+export type Line = { k: " " | "+" | "-"; o?: number; n?: number; t: string; noeol?: boolean; m?: number };
+
+// dir "to": these deleted lines (old numbers start..end) moved to path:line in the new file.
+// dir "from": these added lines (new numbers start..end) came from path:line in the old file.
+export type MoveRef = {
+  id: number;
+  dir: "to" | "from";
+  start: number;
+  end: number;
+  path: string;
+  line: number;
+  hunk: string;
+  exact?: boolean;
+  reindent?: boolean;
+};
 
 export type Hunk = {
   id: string;
@@ -75,6 +90,7 @@ export type Hunk = {
   adds: number;
   dels: number;
   count: number;
+  moves?: MoveRef[];
   lines?: Line[];
 };
 
