@@ -61,6 +61,7 @@ func (s *Server) Routes() http.Handler {
 	h("POST /api/repos/{repo}/import", s.importGitHub)
 
 	h("GET /api/prs", s.listPRs)
+	h("GET /api/inbox", s.inbox)
 	h("POST /api/prs", s.createPR)
 	h("GET /api/prs/{id}", s.getPR)
 	h("PATCH /api/prs/{id}", s.updatePR)

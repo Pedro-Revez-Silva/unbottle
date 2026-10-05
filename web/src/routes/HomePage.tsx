@@ -1,23 +1,28 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, type InboxItem, type PR } from "../lib/api";
+import { LabelChip } from "../components/MetaPanel";
 import { ago } from "../lib/util";
 
 export function HomePage() {
-  const [state, setState] = useState("open");
-  const prs = useQuery({ queryKey: ["prs", state], queryFn: () => api.prs(state) });
+  const [state, setState] = useState("inbox");
+  const inbox = useQuery({ queryKey: ["prs", "inbox"], queryFn: api.inbox, enabled: state === "inbox" });
+  const prs = useQuery({ queryKey: ["prs", state], queryFn: () => api.prs(state), enabled: state !== "inbox" });
   const repos = useQuery({ queryKey: ["repos"], queryFn: api.repos });
   const me = useQuery({ queryKey: ["me"], queryFn: api.me, staleTime: Infinity });
+  const ib = inbox.data;
+  const total = ib ? ib.reviewRequested.length + ib.mine.length + ib.updatedSinceReview.length + ib.assigned.length + ib.recent.length : 0;
 
   return (
     <div className="home">
       <div className="home-main">
         <div className="row">
-          <h1>Pull requests</h1>
+          <h1>{state === "inbox" ? "Inbox" : "Pull requests"}</h1>
           <span className="spacer" />
           <select value={state} onChange={(e) => setState(e.target.value)}>
-            <option value="open">Open</option>
+            <option value="inbox">Inbox</option>
+            <option value="open">All open</option>
             <option value="closed">Closed</option>
             <option value="merged">Merged</option>
             <option value="all">All</option>
@@ -26,28 +31,24 @@ export function HomePage() {
             New PR
           </Link>
         </div>
-        {prs.data?.length === 0 && (
-          <div className="empty">
-            {repos.data?.length ? "No pull requests yet. Push a branch and open one here." : "Add a repository to get started."}
-          </div>
+        {state === "inbox" && ib && (
+          <>
+            {total === 0 && (
+              <div className="empty">{repos.data?.length ? "Nothing open. Push a branch and open a PR here." : "Add a repository to get started."}</div>
+            )}
+            <Group title="Needs your review" items={ib.reviewRequested} accent />
+            <Group title="Updated since your review" items={ib.updatedSinceReview} />
+            <Group title="Your pull requests" items={ib.mine} />
+            <Group title="Assigned to you" items={ib.assigned} />
+            <Group title="Other open pull requests" items={ib.recent} />
+          </>
         )}
-        <ul className="pr-list">
-          {prs.data?.map((p) => (
-            <li key={p.id}>
-              <Link to="/prs/$id" params={{ id: String(p.id) }}>
-                <span className={`state-dot state-${p.state}`} />
-                <span className="pr-list-title">{p.title}</span>
-                <span className="muted small">
-                  {p.repo} · @{p.author} · {ago(p.updatedAt)}
-                  {p.githubNumber > 0 && ` · #${p.githubNumber}`}
-                </span>
-                <span className="spacer" />
-                {!!p.stats?.media && <span className="tag">▶ {p.stats.media}</span>}
-                {!!p.stats?.comments && <span className="muted small">💬 {p.stats.comments}</span>}
-              </Link>
-            </li>
-          ))}
-        </ul>
+        {state !== "inbox" && (
+          <>
+            {prs.data?.length === 0 && <div className="empty">No pull requests.</div>}
+            <ul className="pr-list">{prs.data?.map((p) => <PRRow key={p.id} p={p} />)}</ul>
+          </>
+        )}
       </div>
       <aside className="home-side">
         <Repos github={!!me.data?.github} />
@@ -58,6 +59,50 @@ export function HomePage() {
         </div>
       </aside>
     </div>
+  );
+}
+
+function Group({ title, items, accent }: { title: string; items: InboxItem[]; accent?: boolean }) {
+  if (!items.length) return null;
+  return (
+    <section className={`inbox-group ${accent ? "accent" : ""}`}>
+      <h2>
+        {title} <span className="muted">{items.length}</span>
+      </h2>
+      <ul className="pr-list">
+        {items.map((p) => (
+          <PRRow key={p.id} p={p} item={p} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function PRRow({ p, item }: { p: PR; item?: InboxItem }) {
+  return (
+    <li>
+      <Link to="/prs/$id" params={{ id: String(p.id) }}>
+        <span className={`state-dot state-${p.draft && p.state === "open" ? "draft" : p.state}`} />
+        <div className="pr-row-main">
+          <div className="row">
+            <span className="pr-list-title">{p.title}</span>
+            {p.meta?.labels.map((l) => (
+              <LabelChip key={l.name} l={l} />
+            ))}
+          </div>
+          <span className="muted small">
+            {p.repo}
+            {p.githubNumber > 0 && ` #${p.githubNumber}`} · @{p.author} · {ago(p.updatedAt)}
+            {item?.reason && <> · <span className={`reason waiting-${item.waitingOn ?? ""}`}>{item.reason}</span></>}
+          </span>
+        </div>
+        <span className="spacer" />
+        {item && item.approvals > 0 && <span className="pill good">✓ {item.approvals}</span>}
+        {item && item.changesRequested > 0 && <span className="pill bad">✕ {item.changesRequested}</span>}
+        {item && item.openThreads > 0 && <span className="muted small">💬 {item.openThreads} open</span>}
+        {!!p.stats?.media && <span className="tag">▶ {p.stats.media}</span>}
+      </Link>
+    </li>
   );
 }
 

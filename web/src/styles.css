@@ -277,3 +277,16 @@ input { min-width: 0; }
 .picker-item { text-align: left; border: none; background: none; padding: 4px 6px; }
 .picker-item:hover { background: var(--bg3); }
 .state-draft { background: #6e7681; }
+
+/* Inbox */
+.inbox-group h2 { margin: 20px 0 6px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.inbox-group.accent h2 { color: var(--accent); }
+.inbox-group .pr-list { margin: 0; }
+.pr-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pill { font-size: 12px; padding: 0 8px; border-radius: 10px; border: 1px solid var(--border); }
+.pill.good { color: var(--add); }
+.pill.bad { color: var(--del); }
+.reason { color: var(--fg); }
+.waiting-me { color: var(--warn); }
+.waiting-merge { color: var(--add); }
+.state-dot.state-draft { background: #6e7681; }

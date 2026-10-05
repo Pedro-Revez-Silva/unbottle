@@ -554,3 +554,66 @@ func TestPRMetadata(t *testing.T) {
 		t.Fatalf("GitHub rejection should surface as 422, got %d", code)
 	}
 }
+
+func TestInbox(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	os.MkdirAll(src, 0o755)
+	run(t, src, "git", "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(src, "a.go"), []byte("package a\n"), 0o644)
+	run(t, src, "git", "add", "-A")
+	run(t, src, "git", "commit", "-qm", "init")
+	for _, b := range []string{"f1", "f2", "f3"} {
+		run(t, src, "git", "checkout", "-qb", b, "main")
+		os.WriteFile(filepath.Join(src, b+".go"), []byte("package a\n"), 0o644)
+		run(t, src, "git", "add", "-A")
+		run(t, src, "git", "commit", "-qm", b)
+	}
+	fake := ghfake.New(run(t, src, "git", "rev-parse", "f1"))
+	ts, srv := newAuthServer(t, tmp, fake)
+	srv.DB.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src)
+	alice := client{t, ts.URL, signIn(t, ts, "alice")}
+	bob := client{t, ts.URL, signIn(t, ts, "bob")}
+
+	var p1, p2, p3 PR
+	alice.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "Alice asks Bob", "baseRef": "main", "headRef": "f1", "publish": true, "reviewers": []string{"bob"}}, &p1)
+	alice.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "Alice, no reviewers", "baseRef": "main", "headRef": "f2", "publish": true}, &p2)
+	bob.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "Bob's own", "baseRef": "main", "headRef": "f3", "publish": true}, &p3)
+
+	var in Inbox
+	bob.do("GET", "/api/inbox", nil, &in)
+	if len(in.ReviewRequested) != 1 || in.ReviewRequested[0].ID != p1.ID {
+		t.Fatalf("bob's review requests: %+v", in.ReviewRequested)
+	}
+	if len(in.Mine) != 1 || in.Mine[0].ID != p3.ID || in.Mine[0].WaitingOn != "me" {
+		t.Fatalf("bob's own PRs: %+v", in.Mine)
+	}
+
+	// Bob approves; a push afterwards puts it under "updated since your review".
+	bob.do("POST", fmt.Sprintf("/api/prs/%d/reviews", p1.ID), map[string]any{"event": "APPROVE"}, nil)
+	srv.DB.Exec(`UPDATE prs SET meta='{}' WHERE id=?`, p1.ID) // GitHub drops the request once reviewed
+	run(t, src, "git", "checkout", "-q", "f1")
+	os.WriteFile(filepath.Join(src, "more.go"), []byte("package a\n"), 0o644)
+	run(t, src, "git", "add", "-A")
+	run(t, src, "git", "commit", "-qm", "more")
+	bob.do("POST", fmt.Sprintf("/api/prs/%d/refresh", p1.ID), nil, nil)
+	bob.do("GET", "/api/inbox", nil, &in)
+	if len(in.UpdatedSince) != 1 || in.UpdatedSince[0].ID != p1.ID || in.UpdatedSince[0].MyReview != "APPROVED" {
+		t.Fatalf("updated since review: %+v", in.UpdatedSince)
+	}
+
+	alice.do("GET", "/api/inbox", nil, &in)
+	waiting := map[int64]string{}
+	for _, it := range in.Mine {
+		waiting[it.ID] = it.WaitingOn
+	}
+	if waiting[p1.ID] != "merge" || waiting[p2.ID] != "me" {
+		t.Fatalf("alice waiting-on: %v", waiting)
+	}
+	if len(in.Recent) != 1 || in.Recent[0].ID != p3.ID {
+		t.Fatalf("alice recent: %+v", in.Recent)
+	}
+}

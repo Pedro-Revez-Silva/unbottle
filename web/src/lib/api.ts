@@ -35,6 +35,16 @@ export type PR = {
 };
 
 export type Label = { name: string; color: string };
+export type InboxItem = PR & {
+  reason: string;
+  waitingOn?: "reviewers" | "me" | "merge";
+  myReview?: string;
+  updatedSinceReview: boolean;
+  approvals: number;
+  changesRequested: number;
+  openThreads: number;
+};
+export type Inbox = { reviewRequested: InboxItem[]; mine: InboxItem[]; updatedSinceReview: InboxItem[]; assigned: InboxItem[]; recent: InboxItem[] };
 export type PRMeta = { reviewers: string[]; teamReviewers: string[]; assignees: string[]; labels: Label[]; draft: boolean; baseRef: string };
 export type Candidate = { login: string; avatarUrl?: string; team?: boolean; name?: string };
 
@@ -219,6 +229,7 @@ export const api = {
   branches: (name: string) => req<string[]>("GET", `/api/repos/${name}/branches`),
 
   prs: (state = "open") => req<PR[]>("GET", `/api/prs${q({ state })}`),
+  inbox: () => req<Inbox>("GET", "/api/inbox"),
   pr: (id: number) => req<PR>("GET", `/api/prs/${id}`),
   createPR: (body: {
     repo: string;
