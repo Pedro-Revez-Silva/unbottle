@@ -1,0 +1,177 @@
+package gitx
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+)
+
+// Mirror is a bare clone kept in sync with its source. Lens-owned refs live under
+// refs/lens/ so `fetch --prune` never removes the revisions a review depends on.
+type Mirror struct {
+	Dir    string
+	Source string
+	// Env carries runtime-only git config (e.g. an auth header) so credentials never land in the mirror's config file.
+	Env []string
+	mu  sync.Mutex
+}
+
+func Open(root, name, source string) (*Mirror, error) {
+	dir := filepath.Join(root, name+".git")
+	m := &Mirror{Dir: dir, Source: source}
+	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err == nil {
+		return m, nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	steps := [][]string{
+		{"init", "--bare", "-q"},
+		{"remote", "add", "origin", source},
+		{"config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"},
+		{"config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/pull/*/head"},
+		{"config", "gc.auto", "0"},
+	}
+	for _, s := range steps {
+		if _, err := m.run(context.Background(), s...); err != nil {
+			os.RemoveAll(dir)
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func (m *Mirror) Fetch(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, err := m.run(ctx, "fetch", "--prune", "--quiet", "origin")
+	return err
+}
+
+func (m *Mirror) ResolveRef(ctx context.Context, ref string) (string, error) {
+	for _, cand := range []string{ref, "refs/heads/" + ref} {
+		out, err := m.run(ctx, "rev-parse", "--verify", "--quiet", cand+"^{commit}")
+		if err == nil {
+			return strings.TrimSpace(string(out)), nil
+		}
+	}
+	return "", fmt.Errorf("ref %q not found", ref)
+}
+
+func (m *Mirror) MergeBase(ctx context.Context, a, b string) (string, error) {
+	out, err := m.run(ctx, "merge-base", a, b)
+	return strings.TrimSpace(string(out)), err
+}
+
+// Pin keeps a commit reachable after force-pushes so older revisions stay diffable.
+func (m *Mirror) Pin(ctx context.Context, prID int64, sha string) error {
+	_, err := m.run(ctx, "update-ref", fmt.Sprintf("refs/lens/pr/%d/%s", prID, sha), sha)
+	return err
+}
+
+func (m *Mirror) HasCommit(ctx context.Context, sha string) bool {
+	_, err := m.run(ctx, "cat-file", "-e", sha+"^{commit}")
+	return err == nil
+}
+
+// Diff streams `git diff from to` to w. Rename detection is on; colour and external tools are off.
+func (m *Mirror) Diff(ctx context.Context, from, to string, w io.Writer) error {
+	cmd := exec.CommandContext(ctx, "git", "-C", m.Dir, "-c", "core.quotepath=off", "diff",
+		"--no-color", "--no-ext-diff", "--find-renames", "--unified=3", "--full-index", from, to)
+	cmd.Env = append(os.Environ(), m.Env...)
+	var stderr bytes.Buffer
+	cmd.Stdout = w
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("git diff: %v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+// FileLines returns lines [start, end] (1-based, inclusive) of path at rev, for context expansion.
+func (m *Mirror) FileLines(ctx context.Context, rev, path string, start, end int) ([]string, error) {
+	out, err := m.run(ctx, "show", rev+":"+path)
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	if start < 1 {
+		start = 1
+	}
+	if end > len(lines) {
+		end = len(lines)
+	}
+	if start > end {
+		return nil, nil
+	}
+	return lines[start-1 : end], nil
+}
+
+type Commit struct {
+	SHA     string `json:"sha"`
+	Author  string `json:"author"`
+	Date    string `json:"date"`
+	Subject string `json:"subject"`
+}
+
+func (m *Mirror) Log(ctx context.Context, from, to string) ([]Commit, error) {
+	out, err := m.run(ctx, "log", "--format=%H%x1f%an%x1f%aI%x1f%s", from+".."+to)
+	if err != nil {
+		return nil, err
+	}
+	var res []Commit
+	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		p := strings.Split(l, "\x1f")
+		if len(p) == 4 {
+			res = append(res, Commit{p[0], p[1], p[2], p[3]})
+		}
+	}
+	return res, nil
+}
+
+func (m *Mirror) run(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", m.Dir}, args...)...)
+	cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), m.Env...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return out, fmt.Errorf("git %s: %v: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
+func (m *Mirror) Branches(ctx context.Context) ([]string, error) {
+	out, err := m.run(ctx, "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads/")
+	if err != nil {
+		return nil, err
+	}
+	var res []string
+	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if l != "" {
+			res = append(res, l)
+		}
+	}
+	return res, nil
+}
+
+// ChangedFiles lists paths that differ between two commits; used to flag media whose code moved on.
+func (m *Mirror) ChangedFiles(ctx context.Context, from, to string) ([]string, error) {
+	out, err := m.run(ctx, "diff", "--name-only", "--no-renames", from, to)
+	if err != nil {
+		return nil, err
+	}
+	var res []string
+	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if l != "" {
+			res = append(res, l)
+		}
+	}
+	return res, nil
+}

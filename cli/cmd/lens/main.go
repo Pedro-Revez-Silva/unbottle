@@ -1,0 +1,454 @@
+// Command lens is the CLI for Lens: open PRs from the current branch, attach media,
+// and fetch agent-ready context. It talks to the Lens server over its REST API.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+)
+
+const usage = `lens — PR reviews with walkthroughs, video and diagrams
+
+Usage:
+  lens pr create [-title T] [-body B] [-base main] [-draft] [-no-github]   open a PR for the current branch
+  lens pr list [-state open|closed|merged|all]
+  lens pr view <id>                         open in the browser
+  lens pr context <id> [-since SHA] [-json] agent-ready context (markdown by default)
+  lens pr comment <id> -body B [-file F -line N]
+  lens media add <id> <file>... [-title T]  upload videos, images or HTML
+  lens diagram add <id> <steps.json>        add an animated diagram ({"title":..., "steps":[...]})
+  lens repo add <owner/repo | url | path>
+
+Environment:
+  LENS_URL   server address (default http://127.0.0.1:7420)
+  LENS_USER  identity sent with requests (default: git user.name)
+`
+
+var base = strings.TrimRight(envOr("LENS_URL", "http://127.0.0.1:7420"), "/")
+
+func main() {
+	if len(os.Args) < 3 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	cmd := os.Args[1] + " " + os.Args[2]
+	args := os.Args[3:]
+	var err error
+	switch cmd {
+	case "pr create":
+		err = prCreate(args)
+	case "pr list":
+		err = prList(args)
+	case "pr view":
+		err = prView(args)
+	case "pr context":
+		err = prContext(args)
+	case "pr comment":
+		err = prComment(args)
+	case "media add":
+		err = mediaAdd(args)
+	case "diagram add":
+		err = diagramAdd(args)
+	case "repo add":
+		err = repoAdd(args)
+	default:
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "lens:", err)
+		os.Exit(1)
+	}
+}
+
+type repo struct {
+	Name        string `json:"name"`
+	Source      string `json:"source"`
+	GitHubOwner string `json:"githubOwner"`
+	GitHubRepo  string `json:"githubRepo"`
+}
+
+type pr struct {
+	ID           int64  `json:"id"`
+	Repo         string `json:"repo"`
+	Title        string `json:"title"`
+	Author       string `json:"author"`
+	State        string `json:"state"`
+	HeadRef      string `json:"headRef"`
+	BaseRef      string `json:"baseRef"`
+	GitHubNumber int    `json:"githubNumber"`
+	GitHubURL    string `json:"githubUrl"`
+	UpdatedAt    string `json:"updatedAt"`
+}
+
+func prCreate(args []string) error {
+	fs := flag.NewFlagSet("pr create", flag.ExitOnError)
+	title := fs.String("title", "", "PR title (default: last commit subject)")
+	body := fs.String("body", "", "PR description (default: last commit body)")
+	baseRef := fs.String("base", "", "base branch (default: origin's default branch)")
+	draft := fs.Bool("draft", false, "open as draft on GitHub")
+	noGH := fs.Bool("no-github", false, "create in Lens only")
+	fs.Parse(args)
+
+	branch, err := git("rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil || branch == "HEAD" {
+		return errors.New("not on a branch")
+	}
+	r, err := findRepo()
+	if err != nil {
+		return err
+	}
+	// The server reads from GitHub, so the branch must be pushed and up to date.
+	local, _ := git("rev-parse", "HEAD")
+	remote, err := git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch)
+	if r.GitHubOwner != "" && (err != nil || remote != local) {
+		return fmt.Errorf("branch %s isn't pushed (or is behind); run: git push -u origin %s", branch, branch)
+	}
+	if *baseRef == "" {
+		if b, err := git("symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil {
+			*baseRef = strings.TrimPrefix(b, "origin/")
+		} else {
+			*baseRef = "main"
+		}
+	}
+	if *title == "" {
+		*title, _ = git("log", "-1", "--format=%s")
+		if *body == "" {
+			*body, _ = git("log", "-1", "--format=%b")
+		}
+	}
+	var out pr
+	err = call("POST", "/api/prs", map[string]any{
+		"repo": r.Name, "title": *title, "body": *body, "baseRef": *baseRef, "headRef": branch,
+		"publish": !*noGH && r.GitHubOwner != "", "draft": *draft,
+	}, &out)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Created PR %d: %s\n  %s/prs/%d\n", out.ID, out.Title, base, out.ID)
+	if out.GitHubURL != "" {
+		fmt.Printf("  %s\n", out.GitHubURL)
+	}
+	fmt.Println("Next: add a walkthrough in the UI, or `lens media add` a recording.")
+	return nil
+}
+
+// findRepo matches the working copy to a registered repo by GitHub remote, then by path.
+func findRepo() (repo, error) {
+	var repos []repo
+	if err := call("GET", "/api/repos", nil, &repos); err != nil {
+		return repo{}, err
+	}
+	remote, _ := git("remote", "get-url", "origin")
+	owner, name := parseRemote(remote)
+	top, _ := git("rev-parse", "--show-toplevel")
+	for _, r := range repos {
+		if owner != "" && strings.EqualFold(r.GitHubOwner, owner) && strings.EqualFold(r.GitHubRepo, name) {
+			return r, nil
+		}
+		if top != "" && r.Source == top {
+			return r, nil
+		}
+	}
+	hint := top
+	if owner != "" {
+		hint = owner + "/" + name
+	}
+	return repo{}, fmt.Errorf("this repository isn't registered in Lens; run: lens repo add %s", hint)
+}
+
+func parseRemote(u string) (string, string) {
+	u = strings.TrimSuffix(strings.TrimSpace(u), ".git")
+	for _, p := range []string{"git@github.com:", "ssh://git@github.com/", "https://github.com/"} {
+		if strings.HasPrefix(u, p) {
+			if parts := strings.Split(strings.TrimPrefix(u, p), "/"); len(parts) == 2 {
+				return parts[0], parts[1]
+			}
+		}
+	}
+	return "", ""
+}
+
+func prList(args []string) error {
+	fs := flag.NewFlagSet("pr list", flag.ExitOnError)
+	state := fs.String("state", "open", "open|closed|merged|all")
+	fs.Parse(args)
+	var prs []pr
+	if err := call("GET", "/api/prs?state="+url.QueryEscape(*state), nil, &prs); err != nil {
+		return err
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tREPO\tTITLE\tAUTHOR\tBRANCH\tGITHUB")
+	for _, p := range prs {
+		gh := ""
+		if p.GitHubNumber > 0 {
+			gh = "#" + strconv.Itoa(p.GitHubNumber)
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\n", p.ID, p.Repo, p.Title, p.Author, p.HeadRef, gh)
+	}
+	return tw.Flush()
+}
+
+func prView(args []string) error {
+	if len(args) < 1 {
+		return errors.New("usage: lens pr view <id>")
+	}
+	u := base + "/prs/" + args[0]
+	fmt.Println(u)
+	for _, opener := range []string{"xdg-open", "open"} {
+		if _, err := exec.LookPath(opener); err == nil {
+			return exec.Command(opener, u).Start()
+		}
+	}
+	return nil
+}
+
+func prContext(args []string) error {
+	id, rest, err := idArg(args, "pr context")
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("pr context", flag.ExitOnError)
+	since := fs.String("since", "", "only changes after this revision")
+	asJSON := fs.Bool("json", false, "structured JSON instead of markdown")
+	gen := fs.Bool("generated", false, "include generated files")
+	fs.Parse(rest)
+	q := url.Values{}
+	if !*asJSON {
+		q.Set("format", "markdown")
+	}
+	if *since != "" {
+		q.Set("since", *since)
+	}
+	if *gen {
+		q.Set("generated", "1")
+	}
+	resp, err := do("GET", fmt.Sprintf("/api/prs/%s/agent-context?%s", id, q.Encode()), nil, "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, err = io.Copy(os.Stdout, resp.Body)
+	return err
+}
+
+func prComment(args []string) error {
+	id, rest, err := idArg(args, "pr comment")
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("pr comment", flag.ExitOnError)
+	body := fs.String("body", "", "comment text (use - to read stdin)")
+	file := fs.String("file", "", "file path for a line comment")
+	line := fs.Int("line", 0, "line number in the new version")
+	fs.Parse(rest)
+	if *body == "-" {
+		b, _ := io.ReadAll(os.Stdin)
+		*body = string(b)
+	}
+	if strings.TrimSpace(*body) == "" {
+		return errors.New("-body is required")
+	}
+	var out struct {
+		ID        int64  `json:"id"`
+		GitHubURL string `json:"githubUrl"`
+	}
+	if err := call("POST", "/api/prs/"+id+"/comments", map[string]any{"body": *body, "filePath": *file, "line": *line}, &out); err != nil {
+		return err
+	}
+	fmt.Printf("Comment %d posted %s\n", out.ID, out.GitHubURL)
+	return nil
+}
+
+func mediaAdd(args []string) error {
+	id, rest, err := idArg(args, "media add")
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("media add", flag.ExitOnError)
+	title := fs.String("title", "", "title (default: file name)")
+	var files []string
+	// Allow flags before or after file names.
+	for len(rest) > 0 {
+		fs.Parse(rest)
+		rest = fs.Args()
+		if len(rest) > 0 {
+			files = append(files, rest[0])
+			rest = rest[1:]
+		}
+	}
+	if len(files) == 0 {
+		return errors.New("usage: lens media add <id> <file>...")
+	}
+	for _, f := range files {
+		if err := upload(id, f, *title); err != nil {
+			return fmt.Errorf("%s: %w", f, err)
+		}
+	}
+	return nil
+}
+
+// upload streams the file through a pipe so large recordings never sit in memory.
+func upload(id, path, title string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	go func() {
+		if title != "" {
+			mw.WriteField("title", title)
+		}
+		part, err := mw.CreateFormFile("file", filepath.Base(path))
+		if err == nil {
+			_, err = io.Copy(part, f)
+		}
+		if err == nil {
+			err = mw.Close()
+		}
+		pw.CloseWithError(err)
+	}()
+	resp, err := do("POST", "/api/prs/"+id+"/media", pr, mw.FormDataContentType())
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var out []struct {
+		ID     int64  `json:"id"`
+		Kind   string `json:"kind"`
+		Status string `json:"status"`
+	}
+	json.NewDecoder(resp.Body).Decode(&out)
+	for _, m := range out {
+		fmt.Printf("Uploaded %s as %s %d (%s)\n", filepath.Base(path), m.Kind, m.ID, m.Status)
+	}
+	return nil
+}
+
+func diagramAdd(args []string) error {
+	id, rest, err := idArg(args, "diagram add")
+	if err != nil {
+		return err
+	}
+	if len(rest) < 1 {
+		return errors.New("usage: lens diagram add <id> <steps.json>")
+	}
+	b, err := os.ReadFile(rest[0])
+	if err != nil {
+		return err
+	}
+	var in json.RawMessage = b
+	var out struct {
+		ID int64 `json:"id"`
+	}
+	if err := call("POST", "/api/prs/"+id+"/diagrams", in, &out); err != nil {
+		return err
+	}
+	fmt.Printf("Diagram %d added\n", out.ID)
+	return nil
+}
+
+func repoAdd(args []string) error {
+	if len(args) < 1 {
+		return errors.New("usage: lens repo add <owner/repo | url | path>")
+	}
+	src := args[0]
+	if st, err := os.Stat(src); err == nil && st.IsDir() {
+		src, _ = filepath.Abs(src)
+	}
+	var out repo
+	if err := call("POST", "/api/repos", map[string]string{"source": src}, &out); err != nil {
+		return err
+	}
+	fmt.Printf("Added %s (%s)\n", out.Name, out.Source)
+	return nil
+}
+
+func idArg(args []string, cmd string) (string, []string, error) {
+	if len(args) < 1 {
+		return "", nil, fmt.Errorf("usage: lens %s <id>", cmd)
+	}
+	if _, err := strconv.Atoi(args[0]); err != nil {
+		return "", nil, fmt.Errorf("invalid PR id %q", args[0])
+	}
+	return args[0], args[1:], nil
+}
+
+func call(method, path string, in, out any) error {
+	var body io.Reader
+	ct := ""
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body, ct = bytes.NewReader(b), "application/json"
+	}
+	resp, err := do(method, path, body, ct)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if out == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+func do(method, path string, body io.Reader, ct string) (*http.Response, error) {
+	req, err := http.NewRequest(method, base+path, body)
+	if err != nil {
+		return nil, err
+	}
+	if ct != "" {
+		req.Header.Set("Content-Type", ct)
+	}
+	if u := envOr("LENS_USER", ""); u != "" {
+		req.Header.Set("X-Lens-User", u)
+	} else if u, err := git("config", "user.name"); err == nil && u != "" {
+		req.Header.Set("X-Lens-User", u)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("can't reach Lens at %s (set LENS_URL): %w", base, err)
+	}
+	if resp.StatusCode >= 400 {
+		defer resp.Body.Close()
+		var e struct {
+			Error string `json:"error"`
+		}
+		b, _ := io.ReadAll(resp.Body)
+		if json.Unmarshal(b, &e) == nil && e.Error != "" {
+			return nil, errors.New(e.Error)
+		}
+		return nil, fmt.Errorf("%s %s: %s", method, path, resp.Status)
+	}
+	return resp, nil
+}
+
+func git(args ...string) (string, error) {
+	out, err := exec.Command("git", args...).Output()
+	return strings.TrimSpace(string(out)), err
+}
+
+func envOr(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}

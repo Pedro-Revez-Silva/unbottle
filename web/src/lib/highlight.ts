@@ -1,0 +1,67 @@
+import { useEffect, useState } from "react";
+import type { Line } from "./api";
+import type { Token } from "./highlight.worker";
+
+export type { Token };
+
+const EXT: Record<string, string> = {
+  ts: "typescript", tsx: "tsx", js: "javascript", jsx: "jsx", mjs: "javascript", cjs: "javascript",
+  go: "go", rs: "rust", py: "python", rb: "ruby", java: "java", kt: "kotlin", scala: "scala", swift: "swift",
+  c: "c", h: "c", cpp: "cpp", cc: "cpp", hpp: "cpp", cs: "csharp", php: "php",
+  json: "json", yml: "yaml", yaml: "yaml", toml: "toml", md: "markdown", mdx: "mdx",
+  css: "css", scss: "scss", html: "html", vue: "vue", svelte: "svelte",
+  sql: "sql", sh: "bash", bash: "bash", zsh: "bash", dockerfile: "docker", tf: "hcl", proto: "proto", graphql: "graphql",
+  xml: "xml", lua: "lua", ex: "elixir", exs: "elixir", dart: "dart",
+};
+
+export function langFor(path: string): string | null {
+  const base = path.split("/").pop()!.toLowerCase();
+  if (base === "dockerfile") return "docker";
+  if (base === "makefile") return "make";
+  const ext = base.includes(".") ? base.split(".").pop()! : "";
+  return EXT[ext] ?? null;
+}
+
+let worker: Worker | null = null;
+let seq = 0;
+const pending = new Map<number, (t: Token[][] | null) => void>();
+const cache = new Map<string, Token[][] | null>();
+
+function getWorker() {
+  if (!worker) {
+    worker = new Worker(new URL("./highlight.worker.ts", import.meta.url), { type: "module" });
+    worker.onmessage = (e: MessageEvent<{ id: number; tokens: Token[][] | null }>) => {
+      pending.get(e.data.id)?.(e.data.tokens);
+      pending.delete(e.data.id);
+    };
+  }
+  return worker;
+}
+
+function highlight(key: string, lang: string, lines: Line[]): Promise<Token[][] | null> {
+  if (cache.has(key)) return Promise.resolve(cache.get(key)!);
+  return new Promise((resolve) => {
+    const id = ++seq;
+    pending.set(id, (t) => {
+      cache.set(key, t);
+      if (cache.size > 2000) cache.delete(cache.keys().next().value!);
+      resolve(t);
+    });
+    getWorker().postMessage({ id, lang, lines: lines.map((l) => ({ k: l.k, t: l.t })) });
+  });
+}
+
+export function useHighlight(hunkId: string, path: string, lines: Line[] | undefined): Token[][] | null {
+  const lang = langFor(path);
+  const key = `${hunkId}:${lang}`;
+  const [tokens, setTokens] = useState<Token[][] | null>(() => cache.get(key) ?? null);
+  useEffect(() => {
+    if (!lang || !lines || lines.length > 4000) return;
+    let live = true;
+    highlight(key, lang, lines).then((t) => live && setTokens(t));
+    return () => {
+      live = false;
+    };
+  }, [key, lang, lines]);
+  return tokens;
+}

@@ -1,0 +1,416 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
+	"github.com/Pedro-Revez-Silva/lens/server/internal/gitx"
+)
+
+type PR struct {
+	ID           int64         `json:"id"`
+	Repo         string        `json:"repo"`
+	Title        string        `json:"title"`
+	Body         string        `json:"body"`
+	Author       string        `json:"author"`
+	BaseRef      string        `json:"baseRef"`
+	HeadRef      string        `json:"headRef"`
+	BaseSHA      string        `json:"baseSha"`
+	HeadSHA      string        `json:"headSha"`
+	MergeBase    string        `json:"mergeBase"`
+	State        string        `json:"state"`
+	GitHubNumber int           `json:"githubNumber"`
+	GitHubURL    string        `json:"githubUrl"`
+	CreatedAt    string        `json:"createdAt"`
+	UpdatedAt    string        `json:"updatedAt"`
+	Stats        *PRStats      `json:"stats,omitempty"`
+	Revisions    []Revision    `json:"revisions,omitempty"`
+	Commits      []gitx.Commit `json:"commits,omitempty"`
+	LastReviewed string        `json:"lastReviewed,omitempty"`
+}
+
+type PRStats struct {
+	Files    int `json:"files"`
+	Adds     int `json:"adds"`
+	Dels     int `json:"dels"`
+	Comments int `json:"comments"`
+	Media    int `json:"media"`
+}
+
+type Revision struct {
+	HeadSHA string `json:"headSha"`
+	BaseSHA string `json:"baseSha"`
+	SeenAt  string `json:"seenAt"`
+}
+
+const prCols = `p.id, r.name, p.title, p.body, p.author, p.base_ref, p.head_ref, p.base_sha, p.head_sha, p.merge_base, p.state, p.github_number, p.github_url, p.created_at, p.updated_at`
+
+func scanPR(sc interface{ Scan(...any) error }) (PR, error) {
+	var p PR
+	err := sc.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt)
+	return p, err
+}
+
+func (s *Server) loadPR(ctx context.Context, id int64) (PR, Repo, error) {
+	p, err := scanPR(s.DB.QueryRowContext(ctx, `SELECT `+prCols+` FROM prs p JOIN repos r ON r.id=p.repo_id WHERE p.id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, Repo{}, errf(404, "PR not found")
+	}
+	if err != nil {
+		return p, Repo{}, err
+	}
+	repo, err := s.loadRepo(ctx, "name=?", p.Repo)
+	return p, repo, err
+}
+
+func (s *Server) prFromPath(r *http.Request) (PR, Repo, error) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		return PR{}, Repo{}, err
+	}
+	return s.loadPR(r.Context(), id)
+}
+
+func (s *Server) listPRs(w http.ResponseWriter, r *http.Request) error {
+	q := `SELECT ` + prCols + `,
+		(SELECT COUNT(*) FROM comments c WHERE c.pr_id=p.id),
+		(SELECT COUNT(*) FROM media m WHERE m.pr_id=p.id)
+		FROM prs p JOIN repos r ON r.id=p.repo_id`
+	var args []any
+	var where []string
+	if st := r.URL.Query().Get("state"); st != "" && st != "all" {
+		where = append(where, "p.state=?")
+		args = append(args, st)
+	}
+	if repo := r.URL.Query().Get("repo"); repo != "" {
+		where = append(where, "r.name=?")
+		args = append(args, repo)
+	}
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	q += " ORDER BY p.updated_at DESC LIMIT 500"
+	rows, err := s.DB.QueryContext(r.Context(), q, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	out := []PR{}
+	for rows.Next() {
+		var p PR
+		st := &PRStats{}
+		if err := rows.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &st.Comments, &st.Media); err != nil {
+			return err
+		}
+		p.Stats = st
+		p.Body = ""
+		out = append(out, p)
+	}
+	return ok(w, out)
+}
+
+func (s *Server) createPR(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Repo    string `json:"repo"`
+		Title   string `json:"title"`
+		Body    string `json:"body"`
+		BaseRef string `json:"baseRef"`
+		HeadRef string `json:"headRef"`
+		Publish bool   `json:"publish"`
+		Draft   bool   `json:"draft"`
+	}
+	if err := decode(r, &in); err != nil {
+		return err
+	}
+	if in.Repo == "" || in.HeadRef == "" || strings.TrimSpace(in.Title) == "" {
+		return errf(400, "repo, title and headRef are required")
+	}
+	repo, err := s.loadRepo(r.Context(), "name=?", in.Repo)
+	if err != nil {
+		return errf(404, "repo %q not found", in.Repo)
+	}
+	if in.BaseRef == "" {
+		in.BaseRef = "main"
+	}
+	if err := s.fetch(r.Context(), repo); err != nil {
+		return err
+	}
+	m, err := s.mirror(repo)
+	if err != nil {
+		return err
+	}
+	for _, ref := range []string{in.BaseRef, in.HeadRef} {
+		if _, err := m.ResolveRef(r.Context(), ref); err != nil {
+			return errf(400, "branch %q not found; push it first", ref)
+		}
+	}
+	res, err := s.DB.ExecContext(r.Context(), `INSERT INTO prs(repo_id, title, body, author, base_ref, head_ref) VALUES(?,?,?,?,?,?)`,
+		repo.ID, in.Title, in.Body, s.user(r), in.BaseRef, in.HeadRef)
+	if err != nil {
+		return err
+	}
+	id, _ := res.LastInsertId()
+	if _, err := s.refresh(r.Context(), id, false); err != nil {
+		return err
+	}
+	if in.Publish {
+		if err := s.publish(r.Context(), id, in.Draft); err != nil {
+			return errf(502, "PR saved in Lens (id %d) but GitHub publish failed: %v", id, err)
+		}
+	}
+	p, _, err := s.loadPR(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	s.Events.Publish(Event{Type: "pr", PR: id})
+	return writeJSON(w, http.StatusCreated, p)
+}
+
+func (s *Server) getPR(w http.ResponseWriter, r *http.Request) error {
+	p, repo, err := s.prFromPath(r)
+	if err != nil {
+		return err
+	}
+	rows, err := s.DB.QueryContext(r.Context(), `SELECT head_sha, base_sha, seen_at FROM revisions WHERE pr_id=? ORDER BY seen_at, rowid`, p.ID)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var rv Revision
+		rows.Scan(&rv.HeadSHA, &rv.BaseSHA, &rv.SeenAt)
+		p.Revisions = append(p.Revisions, rv)
+	}
+	rows.Close()
+	s.DB.QueryRowContext(r.Context(), `SELECT head_sha FROM reviews WHERE pr_id=? AND user=?`, p.ID, s.user(r)).Scan(&p.LastReviewed)
+	if p.MergeBase != "" && p.HeadSHA != "" {
+		if m, err := s.mirror(repo); err == nil {
+			p.Commits, _ = m.Log(r.Context(), p.MergeBase, p.HeadSHA)
+		}
+		if d, err := s.diffFor(r.Context(), repo, p.MergeBase, p.HeadSHA); err == nil {
+			p.Stats = &PRStats{Files: len(d.Files), Adds: d.Adds, Dels: d.Dels}
+		}
+	}
+	return ok(w, p)
+}
+
+func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) error {
+	p, _, err := s.prFromPath(r)
+	if err != nil {
+		return err
+	}
+	var in struct {
+		Title *string `json:"title"`
+		Body  *string `json:"body"`
+		State *string `json:"state"`
+	}
+	if err := decode(r, &in); err != nil {
+		return err
+	}
+	if in.Title != nil {
+		p.Title = *in.Title
+	}
+	if in.Body != nil {
+		p.Body = *in.Body
+	}
+	if in.State != nil {
+		if *in.State != "open" && *in.State != "closed" {
+			return errf(400, "state must be open or closed")
+		}
+		p.State = *in.State
+	}
+	if _, err := s.DB.ExecContext(r.Context(), `UPDATE prs SET title=?, body=?, state=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, p.Title, p.Body, p.State, p.ID); err != nil {
+		return err
+	}
+	s.syncGitHubBody(r.Context(), p.ID)
+	s.Events.Publish(Event{Type: "pr", PR: p.ID})
+	p, _, err = s.loadPR(r.Context(), p.ID)
+	if err != nil {
+		return err
+	}
+	return ok(w, p)
+}
+
+func (s *Server) refreshPR(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r, "id")
+	if err != nil {
+		return err
+	}
+	changed, err := s.refresh(r.Context(), id, true)
+	if err != nil {
+		return err
+	}
+	return ok(w, map[string]bool{"changed": changed})
+}
+
+// refresh re-resolves the PR's refs, records a new revision when the head moved, and
+// pins it so earlier revisions stay diffable after force-pushes.
+func (s *Server) refresh(ctx context.Context, id int64, doFetch bool) (bool, error) {
+	p, repo, err := s.loadPR(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	if doFetch {
+		if err := s.fetch(ctx, repo); err != nil {
+			return false, err
+		}
+	}
+	m, err := s.mirror(repo)
+	if err != nil {
+		return false, err
+	}
+	head, err := m.ResolveRef(ctx, p.HeadRef)
+	if err != nil {
+		if p.HeadSHA != "" && m.HasCommit(ctx, p.HeadSHA) {
+			// Branch deleted (e.g. after merge): keep reviewing the last known head.
+			return false, nil
+		}
+		return false, err
+	}
+	base, err := m.ResolveRef(ctx, p.BaseRef)
+	if err != nil {
+		return false, err
+	}
+	mb, err := m.MergeBase(ctx, base, head)
+	if err != nil {
+		return false, fmt.Errorf("no common history between %s and %s: %w", p.BaseRef, p.HeadRef, err)
+	}
+	if head == p.HeadSHA && base == p.BaseSHA && mb == p.MergeBase {
+		return false, nil
+	}
+	if err := m.Pin(ctx, id, head); err != nil {
+		return false, err
+	}
+	if err := m.Pin(ctx, id, mb); err != nil {
+		return false, err
+	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE prs SET head_sha=?, base_sha=?, merge_base=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, head, base, mb, id); err != nil {
+		return false, err
+	}
+	if _, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO revisions(pr_id, head_sha, base_sha) VALUES(?,?,?)`, id, head, mb); err != nil {
+		return false, err
+	}
+	s.Events.Publish(Event{Type: "pr", PR: id})
+	return true, nil
+}
+
+func (s *Server) publishPR(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r, "id")
+	if err != nil {
+		return err
+	}
+	var in struct {
+		Draft bool `json:"draft"`
+	}
+	if r.ContentLength > 0 {
+		if err := decode(r, &in); err != nil {
+			return err
+		}
+	}
+	if err := s.publish(r.Context(), id, in.Draft); err != nil {
+		return err
+	}
+	p, _, err := s.loadPR(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	s.Events.Publish(Event{Type: "pr", PR: id})
+	return ok(w, p)
+}
+
+// publish opens the GitHub PR (or updates its body). GitHub gets a compact summary plus a
+// link back; the full walkthrough and media stay in Lens.
+func (s *Server) publish(ctx context.Context, id int64, draft bool) error {
+	p, repo, err := s.loadPR(ctx, id)
+	if err != nil {
+		return err
+	}
+	if s.GH == nil {
+		return errf(400, "no GitHub token configured")
+	}
+	if repo.GitHubOwner == "" {
+		return errf(400, "repo %s is not linked to GitHub", repo.Name)
+	}
+	if p.GitHubNumber > 0 {
+		return s.syncGitHubBody(ctx, id)
+	}
+	body := gh.MergeBody("", s.githubBlock(ctx, p))
+	gp, err := s.GH.CreatePR(ctx, repo.GitHubOwner, repo.GitHubRepo, p.Title, body, p.BaseRef, p.HeadRef, draft)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.ExecContext(ctx, `UPDATE prs SET github_number=?, github_url=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, gp.Number, gp.URL, id)
+	return err
+}
+
+func (s *Server) syncGitHubBody(ctx context.Context, id int64) error {
+	p, repo, err := s.loadPR(ctx, id)
+	if err != nil || s.GH == nil || p.GitHubNumber == 0 {
+		return err
+	}
+	cur, err := s.GH.GetPR(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
+	if err != nil {
+		return err
+	}
+	return s.GH.UpdateBody(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, gh.MergeBody(cur.Body, s.githubBlock(ctx, p)))
+}
+
+func (s *Server) githubBlock(ctx context.Context, p PR) string {
+	var b strings.Builder
+	link := strings.TrimRight(s.PublicURL, "/") + "/prs/" + strconv.FormatInt(p.ID, 10)
+	if strings.TrimSpace(p.Body) != "" {
+		b.WriteString(strings.TrimSpace(p.Body))
+		b.WriteString("\n\n")
+	}
+	var mid int64
+	var title string
+	if err := s.DB.QueryRowContext(ctx, `SELECT id, title FROM media WHERE pr_id=? AND kind='video' AND status='ready' ORDER BY id LIMIT 1`, p.ID).Scan(&mid, &title); err == nil && s.publicMediaReachable() {
+		fmt.Fprintf(&b, "[![%s](%s/media/%d/preview)](%s)\n\n", mdEscape(firstNonEmpty(title, "Walkthrough video")), strings.TrimRight(s.PublicURL, "/"), mid, link)
+	}
+	var sections []string
+	rows, err := s.DB.QueryContext(ctx, `SELECT title FROM sections WHERE pr_id=? ORDER BY position`, p.ID)
+	if err == nil {
+		for rows.Next() {
+			var t string
+			rows.Scan(&t)
+			sections = append(sections, t)
+		}
+		rows.Close()
+	}
+	if len(sections) > 0 {
+		b.WriteString("**Walkthrough**\n")
+		for i, t := range sections {
+			fmt.Fprintf(&b, "%d. %s\n", i+1, mdEscape(t))
+		}
+		b.WriteString("\n")
+	}
+	fmt.Fprintf(&b, "**[Review in Lens →](%s)**\n", link)
+	fmt.Fprintf(&b, "<!-- lens:meta {\"id\":%d} -->", p.ID)
+	return b.String()
+}
+
+// GitHub's image proxy (camo) can only fetch media if Lens is reachable from the internet.
+func (s *Server) publicMediaReachable() bool {
+	u := strings.ToLower(s.PublicURL)
+	return u != "" && !strings.Contains(u, "localhost") && !strings.Contains(u, "127.0.0.1")
+}
+
+func mdEscape(s string) string {
+	return strings.NewReplacer("[", `\[`, "]", `\]`, "\n", " ").Replace(s)
+}
+
+func firstNonEmpty(a ...string) string {
+	for _, s := range a {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }

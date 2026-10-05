@@ -1,0 +1,217 @@
+export type Repo = {
+  id: number;
+  name: string;
+  source: string;
+  githubOwner: string;
+  githubRepo: string;
+  lastFetched: string;
+};
+
+export type Commit = { sha: string; author: string; date: string; subject: string };
+export type Revision = { headSha: string; baseSha: string; seenAt: string };
+
+export type PR = {
+  id: number;
+  repo: string;
+  title: string;
+  body: string;
+  author: string;
+  baseRef: string;
+  headRef: string;
+  baseSha: string;
+  headSha: string;
+  mergeBase: string;
+  state: string;
+  githubNumber: number;
+  githubUrl: string;
+  createdAt: string;
+  updatedAt: string;
+  stats?: { files: number; adds: number; dels: number; comments: number; media: number };
+  revisions?: Revision[];
+  commits?: Commit[];
+  lastReviewed?: string;
+};
+
+export type Line = { k: " " | "+" | "-"; o?: number; n?: number; t: string; noeol?: boolean };
+
+export type Hunk = {
+  id: string;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  header: string;
+  adds: number;
+  dels: number;
+  count: number;
+  lines?: Line[];
+};
+
+export type FileDiff = {
+  path: string;
+  oldPath?: string;
+  status: "added" | "deleted" | "modified" | "renamed";
+  binary?: boolean;
+  generated?: boolean;
+  adds: number;
+  dels: number;
+  hunks: Hunk[];
+};
+
+export type DiffManifest = { from: string; to: string; adds: number; dels: number; lines: number; files: FileDiff[] };
+
+export type HunkRef = { file: string; hunkId: string };
+export type Section = { key: string; id?: number; title: string; body: string; auto: boolean; hunks: HunkRef[] };
+export type Walkthrough = { mode: "authored" | "auto"; sections: Section[]; orphaned: number; remapped: number; viewed: string[] };
+
+export type Comment = {
+  id: number;
+  author: string;
+  body: string;
+  filePath?: string;
+  line?: number;
+  side?: "LEFT" | "RIGHT";
+  hunkId?: string;
+  commitSha?: string;
+  resolved: boolean;
+  githubId?: number;
+  githubUrl?: string;
+  syncError?: string;
+  createdAt: string;
+};
+
+export type Chapter = { startSec: number; title: string; sectionKey?: string; filePath?: string; line?: number };
+
+export type DiagramStep = {
+  title: string;
+  caption?: string;
+  source: string;
+  duration?: number;
+  sectionKey?: string;
+  filePath?: string;
+  line?: number;
+};
+
+export type Media = {
+  id: number;
+  kind: "video" | "image" | "diagram" | "html";
+  title: string;
+  contentType: string;
+  size: number;
+  duration: number;
+  status: "processing" | "ready" | "failed";
+  error?: string;
+  headSha: string;
+  url?: string;
+  posterUrl?: string;
+  diagram?: { steps: DiagramStep[] };
+  chapters: Chapter[];
+  stale: boolean;
+  staleFiles?: string[];
+  createdAt: string;
+};
+
+export type Me = { user: string; github: boolean; storage: boolean };
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const init: RequestInit = { method, headers: {} };
+  if (body instanceof FormData) {
+    init.body = body;
+  } else if (body !== undefined) {
+    init.body = JSON.stringify(body);
+    (init.headers as Record<string, string>)["Content-Type"] = "application/json";
+  }
+  const res = await fetch(path, init);
+  if (!res.ok) {
+    let msg = res.statusText;
+    try {
+      msg = (await res.json()).error ?? msg;
+    } catch {}
+    throw new ApiError(res.status, msg);
+  }
+  if (res.status === 204) return undefined as T;
+  return res.json();
+}
+
+const q = (params: Record<string, string | undefined>) => {
+  const s = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v) s.set(k, v);
+  const str = s.toString();
+  return str ? `?${str}` : "";
+};
+
+export type Range = { since?: string };
+
+export const api = {
+  me: () => req<Me>("GET", "/api/me"),
+  repos: () => req<Repo[]>("GET", "/api/repos"),
+  addRepo: (source: string, name?: string) => req<Repo>("POST", "/api/repos", { source, name }),
+  fetchRepo: (name: string) => req<{ refreshed: number }>("POST", `/api/repos/${name}/fetch`),
+  importRepo: (name: string) => req<{ imported: number; open: number }>("POST", `/api/repos/${name}/import`),
+  branches: (name: string) => req<string[]>("GET", `/api/repos/${name}/branches`),
+
+  prs: (state = "open") => req<PR[]>("GET", `/api/prs${q({ state })}`),
+  pr: (id: number) => req<PR>("GET", `/api/prs/${id}`),
+  createPR: (body: { repo: string; title: string; body: string; baseRef: string; headRef: string; publish: boolean; draft: boolean }) =>
+    req<PR>("POST", "/api/prs", body),
+  updatePR: (id: number, body: Partial<Pick<PR, "title" | "body" | "state">>) => req<PR>("PATCH", `/api/prs/${id}`, body),
+  refreshPR: (id: number) => req<{ changed: boolean }>("POST", `/api/prs/${id}/refresh`),
+  publishPR: (id: number, draft = false) => req<PR>("POST", `/api/prs/${id}/publish`, { draft }),
+
+  diff: (id: number, r: Range) => req<DiffManifest>("GET", `/api/prs/${id}/diff${q({ since: r.since })}`),
+  hunks: (id: number, ids: string[], r: Range) =>
+    req<Record<string, Line[]>>("GET", `/api/prs/${id}/hunks${q({ ids: ids.join(","), since: r.since })}`),
+  context: (id: number, rev: string, path: string, start: number, end: number) =>
+    req<{ start: number; lines: string[] }>(
+      "GET",
+      `/api/prs/${id}/context${q({ rev, path, start: String(start), end: String(end) })}`,
+    ),
+  walkthrough: (id: number, r: Range) => req<Walkthrough>("GET", `/api/prs/${id}/walkthrough${q({ since: r.since })}`),
+  saveWalkthrough: (id: number, sections: { id?: number; title: string; body: string; hunks: string[] }[]) =>
+    req<Walkthrough>("PUT", `/api/prs/${id}/walkthrough`, { sections }),
+  setViewed: (id: number, hunks: string[], viewed: boolean) => req<void>("PUT", `/api/prs/${id}/viewed`, { hunks, viewed }),
+  markReviewed: (id: number) => req<{ headSha: string }>("POST", `/api/prs/${id}/reviewed`),
+
+  comments: (id: number) => req<Comment[]>("GET", `/api/prs/${id}/comments`),
+  addComment: (id: number, body: { body: string; filePath?: string; line?: number; side?: string; hunkId?: string }) =>
+    req<Comment>("POST", `/api/prs/${id}/comments`, body),
+  resolveComment: (cid: number, resolved: boolean) => req<void>("PATCH", `/api/comments/${cid}`, { resolved }),
+  syncComments: (id: number) => req<{ imported: number }>("POST", `/api/prs/${id}/sync-comments`),
+
+  media: (id: number) => req<Media[]>("GET", `/api/prs/${id}/media`),
+  createDiagram: (id: number, title: string, steps: DiagramStep[]) => req<Media>("POST", `/api/prs/${id}/diagrams`, { title, steps }),
+  updateMedia: (mid: number, body: { title?: string; steps?: DiagramStep[]; rebase?: boolean }) =>
+    req<Media>("PATCH", `/api/media/${mid}`, body),
+  deleteMedia: (mid: number) => req<void>("DELETE", `/api/media/${mid}`),
+  setChapters: (mid: number, chapters: Chapter[]) => req<Media>("PUT", `/api/media/${mid}/chapters`, chapters),
+};
+
+// Uploads use XHR for progress events, which fetch() still lacks for request bodies.
+export function uploadMedia(prId: number, file: Blob, name: string, title: string, onProgress: (f: number) => void): Promise<Media[]> {
+  return new Promise((resolve, reject) => {
+    const fd = new FormData();
+    fd.append("title", title);
+    fd.append("file", file, name);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/prs/${prId}/media`);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) resolve(JSON.parse(xhr.responseText));
+      else {
+        let msg = xhr.statusText;
+        try {
+          msg = JSON.parse(xhr.responseText).error ?? msg;
+        } catch {}
+        reject(new ApiError(xhr.status, msg));
+      }
+    };
+    xhr.onerror = () => reject(new ApiError(0, "network error"));
+    xhr.send(fd);
+  });
+}
