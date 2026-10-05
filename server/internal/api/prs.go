@@ -25,6 +25,7 @@ type PR struct {
 	HeadSHA      string        `json:"headSha"`
 	MergeBase    string        `json:"mergeBase"`
 	State        string        `json:"state"`
+	Draft        bool          `json:"draft"`
 	GitHubNumber int           `json:"githubNumber"`
 	GitHubURL    string        `json:"githubUrl"`
 	CreatedAt    string        `json:"createdAt"`
@@ -49,11 +50,11 @@ type Revision struct {
 	SeenAt  string `json:"seenAt"`
 }
 
-const prCols = `p.id, r.name, p.title, p.body, p.author, p.base_ref, p.head_ref, p.base_sha, p.head_sha, p.merge_base, p.state, p.github_number, p.github_url, p.created_at, p.updated_at`
+const prCols = `p.id, r.name, p.title, p.body, p.author, p.base_ref, p.head_ref, p.base_sha, p.head_sha, p.merge_base, p.state, p.draft, p.github_number, p.github_url, p.created_at, p.updated_at`
 
 func scanPR(sc interface{ Scan(...any) error }) (PR, error) {
 	var p PR
-	err := sc.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt)
+	err := sc.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt)
 	return p, err
 }
 
@@ -105,7 +106,7 @@ func (s *Server) listPRs(w http.ResponseWriter, r *http.Request) error {
 	for rows.Next() {
 		var p PR
 		st := &PRStats{}
-		if err := rows.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &st.Comments, &st.Media); err != nil {
+		if err := rows.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &st.Comments, &st.Media); err != nil {
 			return err
 		}
 		p.Stats = st
@@ -200,7 +201,7 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) error {
-	p, _, err := s.prFromPath(r)
+	p, repo, err := s.prFromPath(r)
 	if err != nil {
 		return err
 	}
@@ -221,6 +222,14 @@ func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) error {
 	if in.State != nil {
 		if *in.State != "open" && *in.State != "closed" {
 			return errf(400, "state must be open or closed")
+		}
+		if p.State == "merged" {
+			return errf(409, "PR is already merged")
+		}
+		if *in.State != p.State {
+			if err := s.setPRState(r.Context(), p, repo, *in.State); err != nil {
+				return errf(502, "GitHub: %v", err)
+			}
 		}
 		p.State = *in.State
 	}
@@ -344,8 +353,26 @@ func (s *Server) publish(ctx context.Context, id int64, draft bool) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.ExecContext(ctx, `UPDATE prs SET github_number=?, github_url=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, gp.Number, gp.URL, id)
-	return err
+	if _, err = s.DB.ExecContext(ctx, `UPDATE prs SET github_number=?, github_url=?, draft=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, gp.Number, gp.URL, gp.Draft, id); err != nil {
+		return err
+	}
+	// Comments written before publishing are mirrored now so GitHub has the full discussion.
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM comments WHERE pr_id=? AND pending=0 AND github_id=0 ORDER BY id`, id)
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for rows.Next() {
+		var cid int64
+		rows.Scan(&cid)
+		ids = append(ids, cid)
+	}
+	rows.Close()
+	p.GitHubNumber = gp.Number
+	for _, cid := range ids {
+		s.pushComment(ctx, p, repo, cid)
+	}
+	return nil
 }
 
 func (s *Server) syncGitHubBody(ctx context.Context, id int64) error {

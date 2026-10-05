@@ -65,7 +65,7 @@ func run() error {
 	}
 
 	if token := githubToken(); token != "" {
-		c, err := gh.New(ctx, token)
+		c, err := gh.New(ctx, token, os.Getenv("LENS_GITHUB_API_URL"))
 		if err != nil {
 			slog.Warn("GitHub disabled", "err", err)
 		} else {

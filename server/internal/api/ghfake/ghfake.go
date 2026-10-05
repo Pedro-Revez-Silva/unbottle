@@ -1,0 +1,211 @@
+// Package ghfake is an in-memory stand-in for the parts of GitHub's REST and GraphQL APIs
+// Lens uses. It backs integration tests and local demos without touching real repositories.
+package ghfake
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+)
+
+func New(headSHA string) *Fake {
+	return &Fake{prs: map[int]map[string]any{}, resolved: map[string]bool{}, headSHA: headSHA, annPath: "a.go", annLine: 2}
+}
+
+// SetHead changes the head SHA the fake reports, simulating a push GitHub has seen.
+func (f *Fake) SetHead(sha string) {
+	f.mu.Lock()
+	f.headSHA = sha
+	f.mu.Unlock()
+}
+
+func (f *Fake) PR(n int) map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.prs[n]
+}
+
+func (f *Fake) Reviews() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.reviews) }
+func (f *Fake) ReviewComments() []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]map[string]any(nil), f.rcomments...)
+}
+func (f *Fake) IssueComments() []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]map[string]any(nil), f.icomments...)
+}
+func (f *Fake) Resolved(threadID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.resolved[threadID]
+}
+
+// fakeGitHub records calls and serves the minimum of GitHub's REST and GraphQL APIs that
+// Lens uses, so the GitHub integration is exercised without touching real repositories.
+type Fake struct {
+	mu        sync.Mutex
+	calls     []string
+	nextID    int64
+	prs       map[int]map[string]any
+	reviews   []map[string]any
+	rcomments []map[string]any
+	icomments []map[string]any
+	resolved  map[string]bool
+	headSHA   string
+	annPath   string
+	annLine   int
+}
+
+// SetAnnotation moves the failing lint annotation, so demos can point it at real code.
+func (f *Fake) SetAnnotation(path string, line int) {
+	f.mu.Lock()
+	f.annPath, f.annLine = path, line
+	f.mu.Unlock()
+}
+
+func (f *Fake) id() int64 { f.nextID++; return f.nextID }
+
+func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	body, _ := io.ReadAll(r.Body)
+	var in map[string]any
+	json.Unmarshal(body, &in)
+	path := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/api/v3"), "/api")
+	f.calls = append(f.calls, r.Method+" "+path)
+	w.Header().Set("Content-Type", "application/json")
+	user := map[string]any{"login": "reviewer"}
+	send := func(v any) { json.NewEncoder(w).Encode(v) }
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	switch {
+	case path == "/user":
+		send(user)
+	case path == "/graphql":
+		q, _ := in["query"].(string)
+		vars, _ := in["variables"].(map[string]any)
+		if strings.Contains(q, "resolveReviewThread") || strings.Contains(q, "unresolveReviewThread") {
+			f.resolved[vars["id"].(string)] = !strings.Contains(q, "unresolve")
+			send(map[string]any{"data": map[string]any{}})
+			return
+		}
+		var nodes []any
+		for _, c := range f.rcomments {
+			if c["in_reply_to_id"] == nil {
+				tid := fmt.Sprintf("T_%v", c["id"])
+				nodes = append(nodes, map[string]any{"id": tid, "isResolved": f.resolved[tid], "isOutdated": false,
+					"comments": map[string]any{"nodes": []any{map[string]any{"databaseId": c["id"]}}}})
+			}
+		}
+		send(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"reviewThreads": map[string]any{
+			"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}}}}})
+	case r.Method == "POST" && len(parts) == 4 && parts[3] == "pulls":
+		n := len(f.prs) + 1
+		pr := map[string]any{"number": n, "html_url": fmt.Sprintf("https://github.test/o/r/pull/%d", n), "title": in["title"], "body": in["body"],
+			"state": "open", "draft": in["draft"], "user": user, "base": map[string]any{"ref": in["base"]}, "head": map[string]any{"ref": in["head"], "sha": f.headSHA},
+			"mergeable": true, "mergeable_state": "clean"}
+		f.prs[n] = pr
+		w.WriteHeader(201)
+		send(pr)
+	case len(parts) == 5 && parts[3] == "pulls" && (r.Method == "GET" || r.Method == "PATCH"):
+		var n int
+		fmt.Sscan(parts[4], &n)
+		pr := f.prs[n]
+		for k, v := range in {
+			pr[k] = v
+		}
+		send(pr)
+	case len(parts) == 6 && parts[3] == "pulls" && parts[5] == "merge":
+		var n int
+		fmt.Sscan(parts[4], &n)
+		if in["sha"] != f.headSHA {
+			w.WriteHeader(409)
+			send(map[string]any{"message": "Head branch was modified"})
+			return
+		}
+		f.prs[n]["state"], f.prs[n]["merged"] = "closed", true
+		send(map[string]any{"merged": true, "sha": "mergedsha"})
+	case len(parts) == 6 && parts[3] == "pulls" && parts[5] == "reviews" && r.Method == "POST":
+		id := f.id()
+		rv := map[string]any{"id": id, "html_url": fmt.Sprintf("https://github.test/review/%d", id), "state": map[string]string{"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}[in["event"].(string)],
+			"body": in["body"], "commit_id": in["commit_id"], "user": user, "submitted_at": "2026-10-05T10:00:00Z"}
+		f.reviews = append(f.reviews, rv)
+		cs, _ := in["comments"].([]any)
+		for _, c := range cs {
+			c := c.(map[string]any)
+			cid := f.id()
+			f.rcomments = append(f.rcomments, map[string]any{"id": cid, "html_url": fmt.Sprintf("https://github.test/c/%d", cid), "body": c["body"], "path": c["path"],
+				"line": c["line"], "side": c["side"], "commit_id": in["commit_id"], "user": user, "pull_request_review_id": id, "created_at": "2026-10-05T10:00:00Z"})
+		}
+		send(rv)
+	case len(parts) == 6 && parts[3] == "pulls" && parts[5] == "reviews":
+		send(f.reviews)
+	case len(parts) == 8 && parts[3] == "pulls" && parts[5] == "reviews" && parts[7] == "comments":
+		var rid int64
+		fmt.Sscan(parts[6], &rid)
+		var out []any
+		for _, c := range f.rcomments {
+			if c["pull_request_review_id"] == rid {
+				out = append(out, c)
+			}
+		}
+		send(out)
+	case len(parts) == 6 && parts[3] == "pulls" && parts[5] == "comments" && r.Method == "POST":
+		cid := f.id()
+		c := map[string]any{"id": cid, "html_url": fmt.Sprintf("https://github.test/c/%d", cid), "body": in["body"], "user": user, "created_at": "2026-10-05T10:00:00Z"}
+		if v, ok := in["in_reply_to"]; ok {
+			c["in_reply_to_id"] = v
+		} else {
+			// Mimic GitHub: only lines inside its diff are accepted.
+			if line, _ := in["line"].(float64); line > 1000 {
+				w.WriteHeader(422)
+				send(map[string]any{"message": "pull_request_review_thread.line must be part of the diff"})
+				return
+			}
+			for _, k := range []string{"path", "line", "side", "commit_id"} {
+				c[k] = in[k]
+			}
+		}
+		f.rcomments = append(f.rcomments, c)
+		w.WriteHeader(201)
+		send(c)
+	case len(parts) == 6 && parts[3] == "pulls" && parts[5] == "comments":
+		send(f.rcomments)
+	case len(parts) == 6 && parts[3] == "issues" && parts[5] == "comments" && r.Method == "POST":
+		cid := f.id()
+		c := map[string]any{"id": cid, "html_url": fmt.Sprintf("https://github.test/ic/%d", cid), "body": in["body"], "user": user, "created_at": "2026-10-05T10:00:00Z"}
+		f.icomments = append(f.icomments, c)
+		w.WriteHeader(201)
+		send(c)
+	case len(parts) == 6 && parts[3] == "issues" && parts[5] == "comments":
+		send(f.icomments)
+	case len(parts) == 6 && parts[5] == "check-runs":
+		send(map[string]any{"total_count": 2, "check_runs": []any{
+			map[string]any{"id": 1, "name": "build", "status": "completed", "conclusion": "success", "html_url": "https://ci/1", "output": map[string]any{}},
+			map[string]any{"id": 2, "name": "lint", "status": "completed", "conclusion": "failure", "html_url": "https://ci/2", "output": map[string]any{"title": "1 error", "annotations_count": 1}},
+		}})
+	case len(parts) == 6 && parts[3] == "check-runs" && parts[5] == "annotations":
+		send([]any{map[string]any{"path": f.annPath, "start_line": f.annLine, "end_line": f.annLine, "annotation_level": "failure", "title": "vet", "message": "unused variable x"}})
+	case len(parts) == 6 && parts[5] == "status":
+		send(map[string]any{"state": "success", "statuses": []any{map[string]any{"context": "deploy/preview", "state": "pending", "target_url": "https://preview"}}})
+	default:
+		w.WriteHeader(404)
+		send(map[string]any{"message": "not found: " + r.Method + " " + path})
+	}
+}
+
+func (f *Fake) Called(prefix string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, prefix) {
+			n++
+		}
+	}
+	return n
+}

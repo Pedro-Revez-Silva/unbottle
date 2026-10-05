@@ -27,7 +27,10 @@ Usage:
   lens pr list [-state open|closed|merged|all]
   lens pr view <id>                         open in the browser
   lens pr context <id> [-since SHA] [-json] agent-ready context (markdown by default)
-  lens pr comment <id> -body B [-file F -line N]
+  lens pr comment <id> -body B [-file F -line N] [-reply-to C] [-pending]
+  lens pr review <id> -approve | -request-changes | -comment [-body B]
+  lens pr status <id>                       reviews, checks and merge blockers
+  lens pr merge <id> [-method squash|merge|rebase]
   lens media add <id> <file>... [-title T]  upload videos, images or HTML
   lens diagram add <id> <steps.json>        add an animated diagram ({"title":..., "steps":[...]})
   lens repo add <owner/repo | url | path>
@@ -58,6 +61,12 @@ func main() {
 		err = prContext(args)
 	case "pr comment":
 		err = prComment(args)
+	case "pr review":
+		err = prReview(args)
+	case "pr status":
+		err = prStatus(args)
+	case "pr merge":
+		err = prMerge(args)
 	case "media add":
 		err = mediaAdd(args)
 	case "diagram add":
@@ -254,6 +263,8 @@ func prComment(args []string) error {
 	body := fs.String("body", "", "comment text (use - to read stdin)")
 	file := fs.String("file", "", "file path for a line comment")
 	line := fs.Int("line", 0, "line number in the new version")
+	replyTo := fs.Int64("reply-to", 0, "reply to this comment id")
+	pending := fs.Bool("pending", false, "add to your review instead of posting now")
 	fs.Parse(rest)
 	if *body == "-" {
 		b, _ := io.ReadAll(os.Stdin)
@@ -266,10 +277,116 @@ func prComment(args []string) error {
 		ID        int64  `json:"id"`
 		GitHubURL string `json:"githubUrl"`
 	}
-	if err := call("POST", "/api/prs/"+id+"/comments", map[string]any{"body": *body, "filePath": *file, "line": *line}, &out); err != nil {
+	if err := call("POST", "/api/prs/"+id+"/comments", map[string]any{"body": *body, "filePath": *file, "line": *line, "parentId": *replyTo, "pending": *pending}, &out); err != nil {
 		return err
 	}
 	fmt.Printf("Comment %d posted %s\n", out.ID, out.GitHubURL)
+	return nil
+}
+
+func prReview(args []string) error {
+	id, rest, err := idArg(args, "pr review")
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("pr review", flag.ExitOnError)
+	approve := fs.Bool("approve", false, "approve")
+	changes := fs.Bool("request-changes", false, "request changes")
+	fs.Bool("comment", false, "comment without a verdict (default)")
+	body := fs.String("body", "", "review summary (use - to read stdin)")
+	fs.Parse(rest)
+	if *body == "-" {
+		b, _ := io.ReadAll(os.Stdin)
+		*body = string(b)
+	}
+	event := "COMMENT"
+	if *approve {
+		event = "APPROVE"
+	}
+	if *changes {
+		event = "REQUEST_CHANGES"
+	}
+	var out struct {
+		State     string `json:"state"`
+		GitHubURL string `json:"githubUrl"`
+	}
+	if err := call("POST", "/api/prs/"+id+"/reviews", map[string]string{"event": event, "body": *body}, &out); err != nil {
+		return err
+	}
+	fmt.Printf("Review submitted: %s %s\n", out.State, out.GitHubURL)
+	return nil
+}
+
+func prStatus(args []string) error {
+	id, _, err := idArg(args, "pr status")
+	if err != nil {
+		return err
+	}
+	var st struct {
+		Reviewers []struct {
+			User  string `json:"user"`
+			State string `json:"state"`
+			Stale bool   `json:"stale"`
+		} `json:"reviewers"`
+		Checks []struct {
+			Name       string `json:"name"`
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
+			URL        string `json:"url"`
+		} `json:"checks"`
+		Blockers   []string `json:"blockers"`
+		CanMerge   bool     `json:"canMerge"`
+		Unresolved int      `json:"unresolved"`
+	}
+	if err := call("GET", "/api/prs/"+id+"/status", nil, &st); err != nil {
+		return err
+	}
+	fmt.Println("Reviews:")
+	if len(st.Reviewers) == 0 {
+		fmt.Println("  none yet")
+	}
+	for _, r := range st.Reviewers {
+		stale := ""
+		if r.Stale {
+			stale = " (older push)"
+		}
+		fmt.Printf("  %-20s %s%s\n", r.User, strings.ToLower(strings.ReplaceAll(r.State, "_", " ")), stale)
+	}
+	if len(st.Checks) > 0 {
+		fmt.Println("Checks:")
+		for _, c := range st.Checks {
+			res := c.Conclusion
+			if c.Status != "completed" {
+				res = c.Status
+			}
+			fmt.Printf("  %-30s %-12s %s\n", c.Name, res, c.URL)
+		}
+	}
+	fmt.Printf("Unresolved threads: %d\n", st.Unresolved)
+	for _, b := range st.Blockers {
+		fmt.Printf("Blocker: %s\n", b)
+	}
+	if st.CanMerge && len(st.Blockers) == 0 {
+		fmt.Println("Ready to merge.")
+	}
+	return nil
+}
+
+func prMerge(args []string) error {
+	id, rest, err := idArg(args, "pr merge")
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("pr merge", flag.ExitOnError)
+	method := fs.String("method", "squash", "squash | merge | rebase")
+	fs.Parse(rest)
+	var out struct {
+		SHA string `json:"sha"`
+	}
+	if err := call("POST", "/api/prs/"+id+"/merge", map[string]string{"method": *method}, &out); err != nil {
+		return err
+	}
+	fmt.Printf("Merged as %s\n", out.SHA)
 	return nil
 }
 

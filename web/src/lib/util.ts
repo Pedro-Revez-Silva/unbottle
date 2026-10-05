@@ -18,9 +18,15 @@ export function useLiveUpdates() {
         case "pr":
           qc.invalidateQueries({ queryKey: ["prs"] });
           qc.invalidateQueries({ queryKey: ["pr", ev.pr] });
+          qc.invalidateQueries({ queryKey: ["status", ev.pr] });
+          break;
+        case "status":
+          qc.invalidateQueries({ queryKey: ["status", ev.pr] });
           break;
         case "comments":
           qc.invalidateQueries({ queryKey: ["comments", ev.pr] });
+          qc.invalidateQueries({ queryKey: ["reviews", ev.pr] });
+          qc.invalidateQueries({ queryKey: ["status", ev.pr] });
           break;
         case "media":
           qc.invalidateQueries({ queryKey: ["media", ev.pr] });

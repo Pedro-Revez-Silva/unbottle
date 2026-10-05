@@ -1,9 +1,16 @@
 package gh
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/google/go-github/v74/github"
 )
@@ -11,17 +18,29 @@ import (
 // Client wraps the GitHub REST API. The PoC uses a user token; a GitHub App with
 // user-to-server tokens slots in here later without changing callers.
 type Client struct {
-	c     *github.Client
-	Login string
+	c          *github.Client
+	graphqlURL string
+	Login      string
 }
 
-func New(ctx context.Context, token string) (*Client, error) {
+// New connects to github.com, or to a GitHub Enterprise server when apiURL is set
+// (e.g. https://ghe.example.com/api/v3/).
+func New(ctx context.Context, token, apiURL string) (*Client, error) {
 	c := github.NewClient(nil).WithAuthToken(token)
+	gql := "https://api.github.com/graphql"
+	if apiURL != "" {
+		u, err := url.Parse(strings.TrimSuffix(apiURL, "/") + "/")
+		if err != nil {
+			return nil, err
+		}
+		c.BaseURL = u
+		gql = strings.TrimSuffix(strings.TrimSuffix(apiURL, "/"), "/v3") + "/graphql"
+	}
 	u, _, err := c.Users.Get(ctx, "")
 	if err != nil {
 		return nil, fmt.Errorf("github auth: %w", err)
 	}
-	return &Client{c: c, Login: u.GetLogin()}, nil
+	return &Client{c: c, graphqlURL: gql, Login: u.GetLogin()}, nil
 }
 
 type PR struct {
@@ -34,6 +53,7 @@ type PR struct {
 	HeadRef string
 	HeadSHA string
 	State   string
+	Draft   bool
 }
 
 func toPR(p *github.PullRequest) PR {
@@ -44,7 +64,7 @@ func toPR(p *github.PullRequest) PR {
 	return PR{
 		Number: p.GetNumber(), URL: p.GetHTMLURL(), Title: p.GetTitle(), Body: p.GetBody(),
 		Author: p.GetUser().GetLogin(), BaseRef: p.GetBase().GetRef(), HeadRef: p.GetHead().GetRef(),
-		HeadSHA: p.GetHead().GetSHA(), State: state,
+		HeadSHA: p.GetHead().GetSHA(), State: state, Draft: p.GetDraft(),
 	}
 }
 
@@ -90,14 +110,18 @@ func (c *Client) ListOpenPRs(ctx context.Context, owner, repo string) ([]PR, err
 }
 
 type Comment struct {
-	ID     int64
-	URL    string
-	Author string
-	Body   string
-	Path   string
-	Line   int
-	Side   string
-	Commit string
+	ID        int64
+	URL       string
+	Author    string
+	Body      string
+	Path      string
+	Line      int
+	Side      string
+	Commit    string
+	InReplyTo int64
+	Kind      string // review (line comment) | issue (conversation)
+	ReviewID  int64
+	Created   time.Time
 }
 
 // ReviewComment posts on a diff line. GitHub only accepts lines inside its own diff,
@@ -109,7 +133,7 @@ func (c *Client) ReviewComment(ctx context.Context, owner, repo string, number i
 	if err != nil {
 		return Comment{}, err
 	}
-	return Comment{ID: rc.GetID(), URL: rc.GetHTMLURL()}, nil
+	return Comment{ID: rc.GetID(), URL: rc.GetHTMLURL(), Kind: "review"}, nil
 }
 
 func (c *Client) IssueComment(ctx context.Context, owner, repo string, number int, body string) (Comment, error) {
@@ -117,7 +141,7 @@ func (c *Client) IssueComment(ctx context.Context, owner, repo string, number in
 	if err != nil {
 		return Comment{}, err
 	}
-	return Comment{ID: ic.GetID(), URL: ic.GetHTMLURL()}, nil
+	return Comment{ID: ic.GetID(), URL: ic.GetHTMLURL(), Kind: "issue"}, nil
 }
 
 // ListComments returns review (line) comments and conversation comments.
@@ -130,9 +154,14 @@ func (c *Client) ListComments(ctx context.Context, owner, repo string, number in
 			return nil, err
 		}
 		for _, rc := range rcs {
+			line := rc.GetLine()
+			if line == 0 {
+				line = rc.GetOriginalLine() // outdated comments lose their current line
+			}
 			out = append(out, Comment{
 				ID: rc.GetID(), URL: rc.GetHTMLURL(), Author: rc.GetUser().GetLogin(), Body: rc.GetBody(),
-				Path: rc.GetPath(), Line: rc.GetLine(), Side: rc.GetSide(), Commit: rc.GetCommitID(),
+				Path: rc.GetPath(), Line: line, Side: rc.GetSide(), Commit: rc.GetCommitID(),
+				InReplyTo: rc.GetInReplyTo(), Kind: "review", ReviewID: rc.GetPullRequestReviewID(), Created: rc.GetCreatedAt().Time,
 			})
 		}
 		if resp.NextPage == 0 {
@@ -147,7 +176,7 @@ func (c *Client) ListComments(ctx context.Context, owner, repo string, number in
 			return nil, err
 		}
 		for _, ic := range ics {
-			out = append(out, Comment{ID: ic.GetID(), URL: ic.GetHTMLURL(), Author: ic.GetUser().GetLogin(), Body: ic.GetBody()})
+			out = append(out, Comment{ID: ic.GetID(), URL: ic.GetHTMLURL(), Author: ic.GetUser().GetLogin(), Body: ic.GetBody(), Kind: "issue", Created: ic.GetCreatedAt().Time})
 		}
 		if resp.NextPage == 0 {
 			break
@@ -189,4 +218,295 @@ func ParseRemote(u string) (string, string, bool) {
 		}
 	}
 	return "", "", false
+}
+
+type Review struct {
+	ID          int64
+	URL         string
+	Author      string
+	State       string // APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED | PENDING
+	Body        string
+	Commit      string
+	SubmittedAt time.Time
+}
+
+type DraftComment struct {
+	Path string
+	Line int
+	Side string
+	Body string
+}
+
+// SubmitReview posts a review with its batched line comments in one call, so reviewers
+// get a single notification. Event is APPROVE, REQUEST_CHANGES or COMMENT.
+func (c *Client) SubmitReview(ctx context.Context, owner, repo string, number int, commit, event, body string, comments []DraftComment) (Review, error) {
+	req := &github.PullRequestReviewRequest{CommitID: &commit, Event: &event}
+	if body != "" {
+		req.Body = &body
+	}
+	for _, dc := range comments {
+		dc := dc
+		req.Comments = append(req.Comments, &github.DraftReviewComment{Path: &dc.Path, Line: &dc.Line, Side: &dc.Side, Body: &dc.Body})
+	}
+	r, _, err := c.c.PullRequests.CreateReview(ctx, owner, repo, number, req)
+	if err != nil {
+		return Review{}, err
+	}
+	return toReview(r), nil
+}
+
+func toReview(r *github.PullRequestReview) Review {
+	return Review{
+		ID: r.GetID(), URL: r.GetHTMLURL(), Author: r.GetUser().GetLogin(), State: r.GetState(),
+		Body: r.GetBody(), Commit: r.GetCommitID(), SubmittedAt: r.GetSubmittedAt().Time,
+	}
+}
+
+func (c *Client) ListReviews(ctx context.Context, owner, repo string, number int) ([]Review, error) {
+	var out []Review
+	opt := &github.ListOptions{PerPage: 100}
+	for {
+		rs, resp, err := c.c.PullRequests.ListReviews(ctx, owner, repo, number, opt)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rs {
+			out = append(out, toReview(r))
+		}
+		if resp.NextPage == 0 {
+			return out, nil
+		}
+		opt.Page = resp.NextPage
+	}
+}
+
+// ListReviewComments returns line comments created by a review, used to map batched
+// draft comments back to their GitHub IDs after submission.
+func (c *Client) ListReviewComments(ctx context.Context, owner, repo string, number int, reviewID int64) ([]Comment, error) {
+	cs, _, err := c.c.PullRequests.ListReviewComments(ctx, owner, repo, number, reviewID, &github.ListOptions{PerPage: 100})
+	if err != nil {
+		return nil, err
+	}
+	var out []Comment
+	for _, rc := range cs {
+		out = append(out, Comment{ID: rc.GetID(), URL: rc.GetHTMLURL(), Author: rc.GetUser().GetLogin(), Body: rc.GetBody(),
+			Path: rc.GetPath(), Line: rc.GetLine(), Side: rc.GetSide(), Commit: rc.GetCommitID(), Kind: "review", ReviewID: reviewID})
+	}
+	return out, nil
+}
+
+func (c *Client) Reply(ctx context.Context, owner, repo string, number int, parentID int64, body string) (Comment, error) {
+	rc, _, err := c.c.PullRequests.CreateCommentInReplyTo(ctx, owner, repo, number, body, parentID)
+	if err != nil {
+		return Comment{}, err
+	}
+	return Comment{ID: rc.GetID(), URL: rc.GetHTMLURL(), Kind: "review"}, nil
+}
+
+type Thread struct {
+	ID         string // GraphQL node ID
+	Resolved   bool
+	Outdated   bool
+	CommentIDs []int64 // REST database IDs
+}
+
+// Threads reads review thread state. Resolution only exists in GitHub's GraphQL API.
+func (c *Client) Threads(ctx context.Context, owner, repo string, number int) ([]Thread, error) {
+	const q = `query($o:String!,$r:String!,$n:Int!,$after:String){repository(owner:$o,name:$r){pullRequest(number:$n){
+	  reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}
+	    nodes{id isResolved isOutdated comments(first:100){nodes{databaseId}}}}}}}`
+	var out []Thread
+	var after *string
+	for {
+		var res struct {
+			Repository struct {
+				PullRequest struct {
+					ReviewThreads struct {
+						PageInfo struct {
+							HasNextPage bool
+							EndCursor   string
+						}
+						Nodes []struct {
+							ID         string
+							IsResolved bool
+							IsOutdated bool
+							Comments   struct {
+								Nodes []struct{ DatabaseID int64 }
+							}
+						}
+					}
+				}
+			}
+		}
+		if err := c.graphql(ctx, q, map[string]any{"o": owner, "r": repo, "n": number, "after": after}, &res); err != nil {
+			return nil, err
+		}
+		rt := res.Repository.PullRequest.ReviewThreads
+		for _, n := range rt.Nodes {
+			t := Thread{ID: n.ID, Resolved: n.IsResolved, Outdated: n.IsOutdated}
+			for _, cm := range n.Comments.Nodes {
+				t.CommentIDs = append(t.CommentIDs, cm.DatabaseID)
+			}
+			out = append(out, t)
+		}
+		if !rt.PageInfo.HasNextPage {
+			return out, nil
+		}
+		cur := rt.PageInfo.EndCursor
+		after = &cur
+	}
+}
+
+func (c *Client) ResolveThread(ctx context.Context, threadID string, resolved bool) error {
+	m := "resolveReviewThread"
+	if !resolved {
+		m = "unresolveReviewThread"
+	}
+	return c.graphql(ctx, `mutation($id:ID!){`+m+`(input:{threadId:$id}){thread{id}}}`, map[string]any{"id": threadID}, nil)
+}
+
+func (c *Client) graphql(ctx context.Context, query string, vars map[string]any, out any) error {
+	body, _ := json.Marshal(map[string]any{"query": query, "variables": vars})
+	req, err := http.NewRequestWithContext(ctx, "POST", c.graphqlURL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.c.Client().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("graphql: %s: %s", resp.Status, strings.TrimSpace(string(b)))
+	}
+	var res struct {
+		Data   json.RawMessage
+		Errors []struct{ Message string }
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return fmt.Errorf("graphql: %s: %w", resp.Status, err)
+	}
+	if len(res.Errors) > 0 {
+		return fmt.Errorf("graphql: %s", res.Errors[0].Message)
+	}
+	if out != nil {
+		return json.Unmarshal(res.Data, out)
+	}
+	return nil
+}
+
+type Annotation struct {
+	Path      string `json:"path"`
+	StartLine int    `json:"startLine"`
+	EndLine   int    `json:"endLine"`
+	Level     string `json:"level"` // notice | warning | failure
+	Title     string `json:"title,omitempty"`
+	Message   string `json:"message"`
+}
+
+type Check struct {
+	Name        string       `json:"name"`
+	Status      string       `json:"status"`     // queued | in_progress | completed
+	Conclusion  string       `json:"conclusion"` // success | failure | neutral | cancelled | skipped | timed_out | action_required
+	URL         string       `json:"url"`
+	Summary     string       `json:"summary,omitempty"`
+	StartedAt   string       `json:"startedAt,omitempty"`
+	CompletedAt string       `json:"completedAt,omitempty"`
+	Annotations []Annotation `json:"annotations,omitempty"`
+}
+
+// Checks merges check runs (Actions and Apps) with legacy commit statuses, and fetches
+// annotations for runs that have them so failures can be shown on the exact lines.
+func (c *Client) Checks(ctx context.Context, owner, repo, sha string) ([]Check, error) {
+	var out []Check
+	opt := &github.ListCheckRunsOptions{ListOptions: github.ListOptions{PerPage: 100}}
+	for {
+		res, resp, err := c.c.Checks.ListCheckRunsForRef(ctx, owner, repo, sha, opt)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range res.CheckRuns {
+			ch := Check{Name: r.GetName(), Status: r.GetStatus(), Conclusion: r.GetConclusion(), URL: r.GetHTMLURL(),
+				Summary: r.GetOutput().GetTitle()}
+			if r.StartedAt != nil {
+				ch.StartedAt = r.StartedAt.Format(time.RFC3339)
+			}
+			if r.CompletedAt != nil {
+				ch.CompletedAt = r.CompletedAt.Format(time.RFC3339)
+			}
+			if r.GetOutput().GetAnnotationsCount() > 0 {
+				anns, _, err := c.c.Checks.ListCheckRunAnnotations(ctx, owner, repo, r.GetID(), &github.ListOptions{PerPage: 100})
+				if err == nil {
+					for _, a := range anns {
+						ch.Annotations = append(ch.Annotations, Annotation{Path: a.GetPath(), StartLine: a.GetStartLine(), EndLine: a.GetEndLine(),
+							Level: a.GetAnnotationLevel(), Title: a.GetTitle(), Message: a.GetMessage()})
+					}
+				}
+			}
+			out = append(out, ch)
+		}
+		if resp.NextPage == 0 {
+			break
+		}
+		opt.Page = resp.NextPage
+	}
+	st, _, err := c.c.Repositories.GetCombinedStatus(ctx, owner, repo, sha, &github.ListOptions{PerPage: 100})
+	if err == nil {
+		for _, s := range st.Statuses {
+			ch := Check{Name: s.GetContext(), URL: s.GetTargetURL(), Summary: s.GetDescription(), Status: "completed"}
+			switch s.GetState() {
+			case "pending":
+				ch.Status, ch.Conclusion = "in_progress", ""
+			case "error":
+				ch.Conclusion = "failure"
+			default:
+				ch.Conclusion = s.GetState()
+			}
+			out = append(out, ch)
+		}
+	}
+	return out, nil
+}
+
+type MergeInfo struct {
+	Mergeable      *bool  `json:"mergeable"`
+	MergeableState string `json:"mergeableState"` // clean | blocked | behind | dirty | unstable | draft | unknown
+	Draft          bool   `json:"draft"`
+	Merged         bool   `json:"merged"`
+	State          string `json:"state"`
+	HeadSHA        string `json:"headSha"`
+}
+
+func (c *Client) MergeInfo(ctx context.Context, owner, repo string, number int) (MergeInfo, error) {
+	p, _, err := c.c.PullRequests.Get(ctx, owner, repo, number)
+	if err != nil {
+		return MergeInfo{}, err
+	}
+	return MergeInfo{Mergeable: p.Mergeable, MergeableState: p.GetMergeableState(), Draft: p.GetDraft(), Merged: p.GetMerged(),
+		State: p.GetState(), HeadSHA: p.GetHead().GetSHA()}, nil
+}
+
+// Merge pins the expected head SHA so nothing pushed after review is merged unseen.
+func (c *Client) Merge(ctx context.Context, owner, repo string, number int, method, title, message, sha string) (string, error) {
+	res, _, err := c.c.PullRequests.Merge(ctx, owner, repo, number, message, &github.PullRequestOptions{MergeMethod: method, CommitTitle: title, SHA: sha})
+	if err != nil {
+		return "", err
+	}
+	return res.GetSHA(), nil
+}
+
+func (c *Client) UpdateBranch(ctx context.Context, owner, repo string, number int, headSHA string) error {
+	_, _, err := c.c.PullRequests.UpdateBranch(ctx, owner, repo, number, &github.PullRequestBranchUpdateOptions{ExpectedHeadSHA: &headSHA})
+	var accepted *github.AcceptedError
+	if errors.As(err, &accepted) {
+		return nil
+	}
+	return err
+}
+
+func (c *Client) SetState(ctx context.Context, owner, repo string, number int, state string) error {
+	_, _, err := c.c.PullRequests.Edit(ctx, owner, repo, number, &github.PullRequest{State: &state})
+	return err
 }

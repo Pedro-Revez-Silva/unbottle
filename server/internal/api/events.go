@@ -12,10 +12,12 @@ import (
 // comments or media processing land.
 type Hub struct {
 	mu   sync.Mutex
-	subs map[chan []byte]struct{}
+	subs map[chan []byte]string // channel -> user
+	// User resolves the subscriber identity, so private events (draft comments) reach only their author.
+	User func(*http.Request) string
 }
 
-func NewHub() *Hub { return &Hub{subs: map[chan []byte]struct{}{}} }
+func NewHub() *Hub { return &Hub{subs: map[chan []byte]string{}} }
 
 type Event struct {
 	Type string `json:"type"` // pr | comments | media | walkthrough | repos
@@ -24,9 +26,21 @@ type Event struct {
 
 func (h *Hub) Publish(e Event) {
 	b, _ := json.Marshal(e)
+	h.send(b, "")
+}
+
+func (h *Hub) PublishTo(user string, e Event) {
+	b, _ := json.Marshal(e)
+	h.send(b, user)
+}
+
+func (h *Hub) send(b []byte, user string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for ch := range h.subs {
+	for ch, u := range h.subs {
+		if user != "" && u != user {
+			continue
+		}
 		select {
 		case ch <- b:
 		default: // slow client; it will catch up on the next refetch
@@ -45,7 +59,11 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	ch := make(chan []byte, 32)
 	h.mu.Lock()
-	h.subs[ch] = struct{}{}
+	user := ""
+	if h.User != nil {
+		user = h.User(r)
+	}
+	h.subs[ch] = user
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()

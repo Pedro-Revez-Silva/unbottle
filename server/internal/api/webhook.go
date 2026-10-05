@@ -120,7 +120,19 @@ func (s *Server) handleEvent(ctx context.Context, repo Repo, kind string, pr *st
 		}
 		s.refresh(ctx, id, false)
 		s.Events.Publish(Event{Type: "pr", PR: id})
-	case "pull_request_review_comment", "issue_comment", "pull_request_review":
+	case "check_run", "check_suite", "status":
+		s.checks.invalidate("")
+		rows, err := s.DB.QueryContext(ctx, `SELECT id FROM prs WHERE repo_id=? AND state='open'`, repo.ID)
+		if err != nil {
+			return
+		}
+		for rows.Next() {
+			var id int64
+			rows.Scan(&id)
+			s.Events.Publish(Event{Type: "status", PR: id})
+		}
+		rows.Close()
+	case "pull_request_review_comment", "issue_comment", "pull_request_review", "pull_request_review_thread":
 		n := 0
 		if pr != nil {
 			n = pr.Number
@@ -140,6 +152,11 @@ func (s *Server) handleEvent(ctx context.Context, repo Repo, kind string, pr *st
 		}
 		if _, err := s.pullComments(ctx, p, repo); err != nil {
 			log.Error("pull comments", "err", err)
+		}
+		if kind == "pull_request_review" {
+			if _, err := s.pullReviews(ctx, p, repo); err != nil {
+				log.Error("pull reviews", "err", err)
+			}
 		}
 	}
 }
@@ -164,7 +181,7 @@ func (s *Server) agentContext(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	wt := walkthrough.Build(d, a)
-	cs, err := s.comments(r.Context(), p.ID)
+	cs, err := s.comments(r.Context(), p.ID, s.user(r))
 	if err != nil {
 		return err
 	}
@@ -180,8 +197,9 @@ func (s *Server) agentContext(w http.ResponseWriter, r *http.Request) error {
 		maxHunk = v
 	}
 
+	st, _ := s.status(r.Context(), p, repo)
 	if r.URL.Query().Get("format") != "markdown" {
-		return ok(w, map[string]any{"pr": p, "range": map[string]string{"from": from, "to": to}, "walkthrough": wt, "comments": cs, "media": ms})
+		return ok(w, map[string]any{"pr": p, "range": map[string]string{"from": from, "to": to}, "walkthrough": wt, "comments": cs, "media": ms, "status": st})
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n\nPR %d in %s · %s → %s · %s..%s · +%d −%d\n", p.Title, p.ID, p.Repo, p.HeadRef, p.BaseRef, short(from), short(to), d.Adds, d.Dels)
@@ -190,6 +208,28 @@ func (s *Server) agentContext(w http.ResponseWriter, r *http.Request) error {
 	}
 	if strings.TrimSpace(p.Body) != "" {
 		fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(p.Body))
+	}
+	b.WriteString("\n## Status\n")
+	for _, rv := range st.Reviewers {
+		stale := ""
+		if rv.Stale {
+			stale = " (on an older push)"
+		}
+		fmt.Fprintf(&b, "- @%s: %s%s\n", rv.User, strings.ToLower(strings.ReplaceAll(rv.State, "_", " ")), stale)
+	}
+	if st.Summary.Total > 0 {
+		fmt.Fprintf(&b, "- Checks: %d passed, %d failed, %d pending\n", st.Summary.Passed, st.Summary.Failed, st.Summary.Pending)
+	}
+	for _, c := range st.Checks {
+		if c.Status == "completed" && c.Conclusion != "success" && c.Conclusion != "neutral" && c.Conclusion != "skipped" {
+			fmt.Fprintf(&b, "  - FAILED %s: %s %s\n", c.Name, c.Summary, c.URL)
+			for _, a := range c.Annotations {
+				fmt.Fprintf(&b, "    - %s:%d %s\n", a.Path, a.StartLine, oneLine(firstNonEmpty(a.Title+": "+a.Message, a.Message)))
+			}
+		}
+	}
+	for _, bl := range st.Blockers {
+		fmt.Fprintf(&b, "- Blocker: %s\n", bl)
 	}
 	if len(ms) > 0 {
 		b.WriteString("\n## Media\n")
@@ -207,7 +247,7 @@ func (s *Server) agentContext(w http.ResponseWriter, r *http.Request) error {
 	open := map[string][]Comment{}
 	var general []Comment
 	for _, c := range cs {
-		if c.Resolved {
+		if c.Resolved || c.Pending {
 			continue
 		}
 		if c.HunkID != "" && d.Hunk(c.HunkID) != nil {
@@ -259,7 +299,11 @@ func (s *Server) agentContext(w http.ResponseWriter, r *http.Request) error {
 			}
 			b.WriteString("```\n")
 			for _, c := range open[h.ID] {
-				fmt.Fprintf(&b, "> @%s on line %d: %s\n", c.Author, c.Line, oneLine(c.Body))
+				prefix := "> "
+				if c.ParentID > 0 {
+					prefix = ">   ↳ "
+				}
+				fmt.Fprintf(&b, "%s@%s on line %d: %s\n", prefix, c.Author, c.Line, oneLine(c.Body))
 			}
 		}
 	}

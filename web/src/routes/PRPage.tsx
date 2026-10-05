@@ -7,6 +7,7 @@ import { ago, markdown, short, useKey } from "../lib/util";
 import { CommentView, DiffView, type DiffViewHandle, type Focus } from "../components/DiffView";
 import { MediaPanel } from "../components/MediaPanel";
 import { WalkthroughEditor, draftFrom, type DraftSection } from "../components/WalkthroughEditor";
+import { ReviewBar } from "../components/ReviewBar";
 
 export function PRPage({ id, since }: { id: number; since?: string }) {
   const qc = useQueryClient();
@@ -21,6 +22,8 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const wt = useQuery({ queryKey: ["walkthrough", id, head, rangeKey], queryFn: () => api.walkthrough(id, range), enabled: !!head });
   const comments = useQuery({ queryKey: ["comments", id], queryFn: () => api.comments(id) });
   const media = useQuery({ queryKey: ["media", id], queryFn: () => api.media(id) });
+  const status = useQuery({ queryKey: ["status", id], queryFn: () => api.status(id), enabled: !!head });
+  const annotations = useMemo(() => (status.data?.checks ?? []).flatMap((c) => c.annotations ?? []), [status.data]);
   const { lines, request } = useHunkLines(id, range, `${head}:${rangeKey}`);
 
   const [focus, setFocus] = useState<Focus | null>(null);
@@ -57,6 +60,14 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   });
   const addComment = useMutation({
     mutationFn: (c: Parameters<typeof api.addComment>[1]) => api.addComment(id, c),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["comments", id] }),
+  });
+  const reply = useMutation({
+    mutationFn: ({ parentId, body }: { parentId: number; body: string }) => api.addComment(id, { body, parentId }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["comments", id] }),
+  });
+  const delPending = useMutation({
+    mutationFn: (cid: number) => api.deleteComment(cid),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["comments", id] }),
   });
   const resolve = useMutation({
@@ -110,7 +121,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             ← PRs
           </Link>
           <h1>{p.title}</h1>
-          <span className={`state state-${p.state}`}>{p.state}</span>
+          <span className={`state state-${p.state}`}>{p.draft && p.state === "open" ? "draft" : p.state}</span>
         </div>
         <div className="pr-meta">
           <span>
@@ -160,6 +171,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             {p.lastReviewed === p.headSha ? "Reviewed ✓" : "Mark reviewed"}
           </button>
         </div>
+        <ReviewBar pr={p} me={me.data?.user ?? ""} comments={comments.data ?? []} />
         {sinceRev && (
           <div className="since-banner">
             Showing changes since {short(sinceRev.headSha)}, including any force-pushes. <Link to="/prs/$id" params={{ id: String(id) }}>Show all changes</Link>
@@ -254,7 +266,13 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
               onComment={async (c) => {
                 await addComment.mutateAsync(c);
               }}
+              onReply={async (parentId, body) => {
+                await reply.mutateAsync({ parentId, body });
+              }}
               onResolve={(cid, r) => resolve.mutate({ cid, r })}
+              onDeletePending={(cid) => delPending.mutate(cid)}
+              annotations={since ? [] : annotations}
+              me={me.data?.user ?? ""}
               focus={focus}
               onActiveSection={setActiveSection}
               canComment={!since}
@@ -379,6 +397,7 @@ function Conversation({
 }) {
   const qc = useQueryClient();
   const [body, setBody] = useState("");
+  const reviews = useQuery({ queryKey: ["reviews", id], queryFn: () => api.reviews(id) });
   const add = useMutation({
     mutationFn: () => api.addComment(id, { body }),
     onSuccess: () => {
@@ -386,12 +405,25 @@ function Conversation({
       qc.invalidateQueries({ queryKey: ["comments", id] });
     },
   });
-  const sync = useMutation({ mutationFn: () => api.syncComments(id), onSuccess: () => qc.invalidateQueries({ queryKey: ["comments", id] }) });
-  const open = comments.filter((c) => !c.resolved);
+  const sync = useMutation({
+    mutationFn: () => api.syncComments(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["comments", id] });
+      qc.invalidateQueries({ queryKey: ["reviews", id] });
+    },
+  });
+  const published = comments.filter((c) => !c.pending);
+  const roots = published.filter((c) => !c.parentId);
+  const open = roots.filter((c) => !c.resolved && c.filePath);
+  type Item = { at: string; kind: "comment"; c: (typeof comments)[number] } | { at: string; kind: "review"; r: import("../lib/api").Review };
+  const items: Item[] = [
+    ...roots.map((c) => ({ at: c.createdAt, kind: "comment" as const, c })),
+    ...(reviews.data ?? []).map((r) => ({ at: r.submittedAt, kind: "review" as const, r })),
+  ].sort((a, b) => a.at.localeCompare(b.at));
   return (
     <div className="conversation">
       <div className="row">
-        <span className="muted small">{open.length} open</span>
+        <span className="muted small">{open.length} unresolved thread{open.length === 1 ? "" : "s"}</span>
         <span className="spacer" />
         {github && (
           <button className="link" onClick={() => sync.mutate()} disabled={sync.isPending}>
@@ -399,17 +431,31 @@ function Conversation({
           </button>
         )}
       </div>
-      {comments.map((c) => (
-        <div key={c.id} className="conv-item">
-          {c.filePath && (
-            <button className="link small" onClick={() => onJump(c)}>
-              {c.filePath}
-              {c.line ? `:${c.line}` : ""}
-            </button>
-          )}
-          <CommentView c={c} onResolve={onResolve} />
-        </div>
-      ))}
+      {items.map((it) =>
+        it.kind === "review" ? (
+          <div key={`r${it.r.id}`} className={`review-item rv-${it.r.state.toLowerCase()}`}>
+            <strong>@{it.r.author}</strong> {reviewVerb(it.r.state)} <span className="muted small">{ago(it.r.submittedAt)} · {short(it.r.commitSha)}</span>
+            {it.r.body && <div className="md" dangerouslySetInnerHTML={{ __html: markdown(it.r.body) }} />}
+          </div>
+        ) : (
+          <div key={it.c.id} className={`conv-item ${it.c.resolved ? "resolved" : ""}`}>
+            {it.c.filePath && (
+              <button className="link small" onClick={() => onJump(it.c)}>
+                {it.c.filePath}
+                {it.c.line ? `:${it.c.line}` : ""}
+              </button>
+            )}
+            <CommentView c={it.c} onResolve={it.c.filePath ? onResolve : undefined} />
+            {published
+              .filter((r) => r.parentId === it.c.id)
+              .map((r) => (
+                <div key={r.id} className="reply">
+                  <CommentView c={r} />
+                </div>
+              ))}
+          </div>
+        ),
+      )}
       <textarea rows={3} placeholder="Comment on the whole PR…" value={body} onChange={(e) => setBody(e.target.value)} />
       <div className="row-end">
         <button className="primary" disabled={!body.trim() || add.isPending} onClick={() => add.mutate()}>
@@ -418,4 +464,8 @@ function Conversation({
       </div>
     </div>
   );
+}
+
+function reviewVerb(state: string) {
+  return { APPROVED: "approved", CHANGES_REQUESTED: "requested changes", COMMENTED: "reviewed", DISMISSED: "review dismissed" }[state] ?? state.toLowerCase();
 }

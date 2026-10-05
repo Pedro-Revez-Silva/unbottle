@@ -22,6 +22,7 @@ export type PR = {
   headSha: string;
   mergeBase: string;
   state: string;
+  draft: boolean;
   githubNumber: number;
   githubUrl: string;
   createdAt: string;
@@ -66,6 +67,8 @@ export type Walkthrough = { mode: "authored" | "auto"; sections: Section[]; orph
 
 export type Comment = {
   id: number;
+  parentId?: number;
+  pending?: boolean;
   author: string;
   body: string;
   filePath?: string;
@@ -109,6 +112,32 @@ export type Media = {
   stale: boolean;
   staleFiles?: string[];
   createdAt: string;
+};
+
+export type Review = { id: number; author: string; state: string; body?: string; commitSha: string; githubUrl?: string; submittedAt: string };
+export type Annotation = { path: string; startLine: number; endLine: number; level: "notice" | "warning" | "failure"; title?: string; message: string };
+export type Check = {
+  name: string;
+  status: string;
+  conclusion: string;
+  url: string;
+  summary?: string;
+  startedAt?: string;
+  completedAt?: string;
+  annotations?: Annotation[];
+};
+export type Status = {
+  reviewers: { user: string; state: string; commitSha: string; stale: boolean }[];
+  approvals: number;
+  changesRequested: number;
+  checks: Check[];
+  checksError?: string;
+  checkSummary: { total: number; passed: number; failed: number; pending: number };
+  merge?: { mergeable: boolean | null; mergeableState: string; draft: boolean; merged: boolean; state: string; headSha: string };
+  canMerge: boolean;
+  blockers: string[];
+  unresolved: number;
+  headSha: string;
 };
 
 export type Me = { user: string; github: boolean; storage: boolean };
@@ -179,9 +208,20 @@ export const api = {
   markReviewed: (id: number) => req<{ headSha: string }>("POST", `/api/prs/${id}/reviewed`),
 
   comments: (id: number) => req<Comment[]>("GET", `/api/prs/${id}/comments`),
-  addComment: (id: number, body: { body: string; filePath?: string; line?: number; side?: string; hunkId?: string }) =>
-    req<Comment>("POST", `/api/prs/${id}/comments`, body),
+  addComment: (
+    id: number,
+    body: { body: string; filePath?: string; line?: number; side?: string; hunkId?: string; parentId?: number; pending?: boolean },
+  ) => req<Comment>("POST", `/api/prs/${id}/comments`, body),
   resolveComment: (cid: number, resolved: boolean) => req<void>("PATCH", `/api/comments/${cid}`, { resolved }),
+  editComment: (cid: number, body: string) => req<void>("PATCH", `/api/comments/${cid}`, { body }),
+  deleteComment: (cid: number) => req<void>("DELETE", `/api/comments/${cid}`),
+  reviews: (id: number) => req<Review[]>("GET", `/api/prs/${id}/reviews`),
+  submitReview: (id: number, event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT", body: string) =>
+    req<Review>("POST", `/api/prs/${id}/reviews`, { event, body }),
+  status: (id: number) => req<Status>("GET", `/api/prs/${id}/status`),
+  merge: (id: number, method: "merge" | "squash" | "rebase", title?: string, message?: string) =>
+    req<{ sha: string }>("POST", `/api/prs/${id}/merge`, { method, title, message }),
+  updateBranch: (id: number) => req<{ status: string }>("POST", `/api/prs/${id}/update-branch`),
   syncComments: (id: number) => req<{ imported: number }>("POST", `/api/prs/${id}/sync-comments`),
 
   media: (id: number) => req<Media[]>("GET", `/api/prs/${id}/media`),

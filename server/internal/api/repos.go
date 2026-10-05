@@ -253,14 +253,14 @@ func (s *Server) upsertGitHubPR(ctx context.Context, repo Repo, p gh.PR) (int64,
 	var id int64
 	err := s.DB.QueryRowContext(ctx, `SELECT id FROM prs WHERE repo_id=? AND github_number=?`, repo.ID, p.Number).Scan(&id)
 	if err == nil {
-		_, err = s.DB.ExecContext(ctx, `UPDATE prs SET title=?, state=?, base_ref=?, github_url=? WHERE id=?`, p.Title, p.State, p.BaseRef, p.URL, id)
+		_, err = s.DB.ExecContext(ctx, `UPDATE prs SET title=?, state=?, base_ref=?, github_url=?, draft=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, p.Title, p.State, p.BaseRef, p.URL, p.Draft, id)
 		return id, false, err
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return 0, false, err
 	}
-	res, err := s.DB.ExecContext(ctx, `INSERT INTO prs(repo_id, title, body, author, base_ref, head_ref, state, github_number, github_url) VALUES(?,?,?,?,?,?,?,?,?)`,
-		repo.ID, p.Title, stripLensBlock(p.Body), p.Author, p.BaseRef, refPull(p.Number), p.State, p.Number, p.URL)
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO prs(repo_id, title, body, author, base_ref, head_ref, state, github_number, github_url, draft) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		repo.ID, p.Title, stripLensBlock(p.Body), p.Author, p.BaseRef, refPull(p.Number), p.State, p.Number, p.URL, p.Draft)
 	if err != nil {
 		return 0, false, err
 	}

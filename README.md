@@ -6,7 +6,8 @@ A PR review platform that sits on top of GitHub. Developers push to GitHub as us
 - **Video and animated diagrams**: video chapters and diagram steps link to code, so the diff follows along as they play.
 - **Big diffs**: Lens computes diffs itself from a git mirror. Nothing is truncated, and the virtualized viewer stays smooth at 100k+ lines.
 - **Review across force-pushes**: every head is pinned, so you can view "changes since your last review" even after history rewrites.
-- **Agent-friendly**: one call returns a PR's full context in walkthrough order (`lens pr context <id>`).
+- **Review and merge**: approve or request changes with batched pending comments, threaded replies, and resolution synced with GitHub. CI checks show in the header, and failing-check annotations appear on the exact diff lines. Merges pin the head you reviewed.
+- **Agent-friendly**: one call returns a PR's full context in walkthrough order, including review state and failing checks (`lens pr context <id>`).
 
 Status: proof of concept.
 
@@ -46,7 +47,8 @@ For frontend development, run `bun run dev` in `web/` (it proxies `/api` and `/m
 | `LENS_PUBLIC_URL` | `http://$LENS_ADDR` | Links written into GitHub PR bodies |
 | `LENS_WEB_DIR` | `./web/dist` | Built frontend |
 | `GITHUB_TOKEN` | `gh auth token` | GitHub access; without it Lens runs local-only |
-| `LENS_WEBHOOK_SECRET` | – | Enables `POST /webhooks/github` |
+| `LENS_GITHUB_API_URL` | github.com | GitHub Enterprise (or the fake below) REST base URL |
+| `LENS_WEBHOOK_SECRET` | – | Enables `POST /webhooks/github` (subscribe to push, pull_request, reviews, comments, check_run, status) |
 | `LENS_S3_ENDPOINT` / `_ACCESS_KEY` / `_SECRET_KEY` / `_BUCKET` / `_REGION` / `_SSL` | – / – / – / `lens` / `us-east-1` / `false` | Media storage |
 
 ## Using it
@@ -58,6 +60,20 @@ lens pr create                           # opens the PR in Lens and on GitHub
 lens media add 12 demo.mp4 -title "Walkthrough"
 lens diagram add 12 flow.json            # {"title": "...", "steps": [{"title", "caption", "source" (Mermaid), "filePath", "line"}]}
 lens pr context 12 > context.md          # for agents
+lens pr comment 12 -file a.go -line 3 -body "…" -pending   # add to your review
+lens pr review 12 -approve | -request-changes -body "…"
+lens pr status 12                        # reviews, checks, blockers
+lens pr merge 12 -method squash
+```
+
+### Trying the GitHub flow without GitHub
+
+`lens-fakegh` is an in-memory fake of the GitHub API that Lens uses (PRs, reviews, threads, checks, merge):
+
+```sh
+go build -o bin/lens-fakegh ./server/cmd/lens-fakegh
+./bin/lens-fakegh -head <sha> -annotate path/to/file.go:24 &
+GITHUB_TOKEN=fake LENS_GITHUB_API_URL=http://127.0.0.1:7421/api/v3 ./bin/lens-server
 ```
 
 In the UI:
@@ -72,12 +88,14 @@ In the UI:
 - **Diffs:** `git diff --find-renames` runs against a bare mirror and is parsed in a streaming pass (about 16 ms for 100k lines). Results are cached by commit pair. The client loads a manifest first and fetches hunk bodies lazily for whatever is on screen.
 - **Hunk IDs** are content hashes (file + changed lines), so viewed state and walkthrough assignments survive pushes that leave a hunk unchanged. When a push rewrites an assigned hunk, the file's new hunks take its place in the same section.
 - **Media:** uploads stream straight to S3. Videos are transcoded to H.264 MP4 with a poster frame and GIF preview, and are served through the API with Range support. HTML is served with a CSP sandbox and rendered in a sandboxed iframe. Media is flagged stale when the files it references change.
+- **Reviews:** comments marked pending stay private until the reviewer submits a verdict. They are then posted as one GitHub review; any GitHub can't place on its diff are posted separately with a link. Replies use GitHub's reply endpoint, and resolving a thread calls GitHub's GraphQL `resolveReviewThread`. Checks are cached for 20 seconds and refreshed by `check_run`/`status` webhooks.
 - **GitHub:** Lens writes a managed block (summary, walkthrough outline, video preview, link back) into the PR body. Anything written outside that block is preserved. Comments are mirrored to GitHub as line comments when GitHub can place them; otherwise they're posted as conversation comments linking to the exact spot in Lens. Webhooks and "Pull from GitHub" import comments made on github.com.
 
 ## Known gaps (PoC)
 
 - Auth trusts an `X-Lens-User` header; this needs GitHub OAuth sessions and a GitHub App.
-- No approvals, merging or checks yet (the next GitHub-backed features to add).
-- Comment replies and resolution aren't synced back to GitHub.
+- No reviewer requests, labels or assignees yet.
+- Comments edited on github.com aren't re-synced; only new ones are imported.
+- No auto-merge or merge queue.
 - The media worker uses an in-process queue backed by SQLite rows, not a general job system.
 - No HLS adaptive streaming yet. MP4 with faststart covers typical recording lengths.

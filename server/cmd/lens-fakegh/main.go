@@ -1,0 +1,32 @@
+// Command lens-fakegh serves an in-memory fake of GitHub's API for local demos and UI tests.
+// Point Lens at it with LENS_GITHUB_API_URL=http://127.0.0.1:7421/api/v3 and GITHUB_TOKEN=fake.
+package main
+
+import (
+	"flag"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/Pedro-Revez-Silva/lens/server/internal/api/ghfake"
+)
+
+func main() {
+	addr := flag.String("addr", "127.0.0.1:7421", "listen address")
+	head := flag.String("head", "", "head SHA the fake reports for PRs (merge succeeds only for this SHA)")
+	ann := flag.String("annotate", "", "path:line for the failing lint annotation")
+	flag.Parse()
+	f := ghfake.New(*head)
+	if p, l, ok := strings.Cut(*ann, ":"); ok {
+		n, _ := strconv.Atoi(l)
+		f.SetAnnotation(p, n)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", f)
+	mux.HandleFunc("POST /_fake/head", func(w http.ResponseWriter, r *http.Request) {
+		f.SetHead(r.URL.Query().Get("sha"))
+	})
+	log.Printf("fake GitHub on http://%s/api/v3", *addr)
+	log.Fatal(http.ListenAndServe(*addr, mux))
+}

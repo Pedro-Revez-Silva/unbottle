@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { forwardRef, memo, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { api, type Comment, type DiffManifest, type FileDiff, type Hunk, type Line, type Section } from "../lib/api";
+import { api, type Annotation, type Comment, type DiffManifest, type FileDiff, type Hunk, type Line, type Section } from "../lib/api";
 import { useHighlight, type Token } from "../lib/highlight";
 import { ago, markdown } from "../lib/util";
 
@@ -13,6 +13,7 @@ type Row =
   | { t: "line"; key: string; file: FileDiff; hunk: Hunk; i: number; sectionKey: string }
   | { t: "ctx"; key: string; file: FileDiff; hunk: Hunk; text: string; old: number; neu: number; sectionKey: string }
   | { t: "thread"; key: string; file: FileDiff; hunk: Hunk; comments: Comment[]; sectionKey: string }
+  | { t: "annotation"; key: string; file: FileDiff; hunk: Hunk; anns: Annotation[]; sectionKey: string }
   | { t: "composer"; key: string; file: FileDiff; hunk: Hunk; line: number; side: "LEFT" | "RIGHT"; sectionKey: string }
   | { t: "binary"; key: string; file: FileDiff; sectionKey: string };
 
@@ -33,8 +34,12 @@ type Props = {
   viewed: Set<string>;
   onViewed: (ids: string[], viewed: boolean) => void;
   comments: Comment[];
-  onComment: (c: { body: string; filePath: string; line: number; side: "LEFT" | "RIGHT"; hunkId: string }) => Promise<void>;
+  onComment: (c: { body: string; filePath: string; line: number; side: "LEFT" | "RIGHT"; hunkId: string; pending: boolean }) => Promise<void>;
+  onReply: (parentId: number, body: string) => Promise<void>;
   onResolve: (id: number, resolved: boolean) => void;
+  onDeletePending: (id: number) => void;
+  annotations: Annotation[];
+  me: string;
   focus: Focus | null;
   onActiveSection: (key: string) => void;
   editing?: { sectionOptions: { key: string; title: string }[]; assign: (hunkId: string, sectionKey: string) => void };
@@ -62,6 +67,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   // Threads attach to the hunk they were written on; GitHub-imported comments are matched by file+line.
   const threads = useMemo(() => {
     const byHunkLine = new Map<string, Comment[]>();
+    // Replies inherit their root's anchor server-side, so they land in the same thread.
     for (const c of p.comments) {
       if (!c.filePath || !c.line) continue;
       let hid = c.hunkId && hunks.has(c.hunkId) ? c.hunkId : "";
@@ -80,6 +86,15 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     }
     return byHunkLine;
   }, [p.comments, hunks, files]);
+
+  const annsByLine = useMemo(() => {
+    const m = new Map<string, Annotation[]>();
+    for (const a of p.annotations) {
+      const k = `${a.path}:${a.endLine || a.startLine}`;
+      m.set(k, [...(m.get(k) ?? []), a]);
+    }
+    return m;
+  }, [p.annotations]);
 
   const rows = useMemo(() => {
     const out: Row[] = [];
@@ -125,6 +140,10 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
             out.push({ t: "line", key: `l:${hid}:${li}`, file: f, hunk: h, i: li, sectionKey: s.key });
             const l = body?.[li];
             if (!l) continue;
+            if (l.n && l.k !== "-") {
+              const anns = annsByLine.get(`${f.path}:${l.n}`);
+              if (anns) out.push({ t: "annotation", key: `a:${hid}:${l.n}`, file: f, hunk: h, anns, sectionKey: s.key });
+            }
             for (const side of ["LEFT", "RIGHT"] as const) {
               const n = side === "LEFT" ? (l.k === "-" ? l.o : undefined) : l.n;
               if (!n) continue;
@@ -138,7 +157,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       }
     });
     return out;
-  }, [p.sections, p.viewed, p.lines, files, hunks, threads, composer, collapsedFiles, expandedGenerated, extraCtx, showViewed]);
+  }, [p.sections, p.viewed, p.lines, files, hunks, threads, annsByLine, composer, collapsedFiles, expandedGenerated, extraCtx, showViewed]);
 
   const v = useVirtualizer({
     count: rows.length,
@@ -147,7 +166,8 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       const r = rows[i];
       if (r.t === "line" || r.t === "ctx") return LINE_H;
       if (r.t === "section") return r.section.body ? 110 : 64;
-      if (r.t === "thread") return 60 + r.comments.length * 70;
+      if (r.t === "thread") return 90 + r.comments.length * 70;
+      if (r.t === "annotation") return 30 + r.anns.length * 40;
       if (r.t === "composer") return 130;
       return 36;
     },
@@ -331,12 +351,16 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
                   }
                 />
               )}
-              {r.t === "thread" && <Thread comments={r.comments} onResolve={p.onResolve} />}
+              {r.t === "thread" && (
+                <Thread comments={r.comments} me={p.me} onResolve={p.onResolve} onReply={p.canComment ? p.onReply : undefined} onDeletePending={p.onDeletePending} />
+              )}
+              {r.t === "annotation" && <Annotations anns={r.anns} />}
               {r.t === "composer" && (
                 <Composer
+                  review
                   onCancel={() => setComposer(null)}
-                  onSubmit={async (body) => {
-                    await p.onComment({ body, filePath: r.file.path, line: r.line, side: r.side, hunkId: r.hunk.id });
+                  onSubmit={async (body, pending) => {
+                    await p.onComment({ body, filePath: r.file.path, line: r.line, side: r.side, hunkId: r.hunk.id, pending });
                     setComposer(null);
                   }}
                 />
@@ -484,28 +508,101 @@ function Tokens({ t }: { t: Token[] }) {
   );
 }
 
-function Thread({ comments, onResolve }: { comments: Comment[]; onResolve: (id: number, r: boolean) => void }) {
+function Thread({
+  comments,
+  me,
+  onResolve,
+  onReply,
+  onDeletePending,
+}: {
+  comments: Comment[];
+  me: string;
+  onResolve: (id: number, r: boolean) => void;
+  onReply?: (parentId: number, body: string) => Promise<void>;
+  onDeletePending: (id: number) => void;
+}) {
   const resolved = comments.every((c) => c.resolved);
   const [open, setOpen] = useState(!resolved);
-  return (
-    <div className={`thread ${resolved ? "resolved" : ""}`}>
-      {!open ? (
+  const [replying, setReplying] = useState(false);
+  // A line can host several threads (e.g. one imported from GitHub, one from Lens).
+  const roots = comments.filter((c) => !c.parentId || !comments.some((x) => x.id === c.parentId));
+  if (!open)
+    return (
+      <div className="thread resolved">
         <button className="link" onClick={() => setOpen(true)}>
           {comments.length} resolved comment{comments.length > 1 ? "s" : ""}
         </button>
-      ) : (
-        comments.map((c) => <CommentView key={c.id} c={c} onResolve={onResolve} />)
-      )}
+      </div>
+    );
+  return (
+    <>
+      {roots.map((root) => {
+        const replies = comments.filter((c) => c.parentId === root.id);
+        return (
+          <div key={root.id} className={`thread ${root.resolved ? "resolved" : ""} ${root.pending ? "pending" : ""}`}>
+            <CommentView c={root} onResolve={onResolve} me={me} onDeletePending={onDeletePending} />
+            {replies.map((c) => (
+              <div key={c.id} className="reply">
+                <CommentView c={c} me={me} />
+              </div>
+            ))}
+            {!root.pending && onReply && (
+              <>
+                {replying ? (
+                  <Composer
+                    onCancel={() => setReplying(false)}
+                    onSubmit={async (body) => {
+                      await onReply(root.id, body);
+                      setReplying(false);
+                    }}
+                  />
+                ) : (
+                  <button className="reply-box" onClick={() => setReplying(true)}>
+                    Reply…
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function Annotations({ anns }: { anns: Annotation[] }) {
+  return (
+    <div className="annotations">
+      {anns.map((a, i) => (
+        <div key={i} className={`annotation level-${a.level}`}>
+          <strong>{a.level === "failure" ? "✕" : a.level === "warning" ? "!" : "i"}</strong>
+          <span>
+            {a.title && <strong>{a.title}: </strong>}
+            {a.message}
+          </span>
+        </div>
+      ))}
     </div>
   );
 }
 
-export function CommentView({ c, onResolve }: { c: Comment; onResolve: (id: number, r: boolean) => void }) {
+export function CommentView({
+  c,
+  me,
+  onResolve,
+  onDeletePending,
+}: {
+  c: Comment;
+  me?: string;
+  onResolve?: (id: number, r: boolean) => void;
+  onDeletePending?: (id: number) => void;
+}) {
   return (
     <div className="comment" id={`comment-${c.id}`}>
       <div className="comment-head">
         <strong>@{c.author}</strong>
         <span className="muted">{ago(c.createdAt)}</span>
+        {c.pending && <span className="tag pending-tag">Pending</span>}
         {c.githubUrl && (
           <a href={c.githubUrl} target="_blank" rel="noreferrer" className="muted" title="Synced with GitHub">
             GitHub ↗
@@ -516,23 +613,31 @@ export function CommentView({ c, onResolve }: { c: Comment; onResolve: (id: numb
             not synced
           </span>
         )}
-        <button className="link" onClick={() => onResolve(c.id, !c.resolved)}>
-          {c.resolved ? "Unresolve" : "Resolve"}
-        </button>
+        <span className="spacer" />
+        {c.pending && c.author === me && onDeletePending && (
+          <button className="link danger" onClick={() => onDeletePending(c.id)}>
+            Delete
+          </button>
+        )}
+        {!c.pending && onResolve && (
+          <button className="link" onClick={() => onResolve(c.id, !c.resolved)}>
+            {c.resolved ? "Unresolve" : "Resolve"}
+          </button>
+        )}
       </div>
       <div className="md" dangerouslySetInnerHTML={{ __html: markdown(c.body) }} />
     </div>
   );
 }
 
-function Composer({ onSubmit, onCancel }: { onSubmit: (body: string) => Promise<void>; onCancel: () => void }) {
+function Composer({ onSubmit, onCancel, review }: { onSubmit: (body: string, pending: boolean) => Promise<void>; onCancel: () => void; review?: boolean }) {
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
-  const submit = async () => {
+  const submit = async (pending: boolean) => {
     if (!body.trim()) return;
     setBusy(true);
     try {
-      await onSubmit(body);
+      await onSubmit(body, pending);
     } finally {
       setBusy(false);
     }
@@ -542,17 +647,22 @@ function Composer({ onSubmit, onCancel }: { onSubmit: (body: string) => Promise<
       <textarea
         autoFocus
         value={body}
-        placeholder="Leave a comment (Markdown). ⌘/Ctrl+Enter to post, Esc to cancel."
+        placeholder={review ? "Comment (Markdown). ⌘/Ctrl+Enter adds to your review, Esc cancels." : "Reply (Markdown). ⌘/Ctrl+Enter to post."}
         onChange={(e) => setBody(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit();
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit(!!review);
           if (e.key === "Escape") onCancel();
         }}
       />
       <div className="row-end">
         <button onClick={onCancel}>Cancel</button>
-        <button className="primary" disabled={busy || !body.trim()} onClick={submit}>
-          Comment
+        {review && (
+          <button disabled={busy || !body.trim()} onClick={() => submit(false)} title="Post immediately">
+            Comment now
+          </button>
+        )}
+        <button className="primary" disabled={busy || !body.trim()} onClick={() => submit(!!review)}>
+          {review ? "Add to review" : "Reply"}
         </button>
       </div>
     </div>

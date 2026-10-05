@@ -30,9 +30,11 @@ type Server struct {
 	Events        *Hub
 
 	mirrors sync.Map // repo name -> *gitx.Mirror
+	checks  checksCache
 }
 
 func (s *Server) Routes() http.Handler {
+	s.Events.User = s.user
 	mux := http.NewServeMux()
 	h := func(pattern string, fn func(w http.ResponseWriter, r *http.Request) error) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -64,6 +66,12 @@ func (s *Server) Routes() http.Handler {
 	h("GET /api/prs/{id}/comments", s.listComments)
 	h("POST /api/prs/{id}/comments", s.createComment)
 	h("PATCH /api/comments/{cid}", s.updateComment)
+	h("DELETE /api/comments/{cid}", s.deleteComment)
+	h("GET /api/prs/{id}/reviews", s.listReviews)
+	h("POST /api/prs/{id}/reviews", s.submitReview)
+	h("GET /api/prs/{id}/status", s.getStatus)
+	h("POST /api/prs/{id}/merge", s.mergePR)
+	h("POST /api/prs/{id}/update-branch", s.updateBranch)
 	h("POST /api/prs/{id}/sync-comments", s.syncComments)
 
 	h("PUT /api/prs/{id}/viewed", s.setViewed)
