@@ -33,6 +33,7 @@ export function useLiveUpdates() {
           break;
         case "walkthrough":
           qc.invalidateQueries({ queryKey: ["walkthrough", ev.pr] });
+          qc.invalidateQueries({ queryKey: ["proposals", ev.pr] });
           break;
       }
     };

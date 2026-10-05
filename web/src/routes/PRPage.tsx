@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useRef, useState } from "react";
-import { api, type Range, type Section } from "../lib/api";
+import { api, type Proposal, type Range, type Section } from "../lib/api";
 import { useHunkLines } from "../lib/hunks";
 import { ago, markdown, short, useKey } from "../lib/util";
 import { CommentView, DiffView, type DiffViewHandle, type Focus } from "../components/DiffView";
@@ -26,12 +26,16 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const comments = useQuery({ queryKey: ["comments", id], queryFn: () => api.comments(id) });
   const media = useQuery({ queryKey: ["media", id], queryFn: () => api.media(id) });
   const status = useQuery({ queryKey: ["status", id], queryFn: () => api.status(id), enabled: !!head });
+  const proposals = useQuery({ queryKey: ["proposals", id], queryFn: () => api.proposals(id) });
   const annotations = useMemo(() => (status.data?.checks ?? []).flatMap((c) => c.annotations ?? []), [status.data]);
   const { lines, request } = useHunkLines(id, range, `${head}:${rangeKey}`);
 
   const [focus, setFocus] = useState<Focus | null>(null);
   const [activeSection, setActiveSection] = useState<string>("");
   const [editing, setEditing] = useState<DraftSection[] | null>(null);
+  // A proposal being previewed, or the one the current edit started from (dismissed on save).
+  const [previewId, setPreviewId] = useState<number | null>(null);
+  const [editingFrom, setEditingFrom] = useState<number | null>(null);
   const [tab, setTab] = useState<"media" | "overview" | "conversation">("media");
   const [optimisticViewed, setOptimisticViewed] = useState<Map<string, boolean>>(() => new Map());
   const diffRef = useRef<DiffViewHandle>(null);
@@ -42,20 +46,24 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
     return s;
   }, [wt.data, optimisticViewed]);
 
-  // While editing, the diff renders the draft so authors see the reading order they're building.
+  const previewing = since ? undefined : proposals.data?.find((x) => x.id === previewId);
+  // While editing or previewing a proposal, the diff renders the draft so authors see that reading order.
+  const draft = editing ?? (previewing ? proposalDraft(previewing) : null);
   const sections: Section[] = useMemo(() => {
-    if (!editing || !manifest.data) return wt.data?.sections ?? [];
+    if (!draft || !manifest.data) return wt.data?.sections ?? [];
     const fileOf = new Map<string, string>();
     for (const f of manifest.data.files) {
       for (const h of f.hunks) fileOf.set(h.id, f.path);
       if (!f.hunks.length) fileOf.set(`file:${f.path}`, f.path);
     }
-    const used = new Set(editing.flatMap((s) => s.hunks));
+    const used = new Set(draft.flatMap((s) => s.hunks));
     const rest = [...fileOf.keys()].filter((h) => !used.has(h));
-    const out: Section[] = editing.map((s) => ({ key: s.key, id: s.id, title: s.title, body: s.body, auto: false, hunks: s.hunks.map((h) => ({ file: fileOf.get(h)!, hunkId: h })) }));
-    if (rest.length) out.push({ key: "auto:unassigned", title: "Other changes", body: "", auto: true, hunks: rest.map((h) => ({ file: fileOf.get(h)!, hunkId: h })) });
+    const ref = (h: string) => ({ file: fileOf.get(h)!, hunkId: h });
+    const out: Section[] = draft.map((s) => ({ key: s.key, id: s.id, title: s.title, body: s.body, auto: false, hunks: s.hunks.filter((h) => fileOf.has(h)).map(ref) }));
+    if (rest.length) out.push({ key: "auto:unassigned", title: "Other changes", body: "", auto: true, hunks: rest.map(ref) });
     return out;
-  }, [editing, wt.data, manifest.data]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing, previewing, wt.data, manifest.data]);
 
   const setViewedM = useMutation({
     mutationFn: ({ ids, v }: { ids: string[]; v: boolean }) => api.setViewed(id, ids, v),
@@ -78,10 +86,30 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["comments", id] }),
   });
   const saveWt = useMutation({
-    mutationFn: (d: DraftSection[]) => api.saveWalkthrough(id, d.map((s) => ({ id: s.id, title: s.title, body: s.body, hunks: s.hunks }))),
+    mutationFn: async (d: DraftSection[]) => {
+      await api.saveWalkthrough(id, d.map((s) => ({ id: s.id, title: s.title, body: s.body, hunks: s.hunks })));
+      if (editingFrom !== null) await api.dismissProposal(id, editingFrom).catch(() => {});
+    },
     onSuccess: () => {
       setEditing(null);
+      setEditingFrom(null);
       qc.invalidateQueries({ queryKey: ["walkthrough", id] });
+      qc.invalidateQueries({ queryKey: ["proposals", id] });
+    },
+  });
+  const acceptProposal = useMutation({
+    mutationFn: (pid: number) => api.acceptProposal(id, pid),
+    onSuccess: () => {
+      setPreviewId(null);
+      qc.invalidateQueries({ queryKey: ["walkthrough", id] });
+      qc.invalidateQueries({ queryKey: ["proposals", id] });
+    },
+  });
+  const dismissProposal = useMutation({
+    mutationFn: (pid: number) => api.dismissProposal(id, pid),
+    onSuccess: () => {
+      setPreviewId(null);
+      qc.invalidateQueries({ queryKey: ["proposals", id] });
     },
   });
   const refresh = useMutation({ mutationFn: () => api.refreshPR(id), onSuccess: () => qc.invalidateQueries({ queryKey: ["pr", id] }) });
@@ -194,14 +222,32 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
         <nav className="outline">
           <div className="outline-head">
             <strong>Walkthrough</strong>
-            {wt.data?.mode === "auto" && !editing && <span className="tag" title="Ordered automatically: data model → logic → API → UI → tests">auto</span>}
+            {wt.data?.mode === "auto" && !draft && <span className="tag" title="Ordered automatically: data model → logic → API → UI → tests">auto</span>}
             <span className="spacer" />
-            {!editing && !since && (
+            {!editing && !since && !previewing && (
               <button className="link" onClick={() => setEditing(draftFrom(wt.data?.sections ?? []))}>
                 Edit
               </button>
             )}
           </div>
+          {!editing && !since &&
+            (proposals.data ?? []).map((x) => (
+              <ProposalBanner
+                key={x.id}
+                proposal={x}
+                previewing={previewing?.id === x.id}
+                busy={acceptProposal.isPending || dismissProposal.isPending}
+                error={(acceptProposal.variables === x.id && acceptProposal.error?.message) || (dismissProposal.variables === x.id && dismissProposal.error?.message) || ""}
+                onPreview={() => setPreviewId(previewing?.id === x.id ? null : x.id)}
+                onAccept={() => acceptProposal.mutate(x.id)}
+                onDismiss={() => dismissProposal.mutate(x.id)}
+                onEdit={() => {
+                  setPreviewId(null);
+                  setEditingFrom(x.id);
+                  setEditing(proposalDraft(x));
+                }}
+              />
+            ))}
           <div className="progress" title={`${viewedCount}/${allHunks.length} hunks viewed`}>
             <div style={{ width: `${allHunks.length ? (viewedCount / allHunks.length) * 100 : 0}%` }} />
           </div>
@@ -211,7 +257,10 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
               draft={editing}
               setDraft={setEditing}
               saving={saveWt.isPending}
-              onCancel={() => setEditing(null)}
+              onCancel={() => {
+                setEditing(null);
+                setEditingFrom(null);
+              }}
               onSave={() => saveWt.mutate(editing)}
             />
           ) : (
@@ -341,6 +390,57 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
       </div>
     </div>
     </CommentProvider>
+  );
+}
+
+function proposalDraft(p: Proposal): DraftSection[] {
+  return p.sections.map((s, i) => ({ key: `p${p.id}:${i}`, title: s.title, body: s.body ?? "", hunks: s.hunks }));
+}
+
+function ProposalBanner({
+  proposal: x,
+  previewing,
+  busy,
+  error,
+  onPreview,
+  onAccept,
+  onDismiss,
+  onEdit,
+}: {
+  proposal: Proposal;
+  previewing: boolean;
+  busy: boolean;
+  error: string;
+  onPreview: () => void;
+  onAccept: () => void;
+  onDismiss: () => void;
+  onEdit: () => void;
+}) {
+  return (
+    <div className={`proposal-banner ${previewing ? "active" : ""}`}>
+      <div>
+        <strong>@{x.author}</strong> proposed a walkthrough <span className="muted small">· {ago(x.createdAt)}</span>
+      </div>
+      {x.rationale && <div className="md small" dangerouslySetInnerHTML={{ __html: markdown(x.rationale) }} />}
+      {x.stale && <div className="warn small">Made before the latest push; changed hunks will land in “Other changes”.</div>}
+      {previewing && <div className="muted small">Previewing: the outline and diff show this proposal.</div>}
+      <div className="row">
+        <button className="small" onClick={onPreview}>
+          {previewing ? "Exit preview" : "Preview"}
+        </button>
+        <button className="small primary" onClick={onAccept} disabled={busy} title="Replace the walkthrough with this proposal">
+          Accept
+        </button>
+        <button className="link small" onClick={onEdit} title="Open it in the editor before saving">
+          Edit
+        </button>
+        <span className="spacer" />
+        <button className="link danger small" onClick={onDismiss} disabled={busy}>
+          Dismiss
+        </button>
+      </div>
+      {error && <div className="warn small">{error}</div>}
+    </div>
   );
 }
 

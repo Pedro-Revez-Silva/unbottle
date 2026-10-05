@@ -33,11 +33,13 @@ Usage:
   lens pr review <id> -approve | -request-changes | -comment [-body B]
   lens pr status <id>                       reviews, checks and merge blockers
   lens pr merge <id> [-method squash|merge|rebase] [-auto | -disable-auto]
+  lens pr propose-walkthrough <id> <file.json>  propose a reading order ({"rationale":..., "sections":[{"title","body","hunks":[ids]}]})
   lens media add <id> <file>... [-title T] [-group G] [-commit SHA]   upload videos, images or HTML
   lens media add -repo R -branch B|-github-pr N [-commit SHA] [-group G] <file>...   from CI
   lens diagram add <id> <steps.json>        add an animated diagram ({"title":..., "steps":[...]})
   lens repo add <owner/repo | url | path>
   lens auth login | logout | status         sign in through GitHub in your browser
+  lens mcp                                  MCP server URL and client config for agents
 
 Environment:
   LENS_URL    server address (default: saved by "auth login", else http://127.0.0.1:7420)
@@ -48,14 +50,19 @@ var cfg = loadConfig()
 var base = strings.TrimRight(envOr("LENS_URL", firstOf(cfg.URL, "http://127.0.0.1:7420")), "/")
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "mcp" {
+		os.Args = append(os.Args, "")
+	}
 	if len(os.Args) < 3 {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
-	cmd := os.Args[1] + " " + os.Args[2]
+	cmd := strings.TrimSpace(os.Args[1] + " " + os.Args[2])
 	args := os.Args[3:]
 	var err error
 	switch cmd {
+	case "mcp":
+		err = mcpInfo()
 	case "pr create":
 		err = prCreate(args)
 	case "pr list":
@@ -74,6 +81,8 @@ func main() {
 		err = prStatus(args)
 	case "pr merge":
 		err = prMerge(args)
+	case "pr propose-walkthrough":
+		err = proposeWalkthrough(args)
 	case "media add":
 		err = mediaAdd(args)
 	case "diagram add":
@@ -482,6 +491,77 @@ func prMerge(args []string) error {
 		return err
 	}
 	fmt.Printf("Merged as %s\n", out.SHA)
+	return nil
+}
+
+func proposeWalkthrough(args []string) error {
+	id, rest, err := idArg(args, "pr propose-walkthrough")
+	if err != nil {
+		return err
+	}
+	if len(rest) < 1 {
+		return errors.New("usage: lens pr propose-walkthrough <id> <file.json>  (use - for stdin)")
+	}
+	var b []byte
+	if rest[0] == "-" {
+		b, err = io.ReadAll(os.Stdin)
+	} else {
+		b, err = os.ReadFile(rest[0])
+	}
+	if err != nil {
+		return err
+	}
+	var in json.RawMessage = b
+	var out struct {
+		Proposal struct {
+			ID int64 `json:"id"`
+		} `json:"proposal"`
+		Dropped    []string `json:"dropped"`
+		Unassigned int      `json:"unassigned"`
+	}
+	if err := call("POST", "/api/prs/"+id+"/walkthrough/proposals", in, &out); err != nil {
+		return err
+	}
+	fmt.Printf("Proposal %d saved; the author can preview and accept it at %s/prs/%s\n", out.Proposal.ID, base, id)
+	if len(out.Dropped) > 0 {
+		fmt.Printf("Dropped %d unknown or repeated hunk ID(s): %s\n", len(out.Dropped), strings.Join(out.Dropped, ", "))
+	}
+	if out.Unassigned > 0 {
+		fmt.Printf("%d hunk(s) not placed in any section; they'll show under \"Other changes\".\n", out.Unassigned)
+	}
+	return nil
+}
+
+// mcpInfo prints the endpoint and a config snippet. The token is the one the CLI uses;
+// a dedicated token from Settings → API tokens is better for long-lived agent configs.
+func mcpInfo() error {
+	u := base + "/mcp"
+	tok := envOr("LENS_TOKEN", cfg.tokenFor(base))
+	shown := tok
+	if shown == "" {
+		shown = "<LENS_API_TOKEN>"
+	}
+	type server struct {
+		Type    string            `json:"type"`
+		URL     string            `json:"url"`
+		Headers map[string]string `json:"headers"`
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	enc.Encode(map[string]any{
+		"mcpServers": map[string]server{"lens": {"http", u, map[string]string{"Authorization": "Bearer " + shown}}},
+	})
+	cfgJSON := strings.TrimSpace(buf.String())
+	fmt.Printf("MCP endpoint (Streamable HTTP): %s\n\n", u)
+	fmt.Printf("Client config (Claude Code .mcp.json, Cursor, VS Code and most others accept this shape):\n\n%s\n\n", cfgJSON)
+	fmt.Printf("Claude Code CLI:\n\n  claude mcp add --transport http lens %s --header \"Authorization: Bearer %s\"\n\n", u, shown)
+	if tok == "" {
+		fmt.Println("No token found: run `lens auth login`, or create one under Settings → API tokens.")
+	} else {
+		fmt.Println("This is your CLI token. For a long-lived agent, create a dedicated one under Settings → API tokens.")
+	}
 	return nil
 }
 

@@ -111,6 +111,9 @@ export type HunkRef = { file: string; hunkId: string };
 export type Section = { key: string; id?: number; title: string; body: string; auto: boolean; hunks: HunkRef[] };
 export type Walkthrough = { mode: "authored" | "auto"; sections: Section[]; orphaned: number; remapped: number; viewed: string[] };
 
+export type ProposalSection = { title: string; body?: string; hunks: string[] };
+export type Proposal = { id: number; author: string; rationale?: string; sections: ProposalSection[]; headSha: string; stale: boolean; createdAt: string };
+
 export type Comment = {
   id: number;
   parentId?: number;
@@ -308,6 +311,9 @@ export const api = {
   walkthrough: (id: number, r: Range) => req<Walkthrough>("GET", `/api/prs/${id}/walkthrough${q({ since: r.since })}`),
   saveWalkthrough: (id: number, sections: { id?: number; title: string; body: string; hunks: string[] }[]) =>
     req<Walkthrough>("PUT", `/api/prs/${id}/walkthrough`, { sections }),
+  proposals: (id: number) => req<Proposal[]>("GET", `/api/prs/${id}/walkthrough/proposals`),
+  acceptProposal: (id: number, pid: number) => req<Walkthrough>("POST", `/api/prs/${id}/walkthrough/proposals/${pid}/accept`),
+  dismissProposal: (id: number, pid: number) => req<void>("DELETE", `/api/prs/${id}/walkthrough/proposals/${pid}`),
   setViewed: (id: number, hunks: string[], viewed: boolean) => req<void>("PUT", `/api/prs/${id}/viewed`, { hunks, viewed }),
   markReviewed: (id: number) => req<{ headSha: string }>("POST", `/api/prs/${id}/reviewed`),
 
