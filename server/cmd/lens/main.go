@@ -25,6 +25,7 @@ import (
 	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
 	"github.com/Pedro-Revez-Silva/lens/server/internal/logx"
 	"github.com/Pedro-Revez-Silva/lens/server/internal/media"
+	"github.com/Pedro-Revez-Silva/lens/server/internal/setup"
 	"github.com/Pedro-Revez-Silva/lens/server/internal/storage"
 )
 
@@ -95,8 +96,14 @@ func run() error {
 		Events:        api.NewHub(),
 	}
 
-	if err := configureAuth(ctx, srv, database, addr); err != nil {
-		return err
+	// Without GitHub sign-in, Lens only runs in single-user mode on loopback. On a public
+	// address it serves just /setup and health checks until sign-in is configured.
+	signIn := os.Getenv("LENS_GITHUB_CLIENT_ID") != ""
+	setupOnly := !signIn && !isLoopback(addr)
+	if !setupOnly {
+		if err := configureAuth(ctx, srv, database, addr); err != nil {
+			return err
+		}
 	}
 
 	var store storage.Store
@@ -149,15 +156,33 @@ func run() error {
 	}
 
 	mux := http.NewServeMux()
-	routes := srv.Routes()
-	mux.Handle("/api/", routes)
-	mux.Handle("/media/", routes)
-	mux.Handle("/webhooks/", routes)
-	mux.Handle("/auth/", routes)
-	mux.Handle("/mcp", routes)
-	mux.Handle("/healthz", routes)
-	mux.Handle("/readyz", routes)
-	mux.Handle("/", spa(env("LENS_WEB_DIR", "./web/dist")))
+	mux.Handle("/healthz", srv.Health())
+	mux.Handle("/readyz", srv.Health())
+	if !signIn {
+		sh := &setup.Handler{
+			PublicURL: srv.PublicURL,
+			WebURL:    os.Getenv("LENS_GITHUB_WEB_URL"),
+			APIURL:    os.Getenv("LENS_GITHUB_API_URL"),
+			Token:     os.Getenv("LENS_SETUP_TOKEN"),
+		}
+		mux.Handle("/setup", sh)
+		mux.Handle("/setup/", sh)
+	}
+	if setupOnly {
+		slog.Warn("GitHub sign-in is not configured: serving only /setup and health checks", "addr", addr,
+			"setup", srv.PublicURL+"/setup", "setup_token_set", os.Getenv("LENS_SETUP_TOKEN") != "")
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "Lens is not configured yet: open /setup to create its GitHub App (see docs/self-hosting.md).", http.StatusServiceUnavailable)
+		})
+	} else {
+		routes := srv.Routes()
+		mux.Handle("/api/", routes)
+		mux.Handle("/media/", routes)
+		mux.Handle("/webhooks/", routes)
+		mux.Handle("/auth/", routes)
+		mux.Handle("/mcp", routes)
+		mux.Handle("/", spa(env("LENS_WEB_DIR", "./web/dist")))
+	}
 
 	hs := &http.Server{Addr: addr, Handler: logx.Middleware(mux, logPath), ReadHeaderTimeout: 10 * time.Second}
 	drained := make(chan struct{})
@@ -229,9 +254,6 @@ func configureAuth(ctx context.Context, srv *api.Server, database *sql.DB, addr 
 	clientID := os.Getenv("LENS_GITHUB_CLIENT_ID")
 
 	if clientID == "" {
-		if !isLoopback(addr) {
-			return fmt.Errorf("LENS_ADDR %s is not loopback: configure GitHub sign-in (LENS_GITHUB_CLIENT_ID, LENS_GITHUB_CLIENT_SECRET, LENS_SECRET) before exposing Lens", addr)
-		}
 		a, _ := auth.New(database, strings.Repeat("dev", 11))
 		srv.Auth = a
 		a.DevUser = auth.User{Login: "local"}

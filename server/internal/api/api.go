@@ -119,8 +119,8 @@ func (s *Server) Routes() http.Handler {
 	h("POST /webhooks/github", s.webhook)
 
 	root := http.NewServeMux()
-	root.HandleFunc("GET /healthz", s.healthz)
-	root.HandleFunc("GET /readyz", s.readyz)
+	root.Handle("/healthz", s.Health())
+	root.Handle("/readyz", s.Health())
 	root.HandleFunc("GET /auth/login", s.Auth.Login)
 	root.HandleFunc("GET /auth/callback", s.Auth.Callback)
 	root.HandleFunc("POST /auth/logout", s.Auth.Logout)

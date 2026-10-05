@@ -9,6 +9,14 @@ import (
 	"github.com/Pedro-Revez-Silva/lens/server/internal/storage"
 )
 
+// Health serves GET /healthz and /readyz. They need no authentication.
+func (s *Server) Health() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.healthz)
+	mux.HandleFunc("GET /readyz", s.readyz)
+	return mux
+}
+
 // healthz is liveness only: the process is up and serving. It touches nothing else, so a
 // slow database or object store never gets a healthy container restarted.
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
