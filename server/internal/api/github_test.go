@@ -193,6 +193,22 @@ func TestGitHubReviewFlow(t *testing.T) {
 		t.Fatalf("approval not reflected: %+v", st.Reviewers)
 	}
 
+	// Auto-merge: enabled with the reviewed head pinned, visible in status, disabled again.
+	var am gh.AutoMerge
+	if code := author.do("PUT", base+"/auto-merge", map[string]any{"enabled": true, "method": "squash"}, &am); code != 200 || !am.Enabled || am.Method != "SQUASH" || am.EnabledBy != "author" {
+		t.Fatalf("enable auto-merge: %d %+v", code, am)
+	}
+	author.do("GET", base+"/status", nil, &st)
+	if st.AutoMerge == nil || !st.AutoMerge.Enabled {
+		t.Fatalf("auto-merge not in status: %+v", st.AutoMerge)
+	}
+	if code := author.do("PUT", base+"/auto-merge", map[string]any{"enabled": false}, &am); code != 200 || am.Enabled {
+		t.Fatalf("disable auto-merge: %d %+v", code, am)
+	}
+	if code := rev.do("PUT", base+"/auto-merge", map[string]any{"enabled": true, "method": "bogus"}, nil); code != 400 {
+		t.Fatalf("bad method = %d", code)
+	}
+
 	// Merge pins the reviewed head; a mismatch is refused by GitHub.
 	fake.SetHead("somethingnewer")
 	if code := author.do("POST", base+"/merge", map[string]any{"method": "squash"}, nil); code != 409 {

@@ -226,6 +226,27 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/graphql":
 		q, _ := in["query"].(string)
 		vars, _ := in["variables"].(map[string]any)
+		if strings.Contains(q, "AutoMerge(input") {
+			var n int
+			fmt.Sscanf(vars["id"].(string), "PR_%d", &n)
+			if strings.Contains(q, "enablePullRequestAutoMerge") {
+				if vars["h"] != f.headSHA {
+					send(map[string]any{"errors": []any{map[string]any{"message": "Expected head OID does not match"}}})
+					return
+				}
+				f.prs[n]["auto_merge"] = map[string]any{"mergeMethod": vars["m"], "commitHeadline": vars["t"], "enabledBy": map[string]any{"login": login}}
+			} else {
+				delete(f.prs[n], "auto_merge")
+			}
+			send(map[string]any{"data": map[string]any{}})
+			return
+		}
+		if strings.Contains(q, "autoMergeRequest{") {
+			n := int(vars["n"].(float64))
+			am := f.prs[n]["auto_merge"]
+			send(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"autoMergeRequest": am}}}})
+			return
+		}
 		if strings.Contains(q, "PullRequestReadyForReview") || strings.Contains(q, "convertPullRequestToDraft") {
 			var n int
 			fmt.Sscanf(vars["id"].(string), "PR_%d", &n)

@@ -11,7 +11,7 @@ Each goal is done when its acceptance criteria pass in automated tests
 | 3 | PR metadata: reviewers, assignees, labels, draft | done |
 | 4 | Inbox | done |
 | 5 | Full comment sync and suggested changes | done |
-| 6 | Auto-merge | |
+| 6 | Auto-merge | done |
 | 7 | Viewed-file sync with GitHub | |
 | 8 | Stacked PRs | |
 | 9 | Moved-code detection | |

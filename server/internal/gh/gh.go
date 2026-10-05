@@ -738,3 +738,66 @@ func (c *Client) CommitFiles(ctx context.Context, owner, repo, branch, expectedH
 	}
 	return sha, nil
 }
+
+type AutoMerge struct {
+	Enabled     bool   `json:"enabled"`
+	Method      string `json:"method,omitempty"` // MERGE | SQUASH | REBASE
+	EnabledBy   string `json:"enabledBy,omitempty"`
+	CommitTitle string `json:"commitTitle,omitempty"`
+}
+
+func (c *Client) prNode(ctx context.Context, owner, repo string, number int) (string, error) {
+	p, _, err := c.c.PullRequests.Get(ctx, owner, repo, number)
+	if err != nil {
+		return "", err
+	}
+	return p.GetNodeID(), nil
+}
+
+func (c *Client) AutoMergeState(ctx context.Context, owner, repo string, number int) (AutoMerge, error) {
+	var res struct {
+		Repository struct {
+			PullRequest struct {
+				AutoMergeRequest *struct {
+					MergeMethod    string
+					CommitHeadline string
+					EnabledBy      struct{ Login string }
+				}
+			}
+		}
+	}
+	err := c.graphql(ctx, `query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){
+	  autoMergeRequest{mergeMethod commitHeadline enabledBy{login}}}}}`, map[string]any{"o": owner, "r": repo, "n": number}, &res)
+	if err != nil {
+		return AutoMerge{}, err
+	}
+	a := res.Repository.PullRequest.AutoMergeRequest
+	if a == nil {
+		return AutoMerge{}, nil
+	}
+	return AutoMerge{Enabled: true, Method: a.MergeMethod, EnabledBy: a.EnabledBy.Login, CommitTitle: a.CommitHeadline}, nil
+}
+
+// EnableAutoMerge asks GitHub to merge once requirements pass. expectedHead pins the
+// reviewed commit, like Merge does.
+func (c *Client) EnableAutoMerge(ctx context.Context, owner, repo string, number int, method, title, expectedHead string) error {
+	id, err := c.prNode(ctx, owner, repo, number)
+	if err != nil {
+		return err
+	}
+	vars := map[string]any{"id": id, "m": strings.ToUpper(method), "h": expectedHead}
+	q := `mutation($id:ID!,$m:PullRequestMergeMethod!,$h:GitObjectID){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:$m,expectedHeadOid:$h}){clientMutationId}}`
+	if title != "" {
+		vars["t"] = title
+		q = `mutation($id:ID!,$m:PullRequestMergeMethod!,$h:GitObjectID,$t:String){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:$m,expectedHeadOid:$h,commitHeadline:$t}){clientMutationId}}`
+	}
+	return c.graphql(ctx, q, vars, nil)
+}
+
+func (c *Client) DisableAutoMerge(ctx context.Context, owner, repo string, number int) error {
+	id, err := c.prNode(ctx, owner, repo, number)
+	if err != nil {
+		return err
+	}
+	return c.graphql(ctx, `mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){clientMutationId}}`, map[string]any{"id": id}, nil)
+}

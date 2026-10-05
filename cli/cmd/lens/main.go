@@ -32,7 +32,7 @@ Usage:
   lens pr comment <id> -body B [-file F -line N] [-reply-to C] [-pending]
   lens pr review <id> -approve | -request-changes | -comment [-body B]
   lens pr status <id>                       reviews, checks and merge blockers
-  lens pr merge <id> [-method squash|merge|rebase]
+  lens pr merge <id> [-method squash|merge|rebase] [-auto | -disable-auto]
   lens media add <id> <file>... [-title T]  upload videos, images or HTML
   lens diagram add <id> <steps.json>        add an animated diagram ({"title":..., "steps":[...]})
   lens repo add <owner/repo | url | path>
@@ -455,7 +455,25 @@ func prMerge(args []string) error {
 	}
 	fs := flag.NewFlagSet("pr merge", flag.ExitOnError)
 	method := fs.String("method", "squash", "squash | merge | rebase")
+	auto := fs.Bool("auto", false, "let GitHub merge once requirements pass")
+	noAuto := fs.Bool("disable-auto", false, "turn auto-merge off")
 	fs.Parse(rest)
+	if *auto || *noAuto {
+		var am struct {
+			Enabled   bool   `json:"enabled"`
+			Method    string `json:"method"`
+			EnabledBy string `json:"enabledBy"`
+		}
+		if err := call("PUT", "/api/prs/"+id+"/auto-merge", map[string]any{"enabled": *auto, "method": *method}, &am); err != nil {
+			return err
+		}
+		if am.Enabled {
+			fmt.Printf("Auto-merge (%s) enabled; GitHub merges when reviews and checks pass\n", strings.ToLower(am.Method))
+		} else {
+			fmt.Println("Auto-merge disabled")
+		}
+		return nil
+	}
 	var out struct {
 		SHA string `json:"sha"`
 	}

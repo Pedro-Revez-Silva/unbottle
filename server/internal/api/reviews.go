@@ -236,6 +236,7 @@ type Status struct {
 		Pending int `json:"pending"`
 	} `json:"checkSummary"`
 	Merge      *gh.MergeInfo `json:"merge,omitempty"`
+	AutoMerge  *gh.AutoMerge `json:"autoMerge,omitempty"`
 	CanMerge   bool          `json:"canMerge"`
 	Blockers   []string      `json:"blockers"`
 	Unresolved int           `json:"unresolved"`
@@ -332,6 +333,9 @@ func (s *Server) status(ctx context.Context, p PR, repo Repo) (Status, error) {
 		if p.GitHubNumber > 0 && p.State == "open" {
 			if mi, err := s.ghc(ctx, repo).MergeInfo(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber); err == nil {
 				st.Merge = &mi
+			}
+			if am, err := s.ghc(ctx, repo).AutoMergeState(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber); err == nil {
+				st.AutoMerge = &am
 			}
 		}
 	}
@@ -451,4 +455,47 @@ func (s *Server) setPRState(ctx context.Context, p PR, repo Repo, state string) 
 		return s.ghc(ctx, repo).SetState(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, state)
 	}
 	return nil
+}
+
+// setAutoMerge enables (with a method) or disables GitHub auto-merge as the caller.
+func (s *Server) setAutoMerge(w http.ResponseWriter, r *http.Request) error {
+	p, repo, err := s.prFromPath(r)
+	if err != nil {
+		return err
+	}
+	var in struct {
+		Enabled bool   `json:"enabled"`
+		Method  string `json:"method"`
+		Title   string `json:"title"`
+	}
+	if err := decode(r, &in); err != nil {
+		return err
+	}
+	c := s.ghc(r.Context(), repo)
+	if c == nil || p.GitHubNumber == 0 {
+		return errf(400, "PR isn't on GitHub")
+	}
+	if in.Enabled {
+		if in.Method == "" {
+			in.Method = "squash"
+		}
+		if in.Method != "merge" && in.Method != "squash" && in.Method != "rebase" {
+			return errf(400, "method must be merge, squash or rebase")
+		}
+		if in.Method == "squash" && in.Title == "" {
+			in.Title = fmt.Sprintf("%s (#%d)", p.Title, p.GitHubNumber)
+		}
+		if err := c.EnableAutoMerge(r.Context(), repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, in.Method, in.Title, p.HeadSHA); err != nil {
+			// GitHub refuses when auto-merge isn't allowed on the repo, or the PR is already mergeable.
+			return errf(422, "%v", err)
+		}
+	} else if err := c.DisableAutoMerge(r.Context(), repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber); err != nil {
+		return errf(422, "%v", err)
+	}
+	am, err := c.AutoMergeState(r.Context(), repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
+	if err != nil {
+		return err
+	}
+	s.Events.Publish(Event{Type: "status", PR: p.ID})
+	return ok(w, am)
 }

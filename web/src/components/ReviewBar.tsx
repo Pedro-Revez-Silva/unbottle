@@ -35,7 +35,7 @@ export function ReviewBar({ pr, me, comments }: { pr: PR; me: string; comments: 
       )}
       {pr.state === "open" && pr.githubNumber > 0 && (
         <button className={st?.canMerge && !st.blockers.length ? "merge-btn" : ""} onClick={() => setOpen(open === "merge" ? null : "merge")}>
-          Merge…
+          {st?.autoMerge?.enabled ? "Auto-merge on ⏱" : "Merge…"}
         </button>
       )}
       {pr.state === "merged" && <span className="state state-merged">Merged</span>}
@@ -146,6 +146,11 @@ function MergePopover({ pr, st, onDone }: { pr: PR; st: Status; onDone: () => vo
     },
   });
   const update = useMutation({ mutationFn: () => api.updateBranch(pr.id) });
+  const auto = useMutation({
+    mutationFn: (enabled: boolean) => api.setAutoMerge(pr.id, enabled, method, method === "squash" ? title : undefined),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["status", pr.id] }),
+  });
+  const am = st.autoMerge;
   const behind = st.merge?.mergeableState === "behind";
   return (
     <div className="popover merge-pop">
@@ -174,6 +179,26 @@ function MergePopover({ pr, st, onDone }: { pr: PR; st: Status; onDone: () => vo
         ))}
       </div>
       {method === "squash" && <input value={title} onChange={(e) => setTitle(e.target.value)} />}
+      {am?.enabled ? (
+        <div className="auto-merge on">
+          <span>
+            Auto-merge ({am.method?.toLowerCase()}) enabled by @{am.enabledBy}. GitHub merges when reviews and checks pass.
+          </span>
+          <button className="link danger" disabled={auto.isPending} onClick={() => auto.mutate(false)}>
+            Disable
+          </button>
+        </div>
+      ) : (
+        st.blockers.length > 0 && (
+          <div className="auto-merge">
+            <span className="small">Not ready yet? Let GitHub merge it when requirements are met.</span>
+            <button className="small" disabled={auto.isPending} onClick={() => auto.mutate(true)}>
+              Enable auto-merge
+            </button>
+          </div>
+        )
+      )}
+      {auto.error && <p className="warn small">{auto.error.message}</p>}
       <div className="row-end">
         <span className="muted small spacer">Merges exactly {st.headSha.slice(0, 7)}, the head you reviewed.</span>
         <button className={st.blockers.length ? "danger-btn" : "primary"} disabled={!st.canMerge || merge.isPending} onClick={() => merge.mutate()}>

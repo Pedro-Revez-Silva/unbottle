@@ -153,6 +153,7 @@ export type Status = {
   checksError?: string;
   checkSummary: { total: number; passed: number; failed: number; pending: number };
   merge?: { mergeable: boolean | null; mergeableState: string; draft: boolean; merged: boolean; state: string; headSha: string };
+  autoMerge?: { enabled: boolean; method?: string; enabledBy?: string; commitTitle?: string };
   canMerge: boolean;
   blockers: string[];
   unresolved: number;
@@ -286,6 +287,8 @@ export const api = {
   status: (id: number) => req<Status>("GET", `/api/prs/${id}/status`),
   merge: (id: number, method: "merge" | "squash" | "rebase", title?: string, message?: string) =>
     req<{ sha: string }>("POST", `/api/prs/${id}/merge`, { method, title, message }),
+  setAutoMerge: (id: number, enabled: boolean, method?: string, title?: string) =>
+    req<{ enabled: boolean; method?: string; enabledBy?: string }>("PUT", `/api/prs/${id}/auto-merge`, { enabled, method, title }),
   updateBranch: (id: number) => req<{ status: string }>("POST", `/api/prs/${id}/update-branch`),
   syncComments: (id: number) => req<{ imported: number }>("POST", `/api/prs/${id}/sync-comments`),
 
