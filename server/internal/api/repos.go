@@ -67,13 +67,19 @@ func (s *Server) listRepos(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer rows.Close()
+	readable, err := s.readableRepoIDs(r.Context())
+	if err != nil {
+		return err
+	}
 	out := []Repo{}
 	for rows.Next() {
 		var x Repo
 		if err := rows.Scan(&x.ID, &x.Name, &x.Source, &x.GitHubOwner, &x.GitHubRepo, &x.LastFetched); err != nil {
 			return err
 		}
-		out = append(out, x)
+		if readable == nil || readable[x.ID] {
+			out = append(out, x)
+		}
 	}
 	return ok(w, out)
 }
@@ -99,6 +105,10 @@ func (s *Server) addRepo(w http.ResponseWriter, r *http.Request) error {
 		owner, name = parts[0], parts[1]
 		src = "https://github.com/" + owner + "/" + name + ".git"
 	} else {
+		if s.Auth.Enabled() {
+			// Local paths would expose the server's filesystem to every signed-in user.
+			return errf(400, "with GitHub sign-in enabled, add repositories as owner/repo or a GitHub URL")
+		}
 		abs, err := filepath.Abs(expandHome(src))
 		if err != nil {
 			return errf(400, "invalid path")
@@ -120,6 +130,11 @@ func (s *Server) addRepo(w http.ResponseWriter, r *http.Request) error {
 	}
 	if !repoName.MatchString(in.Name) {
 		return errf(400, "name must match %s", repoName)
+	}
+	if owner != "" {
+		if err := s.canWrite(r.Context(), Repo{GitHubOwner: owner, GitHubRepo: name}); err != nil {
+			return err
+		}
 	}
 	res, err := s.DB.ExecContext(r.Context(), `INSERT INTO repos(name, source, github_owner, github_repo) VALUES(?,?,?,?)`, in.Name, src, owner, nameIf(owner, name))
 	if err != nil {
@@ -183,7 +198,13 @@ func (s *Server) repoByPath(r *http.Request) (Repo, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return repo, errf(404, "repo not found")
 	}
-	return repo, err
+	if err != nil {
+		return repo, err
+	}
+	if r.Method == http.MethodGet || strings.HasSuffix(r.URL.Path, "/fetch") || strings.HasSuffix(r.URL.Path, "/import") {
+		return repo, s.canRead(r.Context(), repo)
+	}
+	return repo, s.canWrite(r.Context(), repo)
 }
 
 func (s *Server) fetchRepo(w http.ResponseWriter, r *http.Request) error {

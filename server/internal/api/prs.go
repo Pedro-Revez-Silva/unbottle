@@ -70,16 +70,45 @@ func (s *Server) loadPR(ctx context.Context, id int64) (PR, Repo, error) {
 	return p, repo, err
 }
 
+// prFromPath loads the PR named in the URL, hiding it from users who can't read its repo
+// on GitHub and requiring write access for anything but reads.
 func (s *Server) prFromPath(r *http.Request) (PR, Repo, error) {
 	id, err := pathID(r, "id")
 	if err != nil {
 		return PR{}, Repo{}, err
 	}
-	return s.loadPR(r.Context(), id)
+	p, repo, err := s.loadPR(r.Context(), id)
+	if err != nil {
+		return p, repo, err
+	}
+	if err := s.authorize(r, repo); err != nil {
+		if isHTTP(err, 404) {
+			return PR{}, Repo{}, errf(404, "PR not found")
+		}
+		return PR{}, Repo{}, err
+	}
+	return p, repo, nil
+}
+
+// authorize: reads need read access. Writes need write access, except review actions
+// (comments, reviews, viewed state), which GitHub allows anyone who can read the repo.
+func (s *Server) authorize(r *http.Request, repo Repo) error {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return s.canRead(r.Context(), repo)
+	}
+	switch tail := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]; tail {
+	case "comments", "reviews", "viewed", "reviewed", "sync-comments", "refresh":
+		return s.canRead(r.Context(), repo)
+	}
+	return s.canWrite(r.Context(), repo)
 }
 
 func (s *Server) listPRs(w http.ResponseWriter, r *http.Request) error {
-	q := `SELECT ` + prCols + `,
+	readable, err := s.readableRepoIDs(r.Context())
+	if err != nil {
+		return err
+	}
+	q := `SELECT ` + prCols + `, p.repo_id,
 		(SELECT COUNT(*) FROM comments c WHERE c.pr_id=p.id),
 		(SELECT COUNT(*) FROM media m WHERE m.pr_id=p.id)
 		FROM prs p JOIN repos r ON r.id=p.repo_id`
@@ -105,9 +134,13 @@ func (s *Server) listPRs(w http.ResponseWriter, r *http.Request) error {
 	out := []PR{}
 	for rows.Next() {
 		var p PR
+		var repoID int64
 		st := &PRStats{}
-		if err := rows.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &st.Comments, &st.Media); err != nil {
+		if err := rows.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &repoID, &st.Comments, &st.Media); err != nil {
 			return err
+		}
+		if readable != nil && !readable[repoID] {
+			continue
 		}
 		p.Stats = st
 		p.Body = ""
@@ -135,6 +168,9 @@ func (s *Server) createPR(w http.ResponseWriter, r *http.Request) error {
 	repo, err := s.loadRepo(r.Context(), "name=?", in.Repo)
 	if err != nil {
 		return errf(404, "repo %q not found", in.Repo)
+	}
+	if err := s.canWrite(r.Context(), repo); err != nil {
+		return err
 	}
 	if in.BaseRef == "" {
 		in.BaseRef = "main"
@@ -246,11 +282,11 @@ func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) refreshPR(w http.ResponseWriter, r *http.Request) error {
-	id, err := pathID(r, "id")
+	p, _, err := s.prFromPath(r)
 	if err != nil {
 		return err
 	}
-	changed, err := s.refresh(r.Context(), id, true)
+	changed, err := s.refresh(r.Context(), p.ID, true)
 	if err != nil {
 		return err
 	}
@@ -309,10 +345,11 @@ func (s *Server) refresh(ctx context.Context, id int64, doFetch bool) (bool, err
 }
 
 func (s *Server) publishPR(w http.ResponseWriter, r *http.Request) error {
-	id, err := pathID(r, "id")
+	pr, _, err := s.prFromPath(r)
 	if err != nil {
 		return err
 	}
+	id := pr.ID
 	var in struct {
 		Draft bool `json:"draft"`
 	}

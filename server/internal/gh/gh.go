@@ -510,3 +510,22 @@ func (c *Client) SetState(ctx context.Context, owner, repo string, number int, s
 	_, _, err := c.c.PullRequests.Edit(ctx, owner, repo, number, &github.PullRequest{State: &state})
 	return err
 }
+
+// RepoPermission returns the authenticated user's highest permission on a repository
+// (admin, maintain, write, triage, read). A 404 means the user can't see it.
+func (c *Client) RepoPermission(ctx context.Context, owner, repo string) (string, error) {
+	r, _, err := c.c.Repositories.Get(ctx, owner, repo)
+	if err != nil {
+		return "", err
+	}
+	p := r.GetPermissions()
+	for _, level := range []string{"admin", "maintain", "push", "triage", "pull"} {
+		if p[level] {
+			return level, nil
+		}
+	}
+	if r.GetPrivate() {
+		return "", nil
+	}
+	return "pull", nil
+}

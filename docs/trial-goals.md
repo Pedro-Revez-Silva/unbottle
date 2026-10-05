@@ -7,7 +7,7 @@ Each goal is done when its acceptance criteria pass in automated tests
 | # | Goal | Status |
 |---|---|---|
 | 1 | GitHub authentication | done |
-| 2 | Per-user access control | |
+| 2 | Per-user access control | done |
 | 3 | PR metadata: reviewers, assignees, labels, draft | |
 | 4 | Inbox | |
 | 5 | Full comment sync and suggested changes | |

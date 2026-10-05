@@ -12,12 +12,20 @@ import (
 // comments or media processing land.
 type Hub struct {
 	mu   sync.Mutex
-	subs map[chan []byte]string // channel -> user
+	subs map[chan []byte]*sub
 	// User resolves the subscriber identity, so private events (draft comments) reach only their author.
 	User func(*http.Request) string
+	// CanSee reports whether the subscriber may learn about a PR; events for PRs in repos
+	// they can't read are dropped. Nil allows everything.
+	CanSee func(r *http.Request) func(prID int64) bool
 }
 
-func NewHub() *Hub { return &Hub{subs: map[chan []byte]string{}} }
+type sub struct {
+	user string
+	see  func(int64) bool
+}
+
+func NewHub() *Hub { return &Hub{subs: map[chan []byte]*sub{}} }
 
 type Event struct {
 	Type string `json:"type"` // pr | comments | media | walkthrough | repos
@@ -25,20 +33,22 @@ type Event struct {
 }
 
 func (h *Hub) Publish(e Event) {
-	b, _ := json.Marshal(e)
-	h.send(b, "")
+	h.send(e, "")
 }
 
 func (h *Hub) PublishTo(user string, e Event) {
-	b, _ := json.Marshal(e)
-	h.send(b, user)
+	h.send(e, user)
 }
 
-func (h *Hub) send(b []byte, user string) {
+func (h *Hub) send(e Event, user string) {
+	b, _ := json.Marshal(e)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for ch, u := range h.subs {
-		if user != "" && u != user {
+	for ch, sb := range h.subs {
+		if user != "" && sb.user != user {
+			continue
+		}
+		if e.PR != 0 && sb.see != nil && !sb.see(e.PR) {
 			continue
 		}
 		select {
@@ -58,12 +68,15 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
 	ch := make(chan []byte, 32)
-	h.mu.Lock()
-	user := ""
+	sb := &sub{}
 	if h.User != nil {
-		user = h.User(r)
+		sb.user = h.User(r)
 	}
-	h.subs[ch] = user
+	if h.CanSee != nil {
+		sb.see = h.CanSee(r)
+	}
+	h.mu.Lock()
+	h.subs[ch] = sb
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()

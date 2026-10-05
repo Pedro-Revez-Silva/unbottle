@@ -34,12 +34,14 @@ type Server struct {
 
 	mirrors sync.Map // repo name -> *gitx.Mirror
 	checks  checksCache
+	perms   permCache
 }
 
 // Routes returns the full HTTP surface. Everything under /api and /media requires a
 // signed-in user; /auth and /webhooks authenticate on their own terms.
 func (s *Server) Routes() http.Handler {
 	s.Events.User = s.user
+	s.Events.CanSee = s.prVisibility
 	mux := http.NewServeMux()
 	h := func(pattern string, fn func(w http.ResponseWriter, r *http.Request) error) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {

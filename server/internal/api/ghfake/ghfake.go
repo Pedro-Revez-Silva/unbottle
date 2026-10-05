@@ -64,6 +64,21 @@ type Fake struct {
 	actors    []string
 	// defaultLogin is who the fake consent screen signs in when no ?login= is given.
 	defaultLogin string
+	// perms maps "owner/repo" -> login -> permission; unlisted users get write.
+	perms map[string]map[string]string
+}
+
+// SetPermission sets a user's access to a repo: admin, push, triage, pull or "" (none: 404).
+func (f *Fake) SetPermission(repo, login, perm string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.perms == nil {
+		f.perms = map[string]map[string]string{}
+	}
+	if f.perms[repo] == nil {
+		f.perms[repo] = map[string]string{}
+	}
+	f.perms[repo][login] = perm
 }
 
 func (f *Fake) SetDefaultLogin(l string) { f.mu.Lock(); f.defaultLogin = l; f.mu.Unlock() }
@@ -251,6 +266,26 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		send(c)
 	case len(parts) == 6 && parts[3] == "issues" && parts[5] == "comments":
 		send(f.icomments)
+	case r.Method == "GET" && len(parts) == 3 && parts[0] == "repos":
+		perm := "push"
+		if m, ok := f.perms[parts[1]+"/"+parts[2]]; ok {
+			if p, ok := m[login]; ok {
+				perm = p
+			}
+		}
+		if perm == "" {
+			w.WriteHeader(404)
+			send(map[string]any{"message": "Not Found"})
+			return
+		}
+		ps := map[string]bool{}
+		for _, l := range []string{"pull", "triage", "push", "maintain", "admin"} {
+			ps[l] = true
+			if l == perm {
+				break
+			}
+		}
+		send(map[string]any{"name": parts[2], "full_name": parts[1] + "/" + parts[2], "private": true, "permissions": ps})
 	case len(parts) == 6 && parts[5] == "check-runs":
 		send(map[string]any{"total_count": 2, "check_runs": []any{
 			map[string]any{"id": 1, "name": "build", "status": "completed", "conclusion": "success", "html_url": "https://ci/1", "output": map[string]any{}},

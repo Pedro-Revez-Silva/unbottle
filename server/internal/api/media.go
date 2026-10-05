@@ -313,10 +313,27 @@ func (s *Server) createDiagram(w http.ResponseWriter, r *http.Request) error {
 	return writeJSON(w, http.StatusCreated, ms[0])
 }
 
-func (s *Server) mediaPR(ctx context.Context, mid int64) (int64, error) {
+// mediaPR resolves a media item's PR and applies the same access rules as the PR itself.
+func (s *Server) mediaPR(r *http.Request, mid int64) (int64, error) {
 	var prID int64
-	err := s.DB.QueryRowContext(ctx, `SELECT pr_id FROM media WHERE id=?`, mid).Scan(&prID)
-	return prID, err
+	if err := s.DB.QueryRowContext(r.Context(), `SELECT pr_id FROM media WHERE id=?`, mid).Scan(&prID); err != nil {
+		return 0, err
+	}
+	return prID, s.authorizePR(r, prID)
+}
+
+func (s *Server) authorizePR(r *http.Request, prID int64) error {
+	_, repo, err := s.loadPR(r.Context(), prID)
+	if err != nil {
+		return err
+	}
+	if err := s.authorize(r, repo); err != nil {
+		if isHTTP(err, 404) {
+			return errf(404, "not found")
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *Server) updateMedia(w http.ResponseWriter, r *http.Request) error {
@@ -324,7 +341,7 @@ func (s *Server) updateMedia(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	prID, err := s.mediaPR(r.Context(), mid)
+	prID, err := s.mediaPR(r, mid)
 	if err != nil {
 		return err
 	}
@@ -359,7 +376,7 @@ func (s *Server) deleteMedia(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	prID, err := s.mediaPR(r.Context(), mid)
+	prID, err := s.mediaPR(r, mid)
 	if err != nil {
 		return err
 	}
@@ -377,7 +394,7 @@ func (s *Server) putChapters(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	prID, err := s.mediaPR(r.Context(), mid)
+	prID, err := s.mediaPR(r, mid)
 	if err != nil {
 		return err
 	}
@@ -427,6 +444,10 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	var key, poster, ct, kind string
 	if err := s.DB.QueryRowContext(r.Context(), `SELECT object_key, poster_key, content_type, kind FROM media WHERE id=?`, mid).Scan(&key, &poster, &ct, &kind); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if _, err := s.mediaPR(r, mid); err != nil {
 		writeErr(w, err)
 		return
 	}

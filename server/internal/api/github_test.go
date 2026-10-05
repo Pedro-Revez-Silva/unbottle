@@ -88,12 +88,11 @@ func TestGitHubReviewFlow(t *testing.T) {
 	author := client{t, ts.URL, signIn(t, ts, "author")}
 	rev := client{t, ts.URL, signIn(t, ts, "reviewer")}
 
-	// Register a local repo and link it to the fake GitHub repo.
-	var repo Repo
-	if code := author.do("POST", "/api/repos", map[string]string{"source": src}, &repo); code != 201 {
-		t.Fatalf("add repo: %d", code)
+	// A GitHub-linked repo whose mirror source is the local fixture.
+	repo := Repo{Name: "r"}
+	if _, err := database.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src); err != nil {
+		t.Fatal(err)
 	}
-	database.Exec(`UPDATE repos SET github_owner='o', github_repo='r'`)
 
 	var pr PR
 	if code := author.do("POST", "/api/prs", map[string]any{"repo": repo.Name, "title": "Feat", "baseRef": "main", "headRef": "feat", "publish": true}, &pr); code != 201 {
@@ -409,5 +408,84 @@ func TestAuth(t *testing.T) {
 	resp, _ = noFollow.Get(ts.URL + "/auth/callback?code=code-alice&state=" + url.QueryEscape(authz.Query().Get("state")))
 	if resp.Header.Get("Location") != "/" {
 		t.Fatalf("open redirect: %s", resp.Header.Get("Location"))
+	}
+}
+
+func TestAccessControl(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	os.MkdirAll(src, 0o755)
+	run(t, src, "git", "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(src, "a.go"), []byte("package a\n"), 0o644)
+	run(t, src, "git", "add", "-A")
+	run(t, src, "git", "commit", "-qm", "init")
+	run(t, src, "git", "checkout", "-qb", "feat")
+	os.WriteFile(filepath.Join(src, "a.go"), []byte("package a\n\nvar secret = 1\n"), 0o644)
+	run(t, src, "git", "commit", "-qam", "feat")
+
+	fake := ghfake.New(run(t, src, "git", "rev-parse", "HEAD"))
+	fake.SetPermission("o/r", "outsider", "")
+	fake.SetPermission("o/r", "reader", "pull")
+	ts, srv := newAuthServer(t, tmp, fake)
+	owner := client{t, ts.URL, signIn(t, ts, "owner")}
+	outsider := client{t, ts.URL, signIn(t, ts, "outsider")}
+	reader := client{t, ts.URL, signIn(t, ts, "reader")}
+
+	// Local paths can't be registered once sign-in is on.
+	if code := owner.do("POST", "/api/repos", map[string]string{"source": src}, nil); code != 400 {
+		t.Fatalf("local path accepted with sign-in: %d", code)
+	}
+	// Set up a GitHub-linked repo directly (the mirror source is the local fixture).
+	if _, err := srv.DB.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src); err != nil {
+		t.Fatal(err)
+	}
+	var pr PR
+	if code := owner.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "Feat", "baseRef": "main", "headRef": "feat"}, &pr); code != 201 {
+		t.Fatalf("owner create PR: %d", code)
+	}
+	base := fmt.Sprintf("/api/prs/%d", pr.ID)
+
+	// Outsiders can't see the repo, the PR, its diff, its agent context or its media.
+	var repos []Repo
+	outsider.do("GET", "/api/repos", nil, &repos)
+	var prs []PR
+	outsider.do("GET", "/api/prs?state=all", nil, &prs)
+	if len(repos) != 0 || len(prs) != 0 {
+		t.Fatalf("outsider sees repos=%d prs=%d", len(repos), len(prs))
+	}
+	for _, path := range []string{base, base + "/diff", base + "/agent-context?format=markdown", base + "/comments", base + "/walkthrough", "/api/repos/r/branches"} {
+		if code := outsider.do("GET", path, nil, nil); code != 404 {
+			t.Fatalf("outsider GET %s = %d, want 404", path, code)
+		}
+	}
+	if code := outsider.do("POST", base+"/comments", map[string]string{"body": "hi"}, nil); code != 404 {
+		t.Fatalf("outsider comment = %d", code)
+	}
+
+	// Readers can read and review but not change the PR or merge.
+	reader.do("GET", "/api/prs?state=all", nil, &prs)
+	if len(prs) != 1 {
+		t.Fatalf("reader sees %d PRs", len(prs))
+	}
+	if code := reader.do("GET", base+"/diff", nil, nil); code != 200 {
+		t.Fatalf("reader diff = %d", code)
+	}
+	if code := reader.do("POST", base+"/comments", map[string]string{"body": "looks good"}, nil); code != 201 {
+		t.Fatalf("reader comment = %d", code)
+	}
+	if code := reader.do("PATCH", base, map[string]string{"title": "hijacked"}, nil); code != 403 {
+		t.Fatalf("reader edit PR = %d, want 403", code)
+	}
+	if code := reader.do("PUT", base+"/walkthrough", map[string]any{"sections": []any{}}, nil); code != 403 {
+		t.Fatalf("reader edit walkthrough = %d, want 403", code)
+	}
+	if code := reader.do("POST", base+"/merge", map[string]string{"method": "squash"}, nil); code != 403 {
+		t.Fatalf("reader merge = %d, want 403", code)
+	}
+	if code := reader.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "x", "headRef": "feat"}, nil); code != 403 {
+		t.Fatalf("reader create PR = %d, want 403", code)
 	}
 }

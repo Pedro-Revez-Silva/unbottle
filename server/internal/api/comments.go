@@ -209,6 +209,10 @@ func (s *Server) updateComment(w http.ResponseWriter, r *http.Request) error {
 	}
 	var prID int64
 	s.DB.QueryRowContext(r.Context(), `SELECT pr_id FROM comments WHERE id=?`, id).Scan(&prID)
+	// Editing and resolving are review actions: read access is enough, as on GitHub.
+	if err := s.authorizeReview(r, prID); err != nil {
+		return err
+	}
 	if in.Body != nil {
 		if c.Author != s.user(r) {
 			return errf(403, "only the author can edit a comment")
@@ -258,11 +262,14 @@ func (s *Server) deleteComment(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	var prID int64
+	s.DB.QueryRowContext(r.Context(), `SELECT pr_id FROM comments WHERE id=?`, id).Scan(&prID)
+	if err := s.authorizeReview(r, prID); err != nil {
+		return err
+	}
 	if !c.Pending || c.Author != s.user(r) {
 		return errf(409, "only your own pending comments can be deleted")
 	}
-	var prID int64
-	s.DB.QueryRowContext(r.Context(), `SELECT pr_id FROM comments WHERE id=?`, id).Scan(&prID)
 	if _, err := s.DB.ExecContext(r.Context(), `DELETE FROM comments WHERE id=?`, id); err != nil {
 		return err
 	}
@@ -354,4 +361,15 @@ func (s *Server) lookupThread(ctx context.Context, prID, githubID int64) string 
 		}
 	}
 	return ""
+}
+
+func (s *Server) authorizeReview(r *http.Request, prID int64) error {
+	_, repo, err := s.loadPR(r.Context(), prID)
+	if err != nil {
+		return err
+	}
+	if err := s.canRead(r.Context(), repo); err != nil {
+		return errf(404, "not found")
+	}
+	return nil
 }
