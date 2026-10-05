@@ -117,6 +117,7 @@ func run() error {
 	mux.Handle("/media/", routes)
 	mux.Handle("/webhooks/", routes)
 	mux.Handle("/auth/", routes)
+	mux.Handle("/mcp", routes)
 	mux.Handle("/", spa(env("LENS_WEB_DIR", "./web/dist")))
 
 	hs := &http.Server{Addr: addr, Handler: logRequests(mux), ReadHeaderTimeout: 10 * time.Second}

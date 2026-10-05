@@ -105,6 +105,18 @@ var migrations = []string{
 	   INSERT INTO transcript_fts(transcript_fts, rowid, text) VALUES ('delete', old.id, old.text);
 	   INSERT INTO transcript_fts(rowid, text) VALUES (new.id, new.text);
 	 END;`,
+	// 7: walkthroughs proposed by agents (or people) for the author to accept or dismiss.
+	// sections is JSON: [{"title","body","hunks":[hunk IDs]}].
+	`CREATE TABLE IF NOT EXISTS walkthrough_proposals (
+	   id          INTEGER PRIMARY KEY,
+	   pr_id       INTEGER NOT NULL REFERENCES prs(id) ON DELETE CASCADE,
+	   author      TEXT NOT NULL,
+	   rationale   TEXT NOT NULL DEFAULT '',
+	   sections    TEXT NOT NULL,
+	   head_sha    TEXT NOT NULL DEFAULT '',
+	   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+	 );
+	 CREATE INDEX IF NOT EXISTS walkthrough_proposals_pr ON walkthrough_proposals(pr_id);`,
 }
 
 func Open(path string) (*sql.DB, error) {

@@ -37,7 +37,7 @@ type Server struct {
 	perms   permCache
 }
 
-// Routes returns the full HTTP surface. Everything under /api and /media requires a
+// Routes returns the full HTTP surface. Everything under /api, /media and /mcp requires a
 // signed-in user; /auth and /webhooks authenticate on their own terms.
 func (s *Server) Routes() http.Handler {
 	s.Events.User = s.user
@@ -76,6 +76,10 @@ func (s *Server) Routes() http.Handler {
 	h("GET /api/prs/{id}/context", s.getContext)
 	h("GET /api/prs/{id}/walkthrough", s.getWalkthrough)
 	h("PUT /api/prs/{id}/walkthrough", s.putWalkthrough)
+	h("GET /api/prs/{id}/walkthrough/proposals", s.listProposals)
+	h("POST /api/prs/{id}/walkthrough/proposals", s.createProposal)
+	h("POST /api/prs/{id}/walkthrough/proposals/{pid}/accept", s.acceptProposalHandler)
+	h("DELETE /api/prs/{id}/walkthrough/proposals/{pid}", s.dismissProposal)
 
 	h("GET /api/prs/{id}/comments", s.listComments)
 	h("POST /api/prs/{id}/comments", s.createComment)
@@ -106,6 +110,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /media/{mid}/{variant}", s.serveMedia)
 
 	h("GET /api/prs/{id}/agent-context", s.agentContext)
+	mux.Handle("/mcp", s.mcpHandler())
 	mux.HandleFunc("GET /api/events", s.Events.ServeHTTP)
 	h("POST /webhooks/github", s.webhook)
 
