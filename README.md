@@ -7,10 +7,14 @@ A PR review platform that sits on top of GitHub. Developers push to GitHub as us
 - **Big diffs**: Lens computes diffs itself from a git mirror. Nothing is truncated, and the virtualized viewer stays smooth at 100k+ lines.
 - **Review across force-pushes**: every head is pinned, so you can view "changes since your last review" even after history rewrites.
 - **Review and merge**: approve or request changes with batched pending comments, threaded replies, and resolution synced with GitHub. CI checks show in the header, and failing-check annotations appear on the exact diff lines. Merges pin the head you reviewed.
+- **Inbox**: PRs grouped by what you should do next: reviews requested from you, your PRs and what each is waiting on, and PRs that changed since you reviewed them.
+- **The whole GitHub PR page**: reviewers (users and teams), assignees, labels, draft/ready, base branch, auto-merge, viewed files, comment edits and deletions, all synced both ways with GitHub. Reviewers can write `suggestion` blocks, and the author commits one or several as a single commit.
+- **Stacked PRs**: a PR based on another PR's branch shows the whole stack, and warns when a lower layer changed and a layer needs a rebase.
+- **Sign in with GitHub**: everyone acts on GitHub as themselves, and only sees repositories they can read on GitHub.
 - **Media from CI**: CI uploads screenshots and recordings with an API token, tied to the commit they were made for and grouped per run. Before/after image comparisons are shown with a slider. Videos can be transcribed: captions, a clickable transcript, and search over what was said.
 - **Agent-friendly**: one call returns a PR's full context in walkthrough order, including review state, failing checks and video transcripts (`lens pr context <id>`).
 
-Status: proof of concept.
+Status: trial-ready prototype. See [docs/trial-goals.md](docs/trial-goals.md) for what the trial covers.
 
 ## Layout
 
