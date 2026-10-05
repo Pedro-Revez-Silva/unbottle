@@ -25,8 +25,11 @@ type Server struct {
 	Auth       *auth.Service
 	// Bot acts for background work (fetches, webhooks, imports). It returns a client
 	// for a repo's owner, or nil when GitHub isn't configured. See BotFromApp/BotFromToken.
-	Bot           func(ctx context.Context, owner, repo string) *gh.Client
-	Store         storage.Store
+	Bot   func(ctx context.Context, owner, repo string) *gh.Client
+	Store storage.Store
+	// StorageErr is set when storage was configured but couldn't be reached at startup;
+	// /readyz reports it.
+	StorageErr    error
 	Media         *media.Processor
 	PublicURL     string
 	WebhookSecret string
@@ -38,7 +41,8 @@ type Server struct {
 }
 
 // Routes returns the full HTTP surface. Everything under /api, /media and /mcp requires a
-// signed-in user; /auth and /webhooks authenticate on their own terms.
+// signed-in user; /auth and /webhooks authenticate on their own terms, and /healthz and
+// /readyz are public.
 func (s *Server) Routes() http.Handler {
 	s.Events.User = s.user
 	s.Events.CanSee = s.prVisibility
@@ -115,6 +119,8 @@ func (s *Server) Routes() http.Handler {
 	h("POST /webhooks/github", s.webhook)
 
 	root := http.NewServeMux()
+	root.HandleFunc("GET /healthz", s.healthz)
+	root.HandleFunc("GET /readyz", s.readyz)
 	root.HandleFunc("GET /auth/login", s.Auth.Login)
 	root.HandleFunc("GET /auth/callback", s.Auth.Callback)
 	root.HandleFunc("POST /auth/logout", s.Auth.Logout)

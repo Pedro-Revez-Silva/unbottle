@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Pedro-Revez-Silva/lens/server/internal/storage"
@@ -33,21 +34,36 @@ type Processor struct {
 	// write a .vtt, .srt or whisper .json file next to {out} (or print VTT/SRT to stdout).
 	TranscribeCmd string
 	queue         chan int64
+	wg            sync.WaitGroup
 }
 
 func NewProcessor(db *sql.DB, st storage.Store, workDir string) *Processor {
 	return &Processor{DB: db, Store: st, WorkDir: workDir, queue: make(chan int64, 256)}
 }
 
+// Start runs the workers until ctx is cancelled. A job interrupted by shutdown is left in
+// "processing" (outputs are only recorded once every object is uploaded) and is redone
+// from scratch on the next start; Wait blocks until the workers have stopped.
 func (p *Processor) Start(ctx context.Context, workers int) {
+	// Scratch left by a process that was killed outright.
+	old, _ := filepath.Glob(filepath.Join(p.WorkDir, "media-*"))
+	for _, d := range old {
+		os.RemoveAll(d)
+	}
 	for i := 0; i < workers; i++ {
+		p.wg.Add(1)
 		go func() {
+			defer p.wg.Done()
 			for {
 				select {
 				case <-ctx.Done():
 					return
 				case id := <-p.queue:
 					err := p.process(ctx, id)
+					if ctx.Err() != nil {
+						slog.Info("media processing interrupted by shutdown; will resume on start", "media", id)
+						return
+					}
 					if err != nil {
 						slog.Error("media processing failed", "media", id, "err", err)
 						p.DB.Exec(`UPDATE media SET status='failed', error=? WHERE id=?`, err.Error(), id)
@@ -76,6 +92,9 @@ func (p *Processor) Start(ctx context.Context, workers int) {
 		p.Enqueue(id)
 	}
 }
+
+// Wait blocks until all workers have returned after the Start context is cancelled.
+func (p *Processor) Wait() { p.wg.Wait() }
 
 // Enqueue never blocks the caller; rows stay "processing" in SQLite, so nothing is lost on restart.
 func (p *Processor) Enqueue(id int64) {
@@ -159,6 +178,9 @@ func (p *Processor) process(ctx context.Context, id int64) error {
 func (p *Processor) storeTranscript(ctx context.Context, id int64, dir, video string, dur float64) error {
 	status, terr := "ready", ""
 	segs, err := p.transcribe(ctx, dir, video, dur)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	switch {
 	case err != nil:
 		slog.Warn("transcription failed", "media", id, "err", err)

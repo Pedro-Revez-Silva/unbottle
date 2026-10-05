@@ -85,6 +85,7 @@ func run() error {
 		})
 		if err != nil {
 			slog.Warn("object storage unavailable; media disabled", "err", err)
+			srv.StorageErr = err
 		} else {
 			store = st
 			slog.Info("object storage connected", "endpoint", ep)
@@ -118,10 +119,14 @@ func run() error {
 	mux.Handle("/webhooks/", routes)
 	mux.Handle("/auth/", routes)
 	mux.Handle("/mcp", routes)
+	mux.Handle("/healthz", routes)
+	mux.Handle("/readyz", routes)
 	mux.Handle("/", spa(env("LENS_WEB_DIR", "./web/dist")))
 
 	hs := &http.Server{Addr: addr, Handler: logRequests(mux), ReadHeaderTimeout: 10 * time.Second}
+	drained := make(chan struct{})
 	go func() {
+		defer close(drained)
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -130,6 +135,11 @@ func run() error {
 	slog.Info("lens listening", "addr", "http://"+addr)
 	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	<-drained
+	if srv.Media != nil {
+		// Interrupted jobs stay "processing" and resume on the next start.
+		srv.Media.Wait()
 	}
 	return nil
 }

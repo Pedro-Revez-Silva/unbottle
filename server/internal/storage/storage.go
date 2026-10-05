@@ -25,6 +25,11 @@ type Object interface {
 	io.ReadSeekCloser
 }
 
+// Pinger is implemented by stores that can check they're reachable, for /readyz.
+type Pinger interface {
+	Ping(ctx context.Context) error
+}
+
 type Info struct {
 	Size         int64
 	LastModified time.Time
@@ -99,4 +104,12 @@ func (s *S3) Stat(ctx context.Context, key string) (Info, error) {
 		return Info{}, err
 	}
 	return Info{Size: info.Size, LastModified: info.LastModified}, nil
+}
+
+func (s *S3) Ping(ctx context.Context) error {
+	ok, err := s.c.BucketExists(ctx, s.bucket)
+	if err == nil && !ok {
+		err = fmt.Errorf("bucket %q does not exist", s.bucket)
+	}
+	return err
 }
