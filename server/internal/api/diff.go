@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"log/slog"
+
+	"github.com/Pedro-Revez-Silva/lens/server/internal/auth"
 	"io"
 	"net/http"
 	"regexp"
@@ -224,6 +227,9 @@ func (s *Server) getWalkthrough(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	resp := walkthroughResp{Walkthrough: walkthrough.Build(d, a), Viewed: []string{}}
+	if from == p.MergeBase && to == p.HeadSHA {
+		s.pullViewed(r.Context(), p, repo, d, s.user(r))
+	}
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT hunk_id FROM viewed WHERE pr_id=? AND user=?`, p.ID, s.user(r))
 	if err != nil {
 		return err
@@ -337,7 +343,7 @@ func (s *Server) putWalkthrough(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) setViewed(w http.ResponseWriter, r *http.Request) error {
-	p, _, err := s.prFromPath(r)
+	p, repo, err := s.prFromPath(r)
 	if err != nil {
 		return err
 	}
@@ -349,6 +355,7 @@ func (s *Server) setViewed(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	u := s.user(r)
+	before := s.fullyViewedFiles(r.Context(), p, repo, u)
 	tx, err := s.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		return err
@@ -368,8 +375,101 @@ func (s *Server) setViewed(w http.ResponseWriter, r *http.Request) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.pushViewed(r.Context(), p, repo, before, s.fullyViewedFiles(r.Context(), p, repo, u))
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+// fullyViewedFiles returns files of the full PR diff whose every hunk the user has viewed.
+// Returns nil when it can't be computed (no head yet).
+func (s *Server) fullyViewedFiles(ctx context.Context, p PR, repo Repo, user string) map[string]bool {
+	if p.HeadSHA == "" {
+		return nil
+	}
+	d, err := s.diffFor(ctx, repo, p.MergeBase, p.HeadSHA)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	rows, err := s.DB.QueryContext(ctx, `SELECT hunk_id FROM viewed WHERE pr_id=? AND user=?`, p.ID, user)
+	if err != nil {
+		return nil
+	}
+	for rows.Next() {
+		var h string
+		rows.Scan(&h)
+		seen[h] = true
+	}
+	rows.Close()
+	out := map[string]bool{}
+	for _, f := range d.Files {
+		all := true
+		if len(f.Hunks) == 0 {
+			all = seen["file:"+f.Path]
+		}
+		for _, h := range f.Hunks {
+			if !seen[h.ID] {
+				all = false
+				break
+			}
+		}
+		if all {
+			out[f.Path] = true
+		}
+	}
+	return out
+}
+
+// pushViewed mirrors file-level viewed changes to GitHub as the user. Best effort: a
+// failure leaves Lens's state intact and is retried implicitly on the next change.
+func (s *Server) pushViewed(ctx context.Context, p PR, repo Repo, before, after map[string]bool) {
+	if before == nil || after == nil || p.GitHubNumber == 0 {
+		return
+	}
+	id, ok := auth.FromContext(ctx)
+	if !ok || id.GH == nil {
+		return
+	}
+	for f := range after {
+		if !before[f] {
+			if err := id.GH.SetFileViewed(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, f, true); err != nil {
+				slog.Warn("mark viewed on GitHub", "pr", p.ID, "file", f, "err", err)
+			}
+		}
+	}
+	for f := range before {
+		if !after[f] {
+			if err := id.GH.SetFileViewed(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, f, false); err != nil {
+				slog.Warn("unmark viewed on GitHub", "pr", p.ID, "file", f, "err", err)
+			}
+		}
+	}
+}
+
+// pullViewed copies files viewed on github.com into Lens's per-hunk state. Only additive:
+// GitHub forgets viewed state when a file changes, while Lens keeps unchanged hunks viewed.
+func (s *Server) pullViewed(ctx context.Context, p PR, repo Repo, d *diff.Diff, user string) {
+	id, ok := auth.FromContext(ctx)
+	if !ok || id.GH == nil || p.GitHubNumber == 0 {
+		return
+	}
+	files, err := id.GH.ViewedFiles(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
+	if err != nil {
+		slog.Debug("read viewed files from GitHub", "pr", p.ID, "err", err)
+		return
+	}
+	for path := range files {
+		f := d.File(path)
+		if f == nil {
+			continue
+		}
+		if len(f.Hunks) == 0 {
+			s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO viewed(pr_id, user, hunk_id) VALUES(?,?,?)`, p.ID, user, "file:"+path)
+		}
+		for _, h := range f.Hunks {
+			s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO viewed(pr_id, user, hunk_id) VALUES(?,?,?)`, p.ID, user, h.ID)
+		}
+	}
 }
 
 func (s *Server) markReviewed(w http.ResponseWriter, r *http.Request) error {

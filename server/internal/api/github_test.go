@@ -766,3 +766,64 @@ func TestParseSuggestions(t *testing.T) {
 		}
 	}
 }
+
+func TestViewedSync(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	os.MkdirAll(src, 0o755)
+	run(t, src, "git", "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(src, "a.go"), []byte("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n"), 0o644)
+	os.WriteFile(filepath.Join(src, "b.go"), []byte("b\n"), 0o644)
+	run(t, src, "git", "add", "-A")
+	run(t, src, "git", "commit", "-qm", "init")
+	run(t, src, "git", "checkout", "-qb", "feat")
+	os.WriteFile(filepath.Join(src, "a.go"), []byte("one\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\ntwelve\n"), 0o644) // two hunks
+	os.WriteFile(filepath.Join(src, "b.go"), []byte("bee\n"), 0o644)
+	run(t, src, "git", "commit", "-qam", "feat")
+	fake := ghfake.New(run(t, src, "git", "rev-parse", "HEAD"))
+	ts, srv := newAuthServer(t, tmp, fake)
+	srv.DB.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src)
+	alice := client{t, ts.URL, signIn(t, ts, "alice")}
+	var pr PR
+	alice.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "Feat", "baseRef": "main", "headRef": "feat", "publish": true}, &pr)
+	base := fmt.Sprintf("/api/prs/%d", pr.ID)
+	var d struct {
+		Files []struct {
+			Path  string
+			Hunks []struct{ ID string }
+		}
+	}
+	alice.do("GET", base+"/diff", nil, &d)
+	hunks := map[string][]string{}
+	for _, f := range d.Files {
+		for _, h := range f.Hunks {
+			hunks[f.Path] = append(hunks[f.Path], h.ID)
+		}
+	}
+	if len(hunks["a.go"]) != 2 {
+		t.Fatalf("expected 2 hunks in a.go: %v", hunks)
+	}
+	// One of two hunks viewed: not a viewed file on GitHub yet.
+	alice.do("PUT", base+"/viewed", map[string]any{"hunks": hunks["a.go"][:1], "viewed": true}, nil)
+	if fake.Viewed(1, "alice", "a.go") {
+		t.Fatal("file marked viewed on GitHub with a hunk left")
+	}
+	alice.do("PUT", base+"/viewed", map[string]any{"hunks": hunks["a.go"][1:], "viewed": true}, nil)
+	if !fake.Viewed(1, "alice", "a.go") {
+		t.Fatal("fully viewed file not marked viewed on GitHub")
+	}
+	alice.do("PUT", base+"/viewed", map[string]any{"hunks": hunks["a.go"][:1], "viewed": false}, nil)
+	if fake.Viewed(1, "alice", "a.go") {
+		t.Fatal("file still viewed on GitHub after unviewing a hunk")
+	}
+	// Viewed on github.com shows up in Lens.
+	fake.SetViewed(1, "alice", "b.go", true)
+	var wt struct{ Viewed []string }
+	alice.do("GET", base+"/walkthrough", nil, &wt)
+	if !contains(wt.Viewed, hunks["b.go"][0]) {
+		t.Fatalf("GitHub viewed state not pulled: %v", wt.Viewed)
+	}
+}

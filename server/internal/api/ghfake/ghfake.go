@@ -73,6 +73,7 @@ type Fake struct {
 	// through the API (e.g. applied suggestions) land where Lens fetches from.
 	GitDir string
 	blobs  map[string]string
+	viewed map[string]bool // "pr:login:path"
 	trees  map[string][]map[string]any
 	edits  []string
 }
@@ -226,6 +227,30 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/graphql":
 		q, _ := in["query"].(string)
 		vars, _ := in["variables"].(map[string]any)
+		if strings.Contains(q, "FileAsViewed(input") {
+			var n int
+			fmt.Sscanf(vars["id"].(string), "PR_%d", &n)
+			k := fmt.Sprintf("%d:%s:%s", n, login, vars["p"])
+			if f.viewed == nil {
+				f.viewed = map[string]bool{}
+			}
+			f.viewed[k] = !strings.Contains(q, "unmarkFileAsViewed")
+			send(map[string]any{"data": map[string]any{}})
+			return
+		}
+		if strings.Contains(q, "viewerViewedState") {
+			n := int(vars["n"].(float64))
+			var nodes []any
+			prefix := fmt.Sprintf("%d:%s:", n, login)
+			for k, v := range f.viewed {
+				if v && strings.HasPrefix(k, prefix) {
+					nodes = append(nodes, map[string]any{"path": strings.TrimPrefix(k, prefix), "viewerViewedState": "VIEWED"})
+				}
+			}
+			send(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"files": map[string]any{
+				"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}}}}})
+			return
+		}
 		if strings.Contains(q, "AutoMerge(input") {
 			var n int
 			fmt.Sscanf(vars["id"].(string), "PR_%d", &n)
@@ -572,4 +597,20 @@ func without(xs []any, key string, remove []any) []any {
 		}
 	}
 	return out
+}
+
+// Viewed reports whether login marked path viewed on PR n; SetViewed simulates github.com.
+func (f *Fake) Viewed(n int, login, path string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.viewed[fmt.Sprintf("%d:%s:%s", n, login, path)]
+}
+
+func (f *Fake) SetViewed(n int, login, path string, v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.viewed == nil {
+		f.viewed = map[string]bool{}
+	}
+	f.viewed[fmt.Sprintf("%d:%s:%s", n, login, path)] = v
 }

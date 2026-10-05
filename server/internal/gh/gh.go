@@ -801,3 +801,57 @@ func (c *Client) DisableAutoMerge(ctx context.Context, owner, repo string, numbe
 	}
 	return c.graphql(ctx, `mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){clientMutationId}}`, map[string]any{"id": id}, nil)
 }
+
+// ViewedFiles returns the files the authenticated user marked viewed on GitHub.
+// GitHub resets a file to unviewed when it changes, so this is per current head.
+func (c *Client) ViewedFiles(ctx context.Context, owner, repo string, number int) (map[string]bool, error) {
+	out := map[string]bool{}
+	var after *string
+	for {
+		var res struct {
+			Repository struct {
+				PullRequest struct {
+					Files struct {
+						PageInfo struct {
+							HasNextPage bool
+							EndCursor   string
+						}
+						Nodes []struct {
+							Path              string
+							ViewerViewedState string
+						}
+					}
+				}
+			}
+		}
+		err := c.graphql(ctx, `query($o:String!,$r:String!,$n:Int!,$after:String){repository(owner:$o,name:$r){pullRequest(number:$n){
+		  files(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{path viewerViewedState}}}}}`,
+			map[string]any{"o": owner, "r": repo, "n": number, "after": after}, &res)
+		if err != nil {
+			return nil, err
+		}
+		f := res.Repository.PullRequest.Files
+		for _, n := range f.Nodes {
+			if n.ViewerViewedState == "VIEWED" {
+				out[n.Path] = true
+			}
+		}
+		if !f.PageInfo.HasNextPage {
+			return out, nil
+		}
+		cur := f.PageInfo.EndCursor
+		after = &cur
+	}
+}
+
+func (c *Client) SetFileViewed(ctx context.Context, owner, repo string, number int, path string, viewed bool) error {
+	id, err := c.prNode(ctx, owner, repo, number)
+	if err != nil {
+		return err
+	}
+	m := "markFileAsViewed"
+	if !viewed {
+		m = "unmarkFileAsViewed"
+	}
+	return c.graphql(ctx, `mutation($id:ID!,$p:String!){`+m+`(input:{pullRequestId:$id,path:$p}){clientMutationId}}`, map[string]any{"id": id, "p": path}, nil)
+}
