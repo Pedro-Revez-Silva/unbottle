@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/diff"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/walkthrough"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/diff"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/walkthrough"
 )
 
 // agentContext is the one-call bundle for agents: metadata, walkthrough order, the diff in

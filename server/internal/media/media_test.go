@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/db"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/storage"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/db"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/storage"
 )
 
 func TestParseVTT(t *testing.T) {
@@ -77,7 +77,7 @@ func TestTranscribePipeline(t *testing.T) {
 		}
 	}
 	tmp := t.TempDir()
-	database, err := db.Open(filepath.Join(tmp, "lens.db"))
+	database, err := db.Open(filepath.Join(tmp, "unbottle.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestShutdownResumes(t *testing.T) {
 		}
 	}
 	tmp := t.TempDir()
-	database, err := db.Open(filepath.Join(tmp, "lens.db"))
+	database, err := db.Open(filepath.Join(tmp, "unbottle.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

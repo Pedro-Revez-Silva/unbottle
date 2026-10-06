@@ -5,13 +5,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/db"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/db"
 )
 
 func TestBackupCommand(t *testing.T) {
 	data := t.TempDir()
-	t.Setenv("LENS_DATA_DIR", data)
-	d, err := db.Open(filepath.Join(data, "lens.db"))
+	t.Setenv("UNBOTTLE_DATA_DIR", data)
+	d, err := db.Open(filepath.Join(data, "unbottle.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

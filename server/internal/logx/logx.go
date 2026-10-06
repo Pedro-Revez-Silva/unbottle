@@ -1,4 +1,4 @@
-// Package logx configures Lens's structured logging: text or JSON output, request IDs,
+// Package logx configures Unbottle's structured logging: text or JSON output, request IDs,
 // and redaction so credentials never reach the logs.
 package logx
 
@@ -37,8 +37,8 @@ func ParseLevel(s string) slog.Level {
 
 var sensitiveKey = regexp.MustCompile(`(?i)(token|secret|password|passwd|cookie|authorization|private_?key|pem)$`)
 
-// Tokens Lens or GitHub issue, wherever they appear in a value (error messages, URLs).
-var tokenPattern = regexp.MustCompile(`\b(lens_[A-Za-z0-9_-]{8,}|gh[opusr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|v1\.[0-9a-f]{40})|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`)
+// Tokens Unbottle or GitHub issue, wherever they appear in a value (error messages, URLs).
+var tokenPattern = regexp.MustCompile(`\b(unbottle_[A-Za-z0-9_-]{8,}|gh[opusr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|v1\.[0-9a-f]{40})|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`)
 
 const redacted = "[REDACTED]"
 

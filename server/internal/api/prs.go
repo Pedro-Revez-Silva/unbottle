@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/gitx"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gitx"
 )
 
 type PR struct {
@@ -235,7 +235,7 @@ func (s *Server) createPRFor(ctx context.Context, in createPRIn) (PR, error) {
 	}
 	if in.Publish {
 		if err := s.publish(ctx, id, in.Draft); err != nil {
-			return PR{}, errf(502, "PR saved in Lens (id %d) but GitHub publish failed: %v", id, err)
+			return PR{}, errf(502, "PR saved in Unbottle (id %d) but GitHub publish failed: %v", id, err)
 		}
 		if err := s.applyInitialMeta(ctx, id, in.Reviewers, in.Assignees, in.Labels); err != nil {
 			return PR{}, errf(502, "PR opened, but setting reviewers/labels failed: %v", err)
@@ -416,7 +416,7 @@ func (s *Server) publishPR(w http.ResponseWriter, r *http.Request) error {
 }
 
 // publish opens the GitHub PR (or updates its body). GitHub gets a compact summary plus a
-// link back; the full walkthrough and media stay in Lens.
+// link back; the full walkthrough and media stay in Unbottle.
 func (s *Server) publish(ctx context.Context, id int64, draft bool) error {
 	p, repo, err := s.loadPR(ctx, id)
 	if err != nil {
@@ -499,12 +499,12 @@ func (s *Server) githubBlock(ctx context.Context, p PR) string {
 		}
 		b.WriteString("\n")
 	}
-	fmt.Fprintf(&b, "**[Review in Lens →](%s)**\n", link)
-	fmt.Fprintf(&b, "<!-- lens:meta {\"id\":%d} -->", p.ID)
+	fmt.Fprintf(&b, "**[Review in Unbottle →](%s)**\n", link)
+	fmt.Fprintf(&b, "<!-- unbottle:meta {\"id\":%d} -->", p.ID)
 	return b.String()
 }
 
-// GitHub's image proxy (camo) can only fetch media if Lens is reachable from the internet.
+// GitHub's image proxy (camo) can only fetch media if Unbottle is reachable from the internet.
 func (s *Server) publicMediaReachable() bool {
 	u := strings.ToLower(s.PublicURL)
 	return u != "" && !strings.Contains(u, "localhost") && !strings.Contains(u, "127.0.0.1")

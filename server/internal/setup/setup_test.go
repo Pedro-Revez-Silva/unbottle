@@ -43,7 +43,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(map[string]any{
-		"id": 4242, "slug": "lens-acme", "name": "Lens Acme", "html_url": "https://ghe.example/apps/lens-acme",
+		"id": 4242, "slug": "unbottle-acme", "name": "Unbottle Acme", "html_url": "https://ghe.example/apps/unbottle-acme",
 		"client_id": "Iv1.abc123", "client_secret": "client-secret-value", "webhook_secret": "webhook-secret-value",
 		"pem": fakePEM, "owner": map[string]any{"login": "acme"},
 	})
@@ -58,7 +58,7 @@ func TestManifestFlow(t *testing.T) {
 	fake := &fakeGitHub{codes: map[string]bool{"good-code": true}}
 	ghs := httptest.NewServer(fake)
 	defer ghs.Close()
-	h := &Handler{PublicURL: "https://lens.example.com/", WebURL: ghs.URL, APIURL: ghs.URL + "/api/v3", Token: "setup-token"}
+	h := &Handler{PublicURL: "https://unbottle.example.com/", WebURL: ghs.URL, APIURL: ghs.URL + "/api/v3", Token: "setup-token"}
 
 	do := func(method, target, remote string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
 		var body io.Reader
@@ -97,7 +97,7 @@ func TestManifestFlow(t *testing.T) {
 	}
 
 	// Starting the flow posts the manifest to the org's "new App" page on the configured host.
-	rec = do("POST", "/setup", "203.0.113.9:5555", url.Values{"token": {"setup-token"}, "org": {"acme"}, "name": {"Lens Acme"}}, nil)
+	rec = do("POST", "/setup", "203.0.113.9:5555", url.Values{"token": {"setup-token"}, "org": {"acme"}, "name": {"Unbottle Acme"}}, nil)
 	if rec.Code != 200 {
 		t.Fatalf("start: %d %s", rec.Code, rec.Body)
 	}
@@ -122,10 +122,10 @@ func TestManifestFlow(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
 		t.Fatalf("manifest %q: %v", raw, err)
 	}
-	if manifest.Name != "Lens Acme" || manifest.URL != "https://lens.example.com" ||
-		manifest.Hook["url"] != "https://lens.example.com/webhooks/github" ||
-		manifest.Redirect != "https://lens.example.com/setup/callback" ||
-		len(manifest.Callbacks) != 1 || manifest.Callbacks[0] != "https://lens.example.com/auth/callback" || manifest.Public {
+	if manifest.Name != "Unbottle Acme" || manifest.URL != "https://unbottle.example.com" ||
+		manifest.Hook["url"] != "https://unbottle.example.com/webhooks/github" ||
+		manifest.Redirect != "https://unbottle.example.com/setup/callback" ||
+		len(manifest.Callbacks) != 1 || manifest.Callbacks[0] != "https://unbottle.example.com/auth/callback" || manifest.Public {
 		t.Fatalf("manifest %+v", manifest)
 	}
 	for perm, level := range map[string]string{"pull_requests": "write", "contents": "write", "checks": "read", "statuses": "read", "metadata": "read", "members": "read"} {
@@ -168,10 +168,10 @@ func TestManifestFlow(t *testing.T) {
 	}
 	page := html.UnescapeString(rec.Body.String())
 	for _, want := range []string{
-		"LENS_GITHUB_APP_ID=4242", "LENS_GITHUB_CLIENT_ID=Iv1.abc123", "LENS_GITHUB_CLIENT_SECRET=client-secret-value",
-		"LENS_WEBHOOK_SECRET=webhook-secret-value", "MIIfakekeymaterial", "LENS_SECRET=",
-		"LENS_GITHUB_WEB_URL=" + ghs.URL, "LENS_GITHUB_API_URL=" + ghs.URL + "/api/v3",
-		"https://ghe.example/apps/lens-acme/installations/new",
+		"UNBOTTLE_GITHUB_APP_ID=4242", "UNBOTTLE_GITHUB_CLIENT_ID=Iv1.abc123", "UNBOTTLE_GITHUB_CLIENT_SECRET=client-secret-value",
+		"UNBOTTLE_WEBHOOK_SECRET=webhook-secret-value", "MIIfakekeymaterial", "UNBOTTLE_SECRET=",
+		"UNBOTTLE_GITHUB_WEB_URL=" + ghs.URL, "UNBOTTLE_GITHUB_API_URL=" + ghs.URL + "/api/v3",
+		"https://ghe.example/apps/unbottle-acme/installations/new",
 	} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("result page lacks %q:\n%s", want, page)

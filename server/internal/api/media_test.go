@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/api/ghfake"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/media"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/storage"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/api/ghfake"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/media"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/storage"
 )
 
 type part struct {

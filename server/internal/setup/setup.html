@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Lens setup</title>
+<title>Unbottle setup</title>
 <style>
   body { font: 15px/1.5 system-ui, sans-serif; max-width: 52rem; margin: 3rem auto; padding: 0 1rem; color: #1f2328; }
   h1 { font-size: 1.5rem; } h2 { font-size: 1.1rem; margin-top: 2rem; }
@@ -20,21 +20,21 @@
 </style>
 </head>
 <body>
-<h1>Lens setup</h1>
+<h1>Unbottle setup</h1>
 {{if eq .Step "forbidden"}}
-  <p class="error">Setup is only available from the server itself, or with the setup token: open <code>/setup?token=…</code> using the value of <code>LENS_SETUP_TOKEN</code>.</p>
+  <p class="error">Setup is only available from the server itself, or with the setup token: open <code>/setup?token=…</code> using the value of <code>UNBOTTLE_SETUP_TOKEN</code>.</p>
 
 {{else if eq .Step "start"}}
   {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
-  <p>GitHub sign-in isn't configured yet. This creates a GitHub App for Lens on <code>{{.WebURL}}</code> with the permissions and webhooks Lens needs, then shows the settings to put in your <code>.env</code>.</p>
-  <p class="hint">Lens will be registered at <code>{{.PublicURL}}</code> (from <code>LENS_PUBLIC_URL</code>): sign-in returns to <code>{{.PublicURL}}/auth/callback</code> and webhooks go to <code>{{.PublicURL}}/webhooks/github</code>. If that's wrong, fix <code>LENS_PUBLIC_URL</code> and restart first.</p>
+  <p>GitHub sign-in isn't configured yet. This creates a GitHub App for Unbottle on <code>{{.WebURL}}</code> with the permissions and webhooks Unbottle needs, then shows the settings to put in your <code>.env</code>.</p>
+  <p class="hint">Unbottle will be registered at <code>{{.PublicURL}}</code> (from <code>UNBOTTLE_PUBLIC_URL</code>): sign-in returns to <code>{{.PublicURL}}/auth/callback</code> and webhooks go to <code>{{.PublicURL}}/webhooks/github</code>. If that's wrong, fix <code>UNBOTTLE_PUBLIC_URL</code> and restart first.</p>
   <form method="post" action="/setup">
     <input type="hidden" name="token" value="{{.Token}}">
     <label for="org">Organization (optional)</label>
     <input type="text" id="org" name="org" placeholder="your-org" autocomplete="off">
     <p class="hint">Leave empty to create the App under your personal account. You need to be an organization owner (or App manager) to create it under an organization.</p>
     <label for="name">App name</label>
-    <input type="text" id="name" name="name" value="Lens">
+    <input type="text" id="name" name="name" value="Unbottle">
     <p class="hint">App names are unique across GitHub; you can change it on the next screen.</p>
     <button type="submit">Continue</button>
   </form>
@@ -48,28 +48,28 @@
 
 {{else if eq .Step "done"}}
   <p>Created the GitHub App <strong>{{.App.Name}}</strong>{{if .App.Owner.Login}} owned by <strong>{{.App.Owner.Login}}</strong>{{end}}.</p>
-  <p class="warn">These secrets are shown once and Lens does not store them. Copy them now. If you lose them, generate new ones in the App's settings on GitHub.</p>
+  <p class="warn">These secrets are shown once and Unbottle does not store them. Copy them now. If you lose them, generate new ones in the App's settings on GitHub.</p>
 
   <h2>1. Save the private key</h2>
-  <p>Save this as <code>deploy/secrets/github-app.pem</code> (mounted in the container at <code>/run/secrets/lens/github-app.pem</code>) and make it readable only by its owner and the container user (UID 10001).</p>
+  <p>Save this as <code>deploy/secrets/github-app.pem</code> (mounted in the container at <code>/run/secrets/unbottle/github-app.pem</code>) and make it readable only by its owner and the container user (UID 10001).</p>
   <textarea readonly spellcheck="false">{{.App.PEM}}</textarea>
 
   <h2>2. Add these to your .env</h2>
-<pre>LENS_GITHUB_APP_ID={{.App.ID}}
-LENS_GITHUB_CLIENT_ID={{.App.ClientID}}
-LENS_GITHUB_CLIENT_SECRET={{.App.ClientSecret}}
-LENS_WEBHOOK_SECRET={{.App.WebhookSecret}}
-LENS_GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/lens/github-app.pem
-LENS_SECRET={{.LensSecret}}
-LENS_PUBLIC_URL={{.PublicURL}}{{if ne .WebURL "https://github.com"}}
-LENS_GITHUB_WEB_URL={{.WebURL}}{{end}}{{if .APIURL}}
-LENS_GITHUB_API_URL={{.APIURL}}{{end}}</pre>
-  <p class="hint"><code>LENS_SECRET</code> is freshly generated; it encrypts stored GitHub tokens. Keep your existing one if you already set it. Remove <code>LENS_SETUP_TOKEN</code> afterwards.</p>
+<pre>UNBOTTLE_GITHUB_APP_ID={{.App.ID}}
+UNBOTTLE_GITHUB_CLIENT_ID={{.App.ClientID}}
+UNBOTTLE_GITHUB_CLIENT_SECRET={{.App.ClientSecret}}
+UNBOTTLE_WEBHOOK_SECRET={{.App.WebhookSecret}}
+UNBOTTLE_GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/unbottle/github-app.pem
+UNBOTTLE_SECRET={{.UnbottleSecret}}
+UNBOTTLE_PUBLIC_URL={{.PublicURL}}{{if ne .WebURL "https://github.com"}}
+UNBOTTLE_GITHUB_WEB_URL={{.WebURL}}{{end}}{{if .APIURL}}
+UNBOTTLE_GITHUB_API_URL={{.APIURL}}{{end}}</pre>
+  <p class="hint"><code>UNBOTTLE_SECRET</code> is freshly generated; it encrypts stored GitHub tokens. Keep your existing one if you already set it. Remove <code>UNBOTTLE_SETUP_TOKEN</code> afterwards.</p>
 
-  <h2>3. Install the App and restart Lens</h2>
+  <h2>3. Install the App and restart Unbottle</h2>
   <ol>
-    <li><a href="{{.InstallURL}}" rel="noreferrer">Install the App</a> on the repositories (or the whole organization) you'll review in Lens.</li>
-    <li>Restart Lens, e.g. <code>docker compose -f deploy/compose.yml --env-file deploy/.env up -d</code>. Once sign-in is configured, <code>/setup</code> is no longer served.</li>
+    <li><a href="{{.InstallURL}}" rel="noreferrer">Install the App</a> on the repositories (or the whole organization) you'll review in Unbottle.</li>
+    <li>Restart Unbottle, e.g. <code>docker compose -f deploy/compose.yml --env-file deploy/.env up -d</code>. Once sign-in is configured, <code>/setup</code> is no longer served.</li>
     <li>Open <a href="{{.PublicURL}}">{{.PublicURL}}</a> and sign in with GitHub.</li>
   </ol>
 

@@ -1,6 +1,6 @@
-// Command lens-fakegh serves an in-memory fake of GitHub's API for local demos and UI tests.
-// Point Lens at it with LENS_GITHUB_API_URL=http://127.0.0.1:7421/api/v3 and either
-// GITHUB_TOKEN=fake (dev mode) or LENS_GITHUB_WEB_URL=http://127.0.0.1:7421 with any
+// Command unbottle-fakegh serves an in-memory fake of GitHub's API for local demos and UI tests.
+// Point Unbottle at it with UNBOTTLE_GITHUB_API_URL=http://127.0.0.1:7421/api/v3 and either
+// GITHUB_TOKEN=fake (dev mode) or UNBOTTLE_GITHUB_WEB_URL=http://127.0.0.1:7421 with any
 // client ID/secret (sign-in; the consent screen auto-approves, ?login=<user> picks who).
 package main
 
@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/api/ghfake"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/api/ghfake"
 )
 
 func main() {

@@ -7,7 +7,7 @@ import (
 )
 
 // A stack is a chain of open PRs in one repo where each PR's base branch is another PR's
-// head branch. Lens shows the whole chain, diffs each layer against the one below, and
+// head branch. Unbottle shows the whole chain, diffs each layer against the one below, and
 // flags layers whose base moved since they were last updated (they need a rebase).
 
 type StackLayer struct {

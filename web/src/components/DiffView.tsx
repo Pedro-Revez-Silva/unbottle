@@ -565,7 +565,7 @@ function Thread({
   const resolved = comments.every((c) => c.resolved);
   const [open, setOpen] = useState(!resolved);
   const [replying, setReplying] = useState(false);
-  // A line can host several threads (e.g. one imported from GitHub, one from Lens).
+  // A line can host several threads (e.g. one imported from GitHub, one from Unbottle).
   const roots = comments.filter((c) => !c.parentId || !comments.some((x) => x.id === c.parentId));
   if (!open)
     return (

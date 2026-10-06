@@ -11,7 +11,7 @@ import (
 )
 
 // Backup writes a consistent snapshot of the database at src to dst with VACUUM INTO,
-// which is safe while Lens is running. The snapshot is written to a temporary file next to
+// which is safe while Unbottle is running. The snapshot is written to a temporary file next to
 // dst, checked, and renamed into place, so dst is either absent or complete.
 func Backup(ctx context.Context, src, dst string) error {
 	if _, err := os.Stat(src); err != nil {

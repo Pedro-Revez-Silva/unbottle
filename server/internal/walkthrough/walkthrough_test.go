@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/diff"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/diff"
 )
 
 func parse(t *testing.T, files ...string) *diff.Diff {

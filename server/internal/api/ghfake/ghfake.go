@@ -1,5 +1,5 @@
 // Package ghfake is an in-memory stand-in for the parts of GitHub's REST and GraphQL APIs
-// Lens uses. It backs integration tests and local demos without touching real repositories.
+// Unbottle uses. It backs integration tests and local demos without touching real repositories.
 package ghfake
 
 import (
@@ -26,7 +26,7 @@ func (f *Fake) SetHead(sha string) {
 	f.mu.Unlock()
 }
 
-// AddPR simulates a PR opened on github.com rather than through Lens.
+// AddPR simulates a PR opened on github.com rather than through Unbottle.
 func (f *Fake) AddPR(head, base, sha, author string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -60,7 +60,7 @@ func (f *Fake) Resolved(threadID string) bool {
 }
 
 // fakeGitHub records calls and serves the minimum of GitHub's REST and GraphQL APIs that
-// Lens uses, so the GitHub integration is exercised without touching real repositories.
+// Unbottle uses, so the GitHub integration is exercised without touching real repositories.
 type Fake struct {
 	mu        sync.Mutex
 	calls     []string
@@ -80,7 +80,7 @@ type Fake struct {
 	// perms maps "owner/repo" -> login -> permission; unlisted users get write.
 	perms map[string]map[string]string
 	// GitDir, when set, backs the git data API with a real repository so commits made
-	// through the API (e.g. applied suggestions) land where Lens fetches from.
+	// through the API (e.g. applied suggestions) land where Unbottle fetches from.
 	GitDir string
 	blobs  map[string]string
 	viewed map[string]bool // "pr:login:path"

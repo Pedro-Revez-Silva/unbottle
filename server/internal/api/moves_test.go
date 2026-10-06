@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/api/ghfake"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/diff"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/api/ghfake"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/diff"
 )
 
 func TestMovedCode(t *testing.T) {

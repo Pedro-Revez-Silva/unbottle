@@ -14,7 +14,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/api/ghfake"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/api/ghfake"
 )
 
 type bearer struct {
@@ -109,7 +109,7 @@ func TestMCPAgentFlow(t *testing.T) {
 		t.Fatalf("unauthenticated /mcp = %d", resp.StatusCode)
 	}
 
-	// The agent (a read-only collaborator) connects with its Lens API token.
+	// The agent (a read-only collaborator) connects with its Unbottle API token.
 	cs, err := mcpSession(t, ts.URL, botTok)
 	if err != nil {
 		t.Fatal(err)
@@ -246,7 +246,7 @@ func TestMCPAgentFlow(t *testing.T) {
 	}
 
 	// A bad token can't even connect.
-	if _, err := mcpSession(t, ts.URL, "lens_bogus"); err == nil {
+	if _, err := mcpSession(t, ts.URL, "unbottle_bogus"); err == nil {
 		t.Fatal("bogus token connected")
 	}
 }

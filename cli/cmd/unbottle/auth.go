@@ -18,8 +18,8 @@ import (
 	"time"
 )
 
-// config is stored at ~/.config/lens/config.json (0600). Tokens are keyed by server URL
-// so one machine can talk to several Lens instances.
+// config is stored at ~/.config/unbottle/config.json (0600). Tokens are keyed by server URL
+// so one machine can talk to several Unbottle instances.
 type config struct {
 	URL    string            `json:"url,omitempty"`
 	Tokens map[string]string `json:"tokens,omitempty"`
@@ -31,7 +31,7 @@ func configPath() string {
 	if err != nil {
 		dir = filepath.Join(os.Getenv("HOME"), ".config")
 	}
-	return filepath.Join(dir, "lens", "config.json")
+	return filepath.Join(dir, "unbottle", "config.json")
 }
 
 func loadConfig() config {
@@ -68,11 +68,11 @@ func firstOf(a ...string) string {
 	return ""
 }
 
-// authLogin opens the browser to Lens's GitHub sign-in. Lens redirects back to a one-shot
-// listener on 127.0.0.1 with a new Lens API token; the GitHub token never leaves the server.
+// authLogin opens the browser to Unbottle's GitHub sign-in. Unbottle redirects back to a one-shot
+// listener on 127.0.0.1 with a new Unbottle API token; the GitHub token never leaves the server.
 func authLogin(args []string) error {
 	fs := flag.NewFlagSet("auth login", flag.ExitOnError)
-	server := fs.String("server", "", "Lens URL (default: current)")
+	server := fs.String("server", "", "Unbottle URL (default: current)")
 	fs.Parse(args)
 	if *server != "" {
 		base = trimSlash(*server)
@@ -103,7 +103,7 @@ func authLogin(args []string) error {
 			done <- result{err: errors.New("sign-in response didn't match this login attempt")}
 			return
 		}
-		fmt.Fprint(w, "<!doctype html><title>Lens</title><body style='font:16px system-ui;text-align:center;padding:60px'>Signed in to Lens. You can close this tab.</body>")
+		fmt.Fprint(w, "<!doctype html><title>Unbottle</title><body style='font:16px system-ui;text-align:center;padding:60px'>Signed in to Unbottle. You can close this tab.</body>")
 		done <- result{token: q.Get("token"), login: q.Get("login")}
 	})}
 	go srv.Serve(ln)

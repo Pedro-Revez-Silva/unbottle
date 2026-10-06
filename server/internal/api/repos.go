@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/gitx"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gitx"
 )
 
 type Repo struct {
@@ -254,7 +254,7 @@ func (s *Server) listBranches(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, b)
 }
 
-// importGitHub pulls open PRs that were opened on github.com so they can be reviewed in Lens.
+// importGitHub pulls open PRs that were opened on github.com so they can be reviewed in Unbottle.
 func (s *Server) importGitHub(w http.ResponseWriter, r *http.Request) error {
 	repo, err := s.repoByPath(r)
 	if err != nil {
@@ -302,7 +302,7 @@ func (s *Server) upsertGitHubPR(ctx context.Context, repo Repo, p gh.PR) (int64,
 		return 0, false, err
 	}
 	res, err := s.DB.ExecContext(ctx, `INSERT INTO prs(repo_id, title, body, author, base_ref, head_ref, state, github_number, github_url, draft) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		repo.ID, p.Title, stripLensBlock(p.Body), p.Author, p.BaseRef, refPull(p.Number), p.State, p.Number, p.URL, p.Draft)
+		repo.ID, p.Title, stripUnbottleBlock(p.Body), p.Author, p.BaseRef, refPull(p.Number), p.State, p.Number, p.URL, p.Draft)
 	if err != nil {
 		return 0, false, err
 	}
@@ -313,7 +313,7 @@ func (s *Server) upsertGitHubPR(ctx context.Context, repo Repo, p gh.PR) (int64,
 
 func refPull(n int) string { return "refs/pull/" + itoa(int64(n)) + "/head" }
 
-func stripLensBlock(body string) string {
+func stripUnbottleBlock(body string) string {
 	i := strings.Index(body, gh.MarkerStart)
 	j := strings.Index(body, gh.MarkerEnd)
 	if i >= 0 && j > i {

@@ -1,4 +1,4 @@
-module github.com/Pedro-Revez-Silva/lens
+module github.com/Pedro-Revez-Silva/unbottle
 
 go 1.26.6
 

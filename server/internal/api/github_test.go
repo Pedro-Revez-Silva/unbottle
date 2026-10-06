@@ -15,11 +15,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/api/ghfake"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/auth"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/db"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/diff"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/api/ghfake"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/db"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/diff"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 )
 
 func run(t *testing.T, dir string, args ...string) string {
@@ -37,7 +37,7 @@ func run(t *testing.T, dir string, args ...string) string {
 type client struct {
 	t     *testing.T
 	base  string
-	token string // Lens API token
+	token string // Unbottle API token
 }
 
 func (c client) do(method, path string, in any, out any) int {
@@ -143,7 +143,7 @@ func TestGitHubReviewFlow(t *testing.T) {
 		t.Fatalf("comments not published/mapped after review: %+v", seen)
 	}
 
-	// Reply in Lens -> threaded reply on GitHub.
+	// Reply in Unbottle -> threaded reply on GitHub.
 	var reply Comment
 	author.do("POST", base+"/comments", map[string]any{"body": "it's a constant really", "parentId": seen[0].ID}, &reply)
 	if fake.Called("POST /repos/o/r/pulls/1/comments") != 1 {
@@ -158,7 +158,7 @@ func TestGitHubReviewFlow(t *testing.T) {
 		t.Fatalf("reply should be posted as the author: %v", last["user"])
 	}
 
-	// Resolving in Lens resolves the GitHub thread, looking its ID up on demand.
+	// Resolving in Unbottle resolves the GitHub thread, looking its ID up on demand.
 	if code := author.do("PATCH", fmt.Sprintf("/api/comments/%d", reply.ID), map[string]any{"resolved": true}, nil); code != 204 {
 		t.Fatalf("resolve: %d", code)
 	}
@@ -234,13 +234,13 @@ func contains(xs []string, want string) bool {
 	return false
 }
 
-// newAuthServer runs Lens with GitHub sign-in against the fake, with the fake's
+// newAuthServer runs Unbottle with GitHub sign-in against the fake, with the fake's
 // default token acting as the background bot.
 func newAuthServer(t *testing.T, tmp string, fake *ghfake.Fake) (*httptest.Server, *Server) {
 	t.Helper()
 	ghs := httptest.NewServer(fake)
 	t.Cleanup(ghs.Close)
-	database, err := db.Open(filepath.Join(tmp, "lens.db"))
+	database, err := db.Open(filepath.Join(tmp, "unbottle.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func newAuthServer(t *testing.T, tmp string, fake *ghfake.Fake) (*httptest.Serve
 
 // signIn runs the CLI login hand-off: /auth/login with a loopback port, GitHub's
 // authorize step (simulated by calling the callback with the code GitHub would send),
-// and the redirect to the CLI carrying a Lens API token.
+// and the redirect to the CLI carrying an Unbottle API token.
 func signIn(t *testing.T, ts *httptest.Server, login string) string {
 	t.Helper()
 	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -319,7 +319,7 @@ func TestAuth(t *testing.T) {
 	}
 	var cookie *http.Cookie
 	for _, c := range resp.Cookies() {
-		if c.Name == "lens_session" {
+		if c.Name == "unbottle_session" {
 			cookie = c
 		}
 	}
@@ -671,7 +671,7 @@ func TestCommentSyncAndSuggestions(t *testing.T) {
 		t.Fatalf("suggestions not parsed: %+v %+v", s1.Suggestions, s2.Suggestions)
 	}
 
-	// Edit in Lens -> GitHub; only the author may edit.
+	// Edit in Unbottle -> GitHub; only the author may edit.
 	if code := author.do("PATCH", fmt.Sprintf("/api/comments/%d", plain.ID), map[string]string{"body": "x"}, nil); code != 403 {
 		t.Fatalf("non-author edit = %d", code)
 	}
@@ -819,7 +819,7 @@ func TestViewedSync(t *testing.T) {
 	if fake.Viewed(1, "alice", "a.go") {
 		t.Fatal("file still viewed on GitHub after unviewing a hunk")
 	}
-	// Viewed on github.com shows up in Lens.
+	// Viewed on github.com shows up in Unbottle.
 	fake.SetViewed(1, "alice", "b.go", true)
 	var wt struct{ Viewed []string }
 	alice.do("GET", base+"/walkthrough", nil, &wt)

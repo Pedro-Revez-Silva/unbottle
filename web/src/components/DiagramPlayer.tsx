@@ -48,7 +48,7 @@ export function DiagramPlayer({
     const step = steps[i];
     if (!step) return;
     loadMermaid()
-      .then((mermaid) => mermaid.render(`lens-d${++renderSeq}`, step.source))
+      .then((mermaid) => mermaid.render(`unbottle-d${++renderSeq}`, step.source))
       .then(({ svg }) => {
         if (!live || !host.current) return;
         host.current.innerHTML = svg;
@@ -61,12 +61,12 @@ export function DiagramPlayer({
           let n = 0;
           keys.forEach((node, k) => {
             if (!prevKeys.current.has(k)) {
-              node.classList.add("lens-new");
+              node.classList.add("unbottle-new");
               (node as HTMLElement).style.animationDelay = `${Math.min(n++ * 60, 600)}ms`;
             }
           });
         } else {
-          el.classList.add("lens-fade");
+          el.classList.add("unbottle-fade");
         }
         prevKeys.current = new Set(keys.keys());
         prevStep.current = i;

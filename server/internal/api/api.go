@@ -11,11 +11,11 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/auth"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/diff"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/media"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/storage"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/diff"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/media"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/storage"
 )
 
 type Server struct {

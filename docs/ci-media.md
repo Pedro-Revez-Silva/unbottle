@@ -1,7 +1,7 @@
 # Media from CI
 
 CI jobs can attach screenshots, recordings and before/after comparisons to a PR. They
-authenticate with a Lens API token created under **Settings → API tokens**; the token acts
+authenticate with an Unbottle API token created under **Settings → API tokens**; the token acts
 as the user who created it, and uploading needs read access to the repository (the same as
 commenting).
 
@@ -9,7 +9,7 @@ commenting).
 
 | Request | Purpose |
 |---|---|
-| `POST /api/prs/{id}/media` | Upload to a Lens PR by id |
+| `POST /api/prs/{id}/media` | Upload to an Unbottle PR by id |
 | `POST /api/repos/{repo}/media?branch=<head ref>` | Upload to the open PR for a branch |
 | `POST /api/repos/{repo}/media?pr=<GitHub PR number>` | Upload to a PR by its GitHub number |
 | `POST /api/prs/{id}/compare` | Before/after image comparison |
@@ -17,8 +17,8 @@ commenting).
 | `GET /api/media/{mid}/transcript` | Transcript segments as JSON |
 | `GET /media/{mid}/captions.vtt` | Transcript as a WebVTT caption track |
 
-`{repo}` is the repository's name in Lens (see `lens repo add`, usually the GitHub repo
-name). A PR opened on github.com that Lens hasn't imported yet is imported on the first upload.
+`{repo}` is the repository's name in Unbottle (see `unbottle repo add`, usually the GitHub repo
+name). A PR opened on github.com that Unbottle hasn't imported yet is imported on the first upload.
 
 Uploads are `multipart/form-data` with one or more files plus optional fields, which apply
 to every file in the request. Each can also be given as a query parameter.
@@ -29,7 +29,7 @@ to every file in the request. Each can also be given as a query parameter.
 - `commit`: the SHA the media was produced for. It must be a commit of the PR, either on its
   current head or on an earlier push. Media is flagged stale when files change after that
   commit. Without it, media is tied to the PR's head when uploaded. If CI finishes before
-  Lens has seen the push, Lens fetches once before rejecting the commit.
+  Unbottle has seen the push, Unbottle fetches once before rejecting the commit.
 
 Errors: `404` for an unknown or inaccessible repo or PR, `422` for a commit that isn't part of
 the PR, and `415` for unsupported file types.
@@ -38,12 +38,12 @@ the PR, and `415` for unsupported file types.
 
 Send either JSON with two images already attached to the PR,
 `{"before": 12, "after": 13, "title": "Header"}`, or multipart with `before` and `after`
-files plus optional `title`, `group` and `commit`. Lens shows the result as a slider:
+files plus optional `title`, `group` and `commit`. Unbottle shows the result as a slider:
 drag it, or use the arrow keys, to wipe between the two images.
 
 ## GitHub Actions
 
-Add `LENS_URL` as a repository variable and `LENS_TOKEN` as a secret.
+Add `UNBOTTLE_URL` as a repository variable and `UNBOTTLE_TOKEN` as a secret.
 
 ### With curl
 
@@ -53,22 +53,22 @@ Add `LENS_URL` as a repository variable and `LENS_TOKEN` as a secret.
   continue-on-error: true
   id: e2e
 
-- name: Upload Playwright media to Lens
+- name: Upload Playwright media to Unbottle
   if: always() && github.event_name == 'pull_request'
   env:
-    LENS_URL: ${{ vars.LENS_URL }}
-    LENS_TOKEN: ${{ secrets.LENS_TOKEN }}
+    UNBOTTLE_URL: ${{ vars.UNBOTTLE_URL }}
+    UNBOTTLE_TOKEN: ${{ secrets.UNBOTTLE_TOKEN }}
   run: |
     args=()
     while IFS= read -r -d '' f; do args+=(-F "file=@$f"); done \
       < <(find test-results \( -name '*.webm' -o -name '*.png' \) -print0)
     [ ${#args[@]} -gt 0 ] || exit 0
     curl --fail-with-body -sS \
-      -H "Authorization: Bearer $LENS_TOKEN" \
+      -H "Authorization: Bearer $UNBOTTLE_TOKEN" \
       -F "group=playwright run ${{ github.run_number }}" \
       -F "commit=${{ github.event.pull_request.head.sha }}" \
       "${args[@]}" \
-      "$LENS_URL/api/repos/${{ github.event.repository.name }}/media?pr=${{ github.event.pull_request.number }}"
+      "$UNBOTTLE_URL/api/repos/${{ github.event.repository.name }}/media?pr=${{ github.event.pull_request.number }}"
 ```
 
 Use `github.event.pull_request.head.sha` rather than `github.sha`, which is a temporary
@@ -77,16 +77,16 @@ merge commit on `pull_request` events and isn't part of the PR.
 ### With the CLI
 
 ```yaml
-- name: Upload Playwright media to Lens
+- name: Upload Playwright media to Unbottle
   if: always() && github.event_name == 'pull_request'
   env:
-    LENS_URL: ${{ vars.LENS_URL }}
-    LENS_TOKEN: ${{ secrets.LENS_TOKEN }}
+    UNBOTTLE_URL: ${{ vars.UNBOTTLE_URL }}
+    UNBOTTLE_TOKEN: ${{ secrets.UNBOTTLE_TOKEN }}
   run: |
-    # Or download a prebuilt lens binary.
-    go install github.com/Pedro-Revez-Silva/lens/cli/cmd/lens@latest
+    # Or download a prebuilt unbottle binary.
+    go install github.com/Pedro-Revez-Silva/unbottle/cli/cmd/unbottle@latest
     find test-results \( -name '*.webm' -o -name '*.png' \) -print0 | xargs -0 -r \
-      lens media add -repo ${{ github.event.repository.name }} \
+      unbottle media add -repo ${{ github.event.repository.name }} \
         -github-pr ${{ github.event.pull_request.number }} \
         -commit ${{ github.event.pull_request.head.sha }} \
         -group "playwright run ${{ github.run_number }}"
@@ -101,7 +101,7 @@ record every test.
 
 ## Transcripts
 
-Set `LENS_TRANSCRIBE_CMD` to a shell command template and Lens transcribes every uploaded
+Set `UNBOTTLE_TRANSCRIBE_CMD` to a shell command template and Unbottle transcribes every uploaded
 video after transcoding. The audio is first extracted as 16 kHz mono WAV.
 
 | Placeholder | Value |
@@ -115,17 +115,17 @@ VTT/SRT to standard output. For example, with
 [whisper.cpp](https://github.com/ggml-org/whisper.cpp):
 
 ```sh
-LENS_TRANSCRIBE_CMD='whisper-cli -m /models/ggml-base.en.bin -ovtt -of {out} {in}'
+UNBOTTLE_TRANSCRIBE_CMD='whisper-cli -m /models/ggml-base.en.bin -ovtt -of {out} {in}'
 ```
 
 With openai-whisper, use `whisper {in} --model base --output_format vtt --output_dir {dir}`.
 
-Lens does not ship a speech-to-text model. The video becomes playable before transcription
+Unbottle does not ship a speech-to-text model. The video becomes playable before transcription
 finishes. If transcription fails, the error is shown under the video and the video itself is
 unaffected. Videos without an audio track are skipped.
 
 Transcripts appear as captions and as a transcript panel under the player; clicking a line
 seeks there. The media panel can search transcripts using SQLite FTS5: each word is matched
-as a prefix, and all words must match. Agent context (`lens pr context`) includes
+as a prefix, and all words must match. Agent context (`unbottle pr context`) includes
 transcripts as timestamped lines, capped at about 6 KB in total. The rest is available from
 `/api/media/{mid}/transcript`.

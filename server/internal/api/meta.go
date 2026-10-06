@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 )
 
 func (s *Server) storeMeta(ctx context.Context, prID int64, m gh.Meta) {

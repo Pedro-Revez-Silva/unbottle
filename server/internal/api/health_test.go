@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/api/ghfake"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/storage"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/api/ghfake"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/storage"
 )
 
 type downStore struct{ storage.Store }

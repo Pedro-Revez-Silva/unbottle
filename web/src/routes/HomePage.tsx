@@ -217,7 +217,7 @@ export function NewPRPage() {
         ← PRs
       </Link>
       <h1>Open a pull request</h1>
-      <p className="muted">Push your branch to GitHub first. Lens opens the GitHub PR for you; add a walkthrough, video and diagrams once it's created.</p>
+      <p className="muted">Push your branch to GitHub first. Unbottle opens the GitHub PR for you; add a walkthrough, video and diagrams once it's created.</p>
       <div className="form-grid">
         <label>Repository</label>
         <select value={repo} onChange={(e) => (setRepo(e.target.value), setHead(""))}>

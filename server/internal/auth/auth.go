@@ -27,14 +27,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 )
 
 const (
-	cookieName  = "lens_session"
+	cookieName  = "unbottle_session"
 	sessionTTL  = 30 * 24 * time.Hour
 	stateTTL    = 10 * time.Minute
-	tokenPrefix = "lens_"
+	tokenPrefix = "unbottle_"
 )
 
 type User struct {
@@ -76,9 +76,9 @@ type cachedClient struct {
 // tokens undecryptable, which simply forces users to sign in again.
 func New(db *sql.DB, secret string) (*Service, error) {
 	if len(secret) < 32 {
-		return nil, errors.New("LENS_SECRET must be at least 32 characters")
+		return nil, errors.New("UNBOTTLE_SECRET must be at least 32 characters")
 	}
-	k := sha256.Sum256([]byte("lens-token-encryption:" + secret))
+	k := sha256.Sum256([]byte("unbottle-token-encryption:" + secret))
 	return &Service{DB: db, key: k[:], clients: map[int64]cachedClient{}}, nil
 }
 
@@ -285,7 +285,7 @@ func CheckCSRF(r *http.Request, id *Identity) bool {
 func (s *Service) redirectURI() string { return strings.TrimRight(s.PublicURL, "/") + "/auth/callback" }
 
 // Login starts the flow. ?cli_port=N&cli_nonce=X hands the result to a CLI listening on
-// loopback, so the CLI never sees the GitHub token, only a Lens API token.
+// loopback, so the CLI never sees the GitHub token, only an Unbottle API token.
 func (s *Service) Login(w http.ResponseWriter, r *http.Request) {
 	if !s.Enabled() {
 		http.Redirect(w, r, "/", http.StatusFound)

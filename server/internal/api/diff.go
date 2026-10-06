@@ -4,15 +4,15 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/auth"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
 	"io"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/diff"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/walkthrough"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/diff"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/walkthrough"
 )
 
 var shaRe = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
@@ -433,7 +433,7 @@ func (s *Server) fullyViewedFiles(ctx context.Context, p PR, repo Repo, user str
 }
 
 // pushViewed mirrors file-level viewed changes to GitHub as the user. Best effort: a
-// failure leaves Lens's state intact and is retried implicitly on the next change.
+// failure leaves Unbottle's state intact and is retried implicitly on the next change.
 func (s *Server) pushViewed(ctx context.Context, p PR, repo Repo, before, after map[string]bool) {
 	if before == nil || after == nil || p.GitHubNumber == 0 {
 		return
@@ -458,8 +458,8 @@ func (s *Server) pushViewed(ctx context.Context, p PR, repo Repo, before, after 
 	}
 }
 
-// pullViewed copies files viewed on github.com into Lens's per-hunk state. Only additive:
-// GitHub forgets viewed state when a file changes, while Lens keeps unchanged hunks viewed.
+// pullViewed copies files viewed on github.com into Unbottle's per-hunk state. Only additive:
+// GitHub forgets viewed state when a file changes, while Unbottle keeps unchanged hunks viewed.
 func (s *Server) pullViewed(ctx context.Context, p PR, repo Repo, d *diff.Diff, user string) {
 	id, ok := auth.FromContext(ctx)
 	if !ok || id.GH == nil || p.GitHubNumber == 0 {

@@ -9,12 +9,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/auth"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
 )
 
-// Access mirrors GitHub: a user sees a repository in Lens only if they can read it on
+// Access mirrors GitHub: a user sees a repository in Unbottle only if they can read it on
 // GitHub, and writes need push (or triage, for review actions GitHub allows to them).
-// GitHub still enforces every action; this keeps Lens from showing code or discussion to
+// GitHub still enforces every action; this keeps Unbottle from showing code or discussion to
 // people who couldn't see it on github.com.
 
 type perm int

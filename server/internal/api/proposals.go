@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/diff"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/diff"
 )
 
 // Walkthrough proposals let agents (or reviewers) suggest a reading order without touching

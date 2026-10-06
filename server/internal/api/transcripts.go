@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/media"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/media"
 )
 
 func (s *Server) transcript(ctx context.Context, mid int64) ([]media.Segment, error) {

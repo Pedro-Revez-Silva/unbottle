@@ -10,24 +10,24 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/auth"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/diff"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/diff"
 )
 
 // The MCP endpoint exposes the same operations as the REST API to agents. It sits behind
 // requireUser and runs stateless, so every HTTP request is authenticated on its own and
 // tool handlers act as the caller, with the caller's GitHub permissions.
 
-const mcpInstructions = `Lens is a pull-request review platform on top of GitHub. PRs are identified by their Lens ID (the "pr" argument), not the GitHub number; use list_prs to find them.
+const mcpInstructions = `Unbottle is a pull-request review platform on top of GitHub. PRs are identified by their Unbottle ID (the "pr" argument), not the GitHub number; use list_prs to find them.
 
 Start with get_pr_context: it returns the PR in walkthrough order as markdown. Every hunk is fenced as ` + "```diff id=<hunk id>" + `; that ID is how you refer to a hunk in get_diff_hunks and propose_walkthrough. IDs are content hashes, stable across pushes that don't change the hunk.
 
 To comment on a line, call get_diff_hunks for line numbers, then add_comment with file, line and side. Use pending=true to batch comments and submit_review to post them with a verdict.
 
-propose_walkthrough never changes the author's walkthrough; it stores a proposal the PR author can preview, accept or dismiss in Lens.`
+propose_walkthrough never changes the author's walkthrough; it stores a proposal the PR author can preview, accept or dismiss in Unbottle.`
 
 func (s *Server) mcpHandler() http.Handler {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "lens", Title: "Lens", Version: "0.1.0"}, &mcp.ServerOptions{Instructions: mcpInstructions})
+	srv := mcp.NewServer(&mcp.Implementation{Name: "unbottle", Title: "Unbottle", Version: "0.1.0"}, &mcp.ServerOptions{Instructions: mcpInstructions})
 	s.addMCPTools(srv)
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
 		Stateless:    true,
@@ -39,29 +39,29 @@ func (s *Server) mcpHandler() http.Handler {
 }
 
 type prArg struct {
-	PR int64 `json:"pr" jsonschema:"Lens PR ID (from list_prs or the Lens URL /prs/<id>), not the GitHub PR number"`
+	PR int64 `json:"pr" jsonschema:"Unbottle PR ID (from list_prs or the Unbottle URL /prs/<id>), not the GitHub PR number"`
 }
 
 type listPRsArgs struct {
 	State string `json:"state,omitempty" jsonschema:"open (default), closed, merged or all"`
-	Repo  string `json:"repo,omitempty" jsonschema:"Lens repo name to filter by"`
+	Repo  string `json:"repo,omitempty" jsonschema:"Unbottle repo name to filter by"`
 }
 
 type contextArgs struct {
-	PR               int64  `json:"pr" jsonschema:"Lens PR ID"`
+	PR               int64  `json:"pr" jsonschema:"Unbottle PR ID"`
 	Since            string `json:"since,omitempty" jsonschema:"only show changes after this head SHA (e.g. the head you last reviewed); default is the whole PR"`
 	IncludeGenerated bool   `json:"include_generated,omitempty" jsonschema:"include hunks of generated files and lockfiles (listed by ID only by default)"`
 	MaxHunkLines     int    `json:"max_hunk_lines,omitempty" jsonschema:"truncate hunks longer than this (default 300); use get_diff_hunks for the full text"`
 }
 
 type hunksArgs struct {
-	PR    int64    `json:"pr" jsonschema:"Lens PR ID"`
+	PR    int64    `json:"pr" jsonschema:"Unbottle PR ID"`
 	IDs   []string `json:"ids" jsonschema:"hunk IDs exactly as printed by get_pr_context in the diff fence (e.g. 3f2a9c0d1e4b5a67); at most 200"`
 	Since string   `json:"since,omitempty" jsonschema:"same value passed to get_pr_context, if any"`
 }
 
 type commentArgs struct {
-	PR      int64  `json:"pr" jsonschema:"Lens PR ID"`
+	PR      int64  `json:"pr" jsonschema:"Unbottle PR ID"`
 	Body    string `json:"body" jsonschema:"comment text (GitHub-flavoured markdown)"`
 	File    string `json:"file,omitempty" jsonschema:"file path for a line comment; omit for a comment on the whole PR"`
 	Line    int    `json:"line,omitempty" jsonschema:"line number from get_diff_hunks: the NEW number for side RIGHT, the OLD number for side LEFT"`
@@ -71,13 +71,13 @@ type commentArgs struct {
 }
 
 type reviewArgs struct {
-	PR    int64  `json:"pr" jsonschema:"Lens PR ID"`
+	PR    int64  `json:"pr" jsonschema:"Unbottle PR ID"`
 	Event string `json:"event" jsonschema:"APPROVE, REQUEST_CHANGES or COMMENT"`
 	Body  string `json:"body,omitempty" jsonschema:"review summary; required for REQUEST_CHANGES"`
 }
 
 type proposeArgs struct {
-	PR        int64             `json:"pr" jsonschema:"Lens PR ID"`
+	PR        int64             `json:"pr" jsonschema:"Unbottle PR ID"`
 	Sections  []proposalSection `json:"sections" jsonschema:"sections in the order a reviewer should read them"`
 	Rationale string            `json:"rationale,omitempty" jsonschema:"why this order helps a reviewer; shown to the author"`
 }
@@ -89,7 +89,7 @@ type proposalSection struct {
 }
 
 type diagramArgs struct {
-	PR    int64         `json:"pr" jsonschema:"Lens PR ID"`
+	PR    int64         `json:"pr" jsonschema:"Unbottle PR ID"`
 	Title string        `json:"title,omitempty" jsonschema:"diagram title"`
 	Steps []DiagramStep `json:"steps" jsonschema:"frames of the animation; each step is a complete Mermaid diagram (source), optionally linked to code with filePath and line"`
 }
@@ -100,7 +100,7 @@ type chaptersArgs struct {
 }
 
 type metaArgs struct {
-	PR              int64    `json:"pr" jsonschema:"Lens PR ID"`
+	PR              int64    `json:"pr" jsonschema:"Unbottle PR ID"`
 	AddReviewers    []string `json:"add_reviewers,omitempty" jsonschema:"GitHub logins, or org/team-slug for teams, to request reviews from"`
 	RemoveReviewers []string `json:"remove_reviewers,omitempty" jsonschema:"logins or org/team-slug to remove as requested reviewers"`
 	AddAssignees    []string `json:"add_assignees,omitempty" jsonschema:"GitHub logins to assign"`
@@ -111,13 +111,13 @@ type metaArgs struct {
 }
 
 type suggestionsArgs struct {
-	PR      int64           `json:"pr" jsonschema:"Lens PR ID"`
+	PR      int64           `json:"pr" jsonschema:"Unbottle PR ID"`
 	Items   []suggestionRef `json:"items" jsonschema:"suggestions to apply: commentId from list_comments and index of the suggestion within that comment's suggestions list (usually 0)"`
 	Message string          `json:"message,omitempty" jsonschema:"commit message (default: Apply suggestion(s) from code review)"`
 }
 
 type createPRArgs struct {
-	Repo      string   `json:"repo" jsonschema:"Lens repo name"`
+	Repo      string   `json:"repo" jsonschema:"Unbottle repo name"`
 	Title     string   `json:"title" jsonschema:"PR title"`
 	Body      string   `json:"body,omitempty" jsonschema:"PR description (markdown)"`
 	Base      string   `json:"base,omitempty" jsonschema:"base branch (default main)"`
@@ -146,7 +146,7 @@ func (s *Server) addMCPTools(srv *mcp.Server) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_prs",
-		Description: "List pull requests in Lens that you can read, most recently updated first. Returns each PR's Lens ID (use it as the pr argument of other tools), repo, title, author, branches, state and GitHub URL.",
+		Description: "List pull requests in Unbottle that you can read, most recently updated first. Returns each PR's Unbottle ID (use it as the pr argument of other tools), repo, title, author, branches, state and GitHub URL.",
 		Annotations: ro,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listPRsArgs) (*mcp.CallToolResult, any, error) {
 		if in.State == "" {
@@ -264,7 +264,7 @@ func (s *Server) addMCPTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "propose_walkthrough",
 		Description: "Propose a reading order for the PR: sections of hunks, each with a title and an explanation. Use the hunk IDs from get_pr_context (```diff id=<hunk id>, or `id=file:<path>` for files without a textual diff). " +
-			"This does NOT change the PR: it is stored as a proposal that the author can preview, accept or dismiss in Lens. " +
+			"This does NOT change the PR: it is stored as a proposal that the author can preview, accept or dismiss in Unbottle. " +
 			"Unknown or repeated IDs are dropped and returned in dropped; hunks you leave out are counted in unassigned and will show under \"Other changes\". Aim to place every hunk.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in proposeArgs) (*mcp.CallToolResult, any, error) {
 		p, repo, err := s.mcpPR(ctx, in.PR, false)
@@ -309,7 +309,7 @@ func (s *Server) addMCPTools(srv *mcp.Server) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "create_pr",
-		Description: "Open a PR in Lens from a pushed branch (needs write access), optionally publishing it on GitHub. Returns the PR with its Lens ID.",
+		Description: "Open a PR in Unbottle from a pushed branch (needs write access), optionally publishing it on GitHub. Returns the PR with its Unbottle ID.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createPRArgs) (*mcp.CallToolResult, any, error) {
 		if _, ok := auth.FromContext(ctx); !ok {
 			return nil, nil, errf(401, "not signed in")

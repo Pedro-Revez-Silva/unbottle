@@ -214,11 +214,11 @@ input { min-width: 0; }
 .steps-dots { display: flex; gap: 4px; flex: 1; justify-content: center; }
 .dot { width: 10px; height: 10px; padding: 0; border-radius: 50%; background: var(--border); border: none; }
 .dot.active { background: var(--accent); }
-.lens-new { animation: lens-pop 0.5s ease-out both; }
-.lens-fade { animation: lens-fade 0.35s ease-out both; }
+.unbottle-new { animation: unbottle-pop 0.5s ease-out both; }
+.unbottle-fade { animation: unbottle-fade 0.35s ease-out both; }
 /* Opacity/filter only: Mermaid positions nodes with the transform attribute, which CSS transforms would override. */
-@keyframes lens-pop { 0% { opacity: 0; filter: drop-shadow(0 0 0 transparent); } 60% { opacity: 1; filter: drop-shadow(0 0 6px var(--accent)); } 100% { opacity: 1; filter: none; } }
-@keyframes lens-fade { from { opacity: 0.2; } to { opacity: 1; } }
+@keyframes unbottle-pop { 0% { opacity: 0; filter: drop-shadow(0 0 0 transparent); } 60% { opacity: 1; filter: drop-shadow(0 0 6px var(--accent)); } 100% { opacity: 1; filter: none; } }
+@keyframes unbottle-fade { from { opacity: 0.2; } to { opacity: 1; } }
 .diagram-editor { display: flex; flex-direction: column; gap: 6px; }
 .steps-list { display: flex; flex-wrap: wrap; gap: 4px; }
 .steps-list button { font-size: 12px; }

@@ -6,7 +6,7 @@ import (
 	"os/exec"
 	"time"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/storage"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/storage"
 )
 
 // Health serves GET /healthz and /readyz. They need no authentication.
@@ -30,7 +30,7 @@ type check struct {
 	Error    string `json:"error,omitempty"`
 }
 
-// readyz reports whether Lens can serve traffic: the database answers, git is installed,
+// readyz reports whether Unbottle can serve traffic: the database answers, git is installed,
 // and media storage is reachable when configured. ffmpeg is reported but optional, since
 // only video processing needs it.
 func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {

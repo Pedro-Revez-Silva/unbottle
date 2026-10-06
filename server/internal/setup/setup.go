@@ -1,7 +1,7 @@
-// Package setup serves /setup, which creates Lens's GitHub App through GitHub's App
+// Package setup serves /setup, which creates Unbottle's GitHub App through GitHub's App
 // manifest flow and shows the resulting credentials for the admin's .env. It is only
 // mounted while GitHub sign-in is unconfigured, and only answers requests from loopback
-// or carrying LENS_SETUP_TOKEN.
+// or carrying UNBOTTLE_SETUP_TOKEN.
 package setup
 
 import (
@@ -21,11 +21,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 )
 
 const (
-	cookieName = "lens_setup"
+	cookieName = "unbottle_setup"
 	stateTTL   = time.Hour // GitHub's limit for completing the flow
 )
 
@@ -33,7 +33,7 @@ type Handler struct {
 	PublicURL string
 	WebURL    string // https://github.com or a GitHub Enterprise host
 	APIURL    string // REST base; empty for api.github.com
-	Token     string // LENS_SETUP_TOKEN; empty allows loopback only
+	Token     string // UNBOTTLE_SETUP_TOKEN; empty allows loopback only
 	HTTP      *http.Client
 
 	mu     sync.Mutex
@@ -91,14 +91,14 @@ func (h *Handler) allowed(w http.ResponseWriter, r *http.Request) bool {
 
 var orgName = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 
-// Manifest returns the GitHub App registration Lens needs: user-to-server sign-in,
-// background access to PRs and code, and the webhooks Lens consumes.
+// Manifest returns the GitHub App registration Unbottle needs: user-to-server sign-in,
+// background access to PRs and code, and the webhooks Unbottle consumes.
 func (h *Handler) Manifest(name string) map[string]any {
 	pub := h.public()
 	return map[string]any{
 		"name":                     name,
 		"url":                      pub,
-		"description":              "Lens: PR reviews with walkthroughs, video and diagrams.",
+		"description":              "Unbottle: PR reviews with walkthroughs, video and diagrams.",
 		"hook_attributes":          map[string]any{"url": pub + "/webhooks/github", "active": true},
 		"redirect_url":             pub + "/setup/callback",
 		"callback_urls":            []string{pub + "/auth/callback"},
@@ -124,7 +124,7 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 	org := strings.TrimSpace(r.PostFormValue("org"))
 	name := strings.TrimSpace(r.PostFormValue("name"))
 	if name == "" {
-		name = "Lens"
+		name = "Unbottle"
 	}
 	if org != "" && !orgName.MatchString(org) {
 		h.render(w, http.StatusBadRequest, page{Step: "start", Token: r.PostFormValue("token"), PublicURL: h.public(), WebURL: h.web(), Error: "That doesn't look like a GitHub organization name."})
@@ -175,13 +175,13 @@ func (h *Handler) callback(w http.ResponseWriter, r *http.Request) {
 	secret := make([]byte, 32)
 	rand.Read(secret)
 	h.render(w, http.StatusOK, page{
-		Step:       "done",
-		App:        app,
-		LensSecret: base64.RawURLEncoding.EncodeToString(secret),
-		InstallURL: strings.TrimRight(app.HTMLURL, "/") + "/installations/new",
-		PublicURL:  h.public(),
-		WebURL:     h.web(),
-		APIURL:     h.APIURL,
+		Step:           "done",
+		App:            app,
+		UnbottleSecret: base64.RawURLEncoding.EncodeToString(secret),
+		InstallURL:     strings.TrimRight(app.HTMLURL, "/") + "/installations/new",
+		PublicURL:      h.public(),
+		WebURL:         h.web(),
+		APIURL:         h.APIURL,
 	})
 }
 
@@ -200,18 +200,18 @@ func randHex(n int) string {
 }
 
 type page struct {
-	Step       string
-	Token      string
-	PublicURL  string
-	WebURL     string
-	APIURL     string
-	Error      string
-	Action     string
-	Manifest   string
-	Org        string
-	App        gh.AppCredentials
-	LensSecret string
-	InstallURL string
+	Step           string
+	Token          string
+	PublicURL      string
+	WebURL         string
+	APIURL         string
+	Error          string
+	Action         string
+	Manifest       string
+	Org            string
+	App            gh.AppCredentials
+	UnbottleSecret string
+	InstallURL     string
 }
 
 //go:embed setup.html

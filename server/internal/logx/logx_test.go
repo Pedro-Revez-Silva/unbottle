@@ -20,13 +20,13 @@ func TestJSONLogsWithRequestIDAndRedaction(t *testing.T) {
 	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		slog.ErrorContext(r.Context(), "request failed",
 			"err", errors.New("GET https://api.github.com/user: bad credentials for ghp_abcdefghijklmnop"),
-			"client_secret", "s3cr3t", "token", "lens_abcdefghijkl")
+			"client_secret", "s3cr3t", "token", "unbottle_abcdefghijkl")
 		w.WriteHeader(502)
 	}), func(string) bool { return true })
 
 	req := httptest.NewRequest("GET", "/api/me?code=oauth-code&state=xyz", nil)
-	req.Header.Set("Authorization", "Bearer lens_abcdefghijkl")
-	req.Header.Set("Cookie", "lens_session=supersecret")
+	req.Header.Set("Authorization", "Bearer unbottle_abcdefghijkl")
+	req.Header.Set("Cookie", "unbottle_session=supersecret")
 	req.Header.Set("X-Request-Id", "edge-123")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -35,7 +35,7 @@ func TestJSONLogsWithRequestIDAndRedaction(t *testing.T) {
 	}
 
 	out := buf.String()
-	for _, secret := range []string{"ghp_abcdefghijklmnop", "s3cr3t", "lens_abcdefghijkl", "supersecret", "oauth-code", "xyz"} {
+	for _, secret := range []string{"ghp_abcdefghijklmnop", "s3cr3t", "unbottle_abcdefghijkl", "supersecret", "oauth-code", "xyz"} {
 		if strings.Contains(out, secret) {
 			t.Fatalf("log leaks %q:\n%s", secret, out)
 		}

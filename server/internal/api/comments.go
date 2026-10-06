@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 )
 
 type Comment struct {
@@ -175,9 +175,9 @@ func (s *Server) commentLink(prID, id int64) string {
 	return fmt.Sprintf("%s/prs/%d#comment-%d", strings.TrimRight(s.PublicURL, "/"), prID, id)
 }
 
-// pushComment mirrors a Lens comment to GitHub. Line comments go on the diff when GitHub
+// pushComment mirrors an Unbottle comment to GitHub. Line comments go on the diff when GitHub
 // accepts the position; otherwise (e.g. lines outside GitHub's truncated diff) they become
-// a conversation comment that links to the exact spot in Lens.
+// a conversation comment that links to the exact spot in Unbottle.
 func (s *Server) pushComment(ctx context.Context, p PR, repo Repo, id int64) {
 	c, err := s.comment(ctx, id)
 	if err != nil {
@@ -192,7 +192,7 @@ func (s *Server) pushComment(ctx context.Context, p PR, repo Repo, id int64) {
 		if parentGH > 0 && parentKind == "review" {
 			gc, err = s.ghc(ctx, repo).Reply(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, parentGH, c.Body)
 		} else {
-			body := fmt.Sprintf("Reply on **`%s` line %d** ([view in Lens](%s))\n\n%s", c.FilePath, c.Line, s.commentLink(p.ID, c.ParentID), c.Body)
+			body := fmt.Sprintf("Reply on **`%s` line %d** ([view in Unbottle](%s))\n\n%s", c.FilePath, c.Line, s.commentLink(p.ID, c.ParentID), c.Body)
 			gc, err = s.ghc(ctx, repo).IssueComment(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, body)
 		}
 	case c.FilePath != "" && c.Line > 0:
@@ -212,7 +212,7 @@ func (s *Server) pushComment(ctx context.Context, p PR, repo Repo, id int64) {
 }
 
 func (s *Server) anchoredBody(prID int64, c Comment) string {
-	return fmt.Sprintf("**`%s` line %d** ([view in Lens](%s))\n\n%s", c.FilePath, c.Line, s.commentLink(prID, c.ID), c.Body)
+	return fmt.Sprintf("**`%s` line %d** ([view in Unbottle](%s))\n\n%s", c.FilePath, c.Line, s.commentLink(prID, c.ID), c.Body)
 }
 
 // updateComment edits, resolves or unresolves. Resolution applies to the whole thread and
@@ -434,7 +434,7 @@ func (s *Server) pullComments(ctx context.Context, p PR, repo Repo) (int, error)
 	return n, nil
 }
 
-// lookupThread finds the GitHub review thread for a comment created from Lens, whose
+// lookupThread finds the GitHub review thread for a comment created from Unbottle, whose
 // thread ID GitHub doesn't return on creation.
 func (s *Server) lookupThread(ctx context.Context, prID, githubID int64) string {
 	p, repo, err := s.loadPR(ctx, prID)

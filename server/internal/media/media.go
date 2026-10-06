@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/storage"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/storage"
 )
 
 // Processor turns uploaded videos into a web-friendly MP4 (H.264, faststart),

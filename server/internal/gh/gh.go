@@ -189,12 +189,12 @@ func (c *Client) ListComments(ctx context.Context, owner, repo string, number in
 }
 
 const (
-	MarkerStart   = "<!-- lens:start -->"
-	MarkerEnd     = "<!-- lens:end -->"
-	MarkerComment = "<!-- lens:comment -->"
+	MarkerStart   = "<!-- unbottle:start -->"
+	MarkerEnd     = "<!-- unbottle:end -->"
+	MarkerComment = "<!-- unbottle:comment -->"
 )
 
-// MergeBody replaces the Lens-managed block in a PR body and keeps anything a human wrote outside it.
+// MergeBody replaces the Unbottle-managed block in a PR body and keeps anything a human wrote outside it.
 func MergeBody(existing, block string) string {
 	managed := MarkerStart + "\n" + block + "\n" + MarkerEnd
 	i := strings.Index(existing, MarkerStart)
@@ -532,7 +532,7 @@ func (c *Client) RepoPermission(ctx context.Context, owner, repo string) (string
 	return "pull", nil
 }
 
-// Meta is the people-and-labels side of a PR that Lens mirrors locally.
+// Meta is the people-and-labels side of a PR that Unbottle mirrors locally.
 type Meta struct {
 	Reviewers     []string `json:"reviewers"`     // requested users (pending review)
 	TeamReviewers []string `json:"teamReviewers"` // requested team slugs

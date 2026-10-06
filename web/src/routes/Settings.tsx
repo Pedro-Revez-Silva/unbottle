@@ -63,8 +63,8 @@ export function SettingsPage() {
       <h1>Settings</h1>
       <h2 className="mt">API tokens</h2>
       <p className="muted">
-        For CI and agents. Use with <code>LENS_TOKEN=… lens …</code> or an <code>Authorization: Bearer</code> header. Tokens act as you. For your own machine,{" "}
-        <code>lens auth login</code> creates one automatically.
+        For CI and agents. Use with <code>UNBOTTLE_TOKEN=… unbottle …</code> or an <code>Authorization: Bearer</code> header. Tokens act as you. For your own machine,{" "}
+        <code>unbottle auth login</code> creates one automatically.
       </p>
       {!me.data?.auth ? (
         <p className="warn">GitHub sign-in isn't configured, so this instance runs in single-user mode without tokens.</p>

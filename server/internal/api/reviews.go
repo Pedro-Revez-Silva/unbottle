@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 )
 
 type Review struct {

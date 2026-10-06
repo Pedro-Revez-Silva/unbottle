@@ -9,7 +9,7 @@ import (
 func TestBackup(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	src := filepath.Join(dir, "lens.db")
+	src := filepath.Join(dir, "unbottle.db")
 	d, err := Open(src)
 	if err != nil {
 		t.Fatal(err)

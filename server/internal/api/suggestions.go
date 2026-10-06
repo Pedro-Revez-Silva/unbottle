@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 )
 
 // Suggestion is a ```suggestion block in a line comment: replacement text for the

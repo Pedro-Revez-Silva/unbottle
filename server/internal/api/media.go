@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 )
 
 type Chapter struct {
@@ -196,7 +196,7 @@ func (s *Server) uploadMedia(w http.ResponseWriter, r *http.Request) error {
 }
 
 // uploadRepoMedia is the CI entry point: CI knows the repository, branch or GitHub PR
-// number and commit, not the Lens PR id. PRs opened on github.com are imported on demand.
+// number and commit, not the Unbottle PR id. PRs opened on github.com are imported on demand.
 func (s *Server) uploadRepoMedia(w http.ResponseWriter, r *http.Request) error {
 	repo, err := s.loadRepo(r.Context(), "name=?", r.PathValue("repo"))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -283,7 +283,7 @@ func (s *Server) importForCI(ctx context.Context, repo Repo, gp gh.PR) (int64, e
 
 // prCommit resolves sha to a full commit belonging to the PR: on the current head's history
 // since the merge base, or on a revision pushed earlier. An unknown commit triggers one
-// fetch, since CI often finishes before Lens has seen the push.
+// fetch, since CI often finishes before Unbottle has seen the push.
 func (s *Server) prCommit(ctx context.Context, p PR, repo Repo, sha string) (string, error) {
 	if sha = strings.ToLower(strings.TrimSpace(sha)); !shaRe.MatchString(sha) {
 		return "", errf(400, "commit must be a hex SHA")
@@ -631,7 +631,7 @@ func (s *Server) addDiagram(ctx context.Context, p PR, in diagramIn) (Media, err
 	}
 	b, _ := json.Marshal(map[string]any{"steps": in.Steps})
 	res, err := s.DB.ExecContext(ctx, `INSERT INTO media(pr_id, kind, title, diagram, content_type, head_sha) VALUES(?,?,?,?,?,?)`,
-		p.ID, "diagram", firstNonEmpty(in.Title, "Diagram"), string(b), "application/vnd.lens.diagram+json", p.HeadSHA)
+		p.ID, "diagram", firstNonEmpty(in.Title, "Diagram"), string(b), "application/vnd.unbottle.diagram+json", p.HeadSHA)
 	if err != nil {
 		return Media{}, err
 	}
@@ -766,7 +766,7 @@ func (s *Server) setChapters(ctx context.Context, prID, mid int64, in []Chapter)
 }
 
 // serveMedia proxies objects from storage with Range support so video seeking works.
-// HTML is served with a CSP sandbox, giving it an opaque origin with no access to Lens.
+// HTML is served with a CSP sandbox, giving it an opaque origin with no access to Unbottle.
 func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 	mid, err := pathID(r, "mid")
 	if err != nil {

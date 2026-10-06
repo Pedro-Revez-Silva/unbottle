@@ -12,8 +12,8 @@ import (
 	"sync"
 )
 
-// Mirror is a bare clone kept in sync with its source. Lens-owned refs live under
-// refs/lens/ so `fetch --prune` never removes the revisions a review depends on.
+// Mirror is a bare clone kept in sync with its source. Unbottle-owned refs live under
+// refs/unbottle/ so `fetch --prune` never removes the revisions a review depends on.
 type Mirror struct {
 	Dir    string
 	Source string
@@ -71,7 +71,7 @@ func (m *Mirror) MergeBase(ctx context.Context, a, b string) (string, error) {
 
 // Pin keeps a commit reachable after force-pushes so older revisions stay diffable.
 func (m *Mirror) Pin(ctx context.Context, prID int64, sha string) error {
-	_, err := m.run(ctx, "update-ref", fmt.Sprintf("refs/lens/pr/%d/%s", prID, sha), sha)
+	_, err := m.run(ctx, "update-ref", fmt.Sprintf("refs/unbottle/pr/%d/%s", prID, sha), sha)
 	return err
 }
 

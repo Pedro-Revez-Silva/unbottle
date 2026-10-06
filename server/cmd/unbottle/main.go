@@ -18,15 +18,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/api"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/auth"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/db"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/diff"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/gh"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/logx"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/media"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/setup"
-	"github.com/Pedro-Revez-Silva/lens/server/internal/storage"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/api"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/db"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/diff"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/logx"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/media"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/setup"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/storage"
 )
 
 func env(k, def string) string {
@@ -37,20 +37,20 @@ func env(k, def string) string {
 }
 
 const usage = `Usage:
-  lens-server                 run the server (configured with LENS_* environment variables)
-  lens-server backup <path>   write a consistent snapshot of $LENS_DATA_DIR/lens.db to <path>
-  lens-server healthcheck     exit 0 if the local server answers /healthz (for container health checks)
+  unbottle-server                 run the server (configured with UNBOTTLE_* environment variables)
+  unbottle-server backup <path>   write a consistent snapshot of $UNBOTTLE_DATA_DIR/unbottle.db to <path>
+  unbottle-server healthcheck     exit 0 if the local server answers /healthz (for container health checks)
 `
 
 func main() {
-	slog.SetDefault(logx.New(os.Stderr, os.Getenv("LENS_LOG_FORMAT"), logx.ParseLevel(os.Getenv("LENS_LOG_LEVEL"))))
+	slog.SetDefault(logx.New(os.Stderr, os.Getenv("UNBOTTLE_LOG_FORMAT"), logx.ParseLevel(os.Getenv("UNBOTTLE_LOG_LEVEL"))))
 	if len(os.Args) > 1 {
 		var err error
 		switch os.Args[1] {
 		case "backup":
 			err = backup(context.Background(), os.Args[2:])
 		case "healthcheck":
-			err = healthcheck(env("LENS_ADDR", "127.0.0.1:7420"))
+			err = healthcheck(env("UNBOTTLE_ADDR", "127.0.0.1:7420"))
 		case "help", "-h", "-help", "--help":
 			fmt.Print(usage)
 			return
@@ -59,7 +59,7 @@ func main() {
 			os.Exit(2)
 		}
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "lens-server:", err)
+			fmt.Fprintln(os.Stderr, "unbottle-server:", err)
 			os.Exit(1)
 		}
 		return
@@ -74,14 +74,14 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	dataDir := env("LENS_DATA_DIR", "./data")
-	addr := env("LENS_ADDR", "127.0.0.1:7420")
+	dataDir := env("UNBOTTLE_DATA_DIR", "./data")
+	addr := env("UNBOTTLE_ADDR", "127.0.0.1:7420")
 	for _, d := range []string{dataDir, filepath.Join(dataDir, "mirrors"), filepath.Join(dataDir, "work")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return err
 		}
 	}
-	database, err := db.Open(filepath.Join(dataDir, "lens.db"))
+	database, err := db.Open(filepath.Join(dataDir, "unbottle.db"))
 	if err != nil {
 		return err
 	}
@@ -91,14 +91,14 @@ func run() error {
 		DB:            database,
 		MirrorRoot:    filepath.Join(dataDir, "mirrors"),
 		Cache:         diff.NewCache(5_000_000),
-		PublicURL:     env("LENS_PUBLIC_URL", "http://"+addr),
-		WebhookSecret: os.Getenv("LENS_WEBHOOK_SECRET"),
+		PublicURL:     env("UNBOTTLE_PUBLIC_URL", "http://"+addr),
+		WebhookSecret: os.Getenv("UNBOTTLE_WEBHOOK_SECRET"),
 		Events:        api.NewHub(),
 	}
 
-	// Without GitHub sign-in, Lens only runs in single-user mode on loopback. On a public
+	// Without GitHub sign-in, Unbottle only runs in single-user mode on loopback. On a public
 	// address it serves just /setup and health checks until sign-in is configured.
-	signIn := os.Getenv("LENS_GITHUB_CLIENT_ID") != ""
+	signIn := os.Getenv("UNBOTTLE_GITHUB_CLIENT_ID") != ""
 	setupOnly := !signIn && !isLoopback(addr)
 	if !setupOnly {
 		if err := configureAuth(ctx, srv, database, addr); err != nil {
@@ -107,15 +107,15 @@ func run() error {
 	}
 
 	var store storage.Store
-	switch ep := os.Getenv("LENS_S3_ENDPOINT"); {
+	switch ep := os.Getenv("UNBOTTLE_S3_ENDPOINT"); {
 	case ep != "":
 		cfg := storage.Config{
 			Endpoint:  ep,
-			AccessKey: os.Getenv("LENS_S3_ACCESS_KEY"),
-			SecretKey: os.Getenv("LENS_S3_SECRET_KEY"),
-			Bucket:    env("LENS_S3_BUCKET", "lens"),
-			Region:    env("LENS_S3_REGION", "us-east-1"),
-			UseSSL:    env("LENS_S3_SSL", "false") == "true",
+			AccessKey: os.Getenv("UNBOTTLE_S3_ACCESS_KEY"),
+			SecretKey: os.Getenv("UNBOTTLE_S3_SECRET_KEY"),
+			Bucket:    env("UNBOTTLE_S3_BUCKET", "unbottle"),
+			Region:    env("UNBOTTLE_S3_REGION", "us-east-1"),
+			UseSSL:    env("UNBOTTLE_S3_SSL", "false") == "true",
 		}
 		// The store may still be starting (e.g. MinIO in the same compose project).
 		var st *storage.S3
@@ -133,22 +133,22 @@ func run() error {
 			store = st
 			slog.Info("object storage connected", "endpoint", ep)
 		}
-	case os.Getenv("LENS_STORAGE_DIR") != "":
-		st, err := storage.NewDir(os.Getenv("LENS_STORAGE_DIR"))
+	case os.Getenv("UNBOTTLE_STORAGE_DIR") != "":
+		st, err := storage.NewDir(os.Getenv("UNBOTTLE_STORAGE_DIR"))
 		if err != nil {
-			return fmt.Errorf("LENS_STORAGE_DIR: %w", err)
+			return fmt.Errorf("UNBOTTLE_STORAGE_DIR: %w", err)
 		}
 		store = st
-		slog.Info("media stored on the filesystem", "dir", os.Getenv("LENS_STORAGE_DIR"))
+		slog.Info("media stored on the filesystem", "dir", os.Getenv("UNBOTTLE_STORAGE_DIR"))
 	default:
-		slog.Warn("neither LENS_S3_ENDPOINT nor LENS_STORAGE_DIR is set; media disabled")
+		slog.Warn("neither UNBOTTLE_S3_ENDPOINT nor UNBOTTLE_STORAGE_DIR is set; media disabled")
 	}
 	if store != nil {
 		srv.Store = store
 		srv.Media = media.NewProcessor(database, store, filepath.Join(dataDir, "work"))
 		srv.Media.OnDone = srv.OnMediaDone
 		srv.Media.OnPlayable = srv.OnMediaPlayable
-		srv.Media.TranscribeCmd = os.Getenv("LENS_TRANSCRIBE_CMD")
+		srv.Media.TranscribeCmd = os.Getenv("UNBOTTLE_TRANSCRIBE_CMD")
 		if srv.Media.TranscribeCmd != "" {
 			slog.Info("video transcription enabled")
 		}
@@ -161,18 +161,18 @@ func run() error {
 	if !signIn {
 		sh := &setup.Handler{
 			PublicURL: srv.PublicURL,
-			WebURL:    os.Getenv("LENS_GITHUB_WEB_URL"),
-			APIURL:    os.Getenv("LENS_GITHUB_API_URL"),
-			Token:     os.Getenv("LENS_SETUP_TOKEN"),
+			WebURL:    os.Getenv("UNBOTTLE_GITHUB_WEB_URL"),
+			APIURL:    os.Getenv("UNBOTTLE_GITHUB_API_URL"),
+			Token:     os.Getenv("UNBOTTLE_SETUP_TOKEN"),
 		}
 		mux.Handle("/setup", sh)
 		mux.Handle("/setup/", sh)
 	}
 	if setupOnly {
 		slog.Warn("GitHub sign-in is not configured: serving only /setup and health checks", "addr", addr,
-			"setup", srv.PublicURL+"/setup", "setup_token_set", os.Getenv("LENS_SETUP_TOKEN") != "")
+			"setup", srv.PublicURL+"/setup", "setup_token_set", os.Getenv("UNBOTTLE_SETUP_TOKEN") != "")
 		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "Lens is not configured yet: open /setup to create its GitHub App (see docs/self-hosting.md).", http.StatusServiceUnavailable)
+			http.Error(w, "Unbottle is not configured yet: open /setup to create its GitHub App (see docs/self-hosting.md).", http.StatusServiceUnavailable)
 		})
 	} else {
 		routes := srv.Routes()
@@ -181,7 +181,7 @@ func run() error {
 		mux.Handle("/webhooks/", routes)
 		mux.Handle("/auth/", routes)
 		mux.Handle("/mcp", routes)
-		mux.Handle("/", spa(env("LENS_WEB_DIR", "./web/dist")))
+		mux.Handle("/", spa(env("UNBOTTLE_WEB_DIR", "./web/dist")))
 	}
 
 	hs := &http.Server{Addr: addr, Handler: logx.Middleware(mux, logPath), ReadHeaderTimeout: 10 * time.Second}
@@ -193,7 +193,7 @@ func run() error {
 		defer cancel()
 		hs.Shutdown(sctx)
 	}()
-	slog.Info("lens listening", "addr", "http://"+addr)
+	slog.Info("unbottle listening", "addr", "http://"+addr)
 	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -208,9 +208,9 @@ func run() error {
 // backup snapshots the database with VACUUM INTO; it is safe while the server runs.
 func backup(ctx context.Context, args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: lens-server backup <path>")
+		return errors.New("usage: unbottle-server backup <path>")
 	}
-	src := filepath.Join(env("LENS_DATA_DIR", "./data"), "lens.db")
+	src := filepath.Join(env("UNBOTTLE_DATA_DIR", "./data"), "unbottle.db")
 	if err := db.Backup(ctx, src, args[0]); err != nil {
 		return err
 	}
@@ -243,15 +243,15 @@ func healthcheck(addr string) error {
 }
 
 // configureAuth picks one of three modes:
-//   - GitHub sign-in (LENS_GITHUB_CLIENT_ID/SECRET + LENS_SECRET): every user acts as
-//     themselves; background work uses the GitHub App (LENS_GITHUB_APP_ID + key) or
-//     LENS_GITHUB_BOT_TOKEN.
+//   - GitHub sign-in (UNBOTTLE_GITHUB_CLIENT_ID/SECRET + UNBOTTLE_SECRET): every user acts as
+//     themselves; background work uses the GitHub App (UNBOTTLE_GITHUB_APP_ID + key) or
+//     UNBOTTLE_GITHUB_BOT_TOKEN.
 //   - Single-user dev mode: no sign-in, one token (GITHUB_TOKEN or `gh auth token`).
 //     Only allowed on a loopback address.
 //   - Local-only: no GitHub at all.
 func configureAuth(ctx context.Context, srv *api.Server, database *sql.DB, addr string) error {
-	apiURL := os.Getenv("LENS_GITHUB_API_URL")
-	clientID := os.Getenv("LENS_GITHUB_CLIENT_ID")
+	apiURL := os.Getenv("UNBOTTLE_GITHUB_API_URL")
+	clientID := os.Getenv("UNBOTTLE_GITHUB_CLIENT_ID")
 
 	if clientID == "" {
 		a, _ := auth.New(database, strings.Repeat("dev", 11))
@@ -273,26 +273,26 @@ func configureAuth(ctx context.Context, srv *api.Server, database *sql.DB, addr 
 		return nil
 	}
 
-	a, err := auth.New(database, os.Getenv("LENS_SECRET"))
+	a, err := auth.New(database, os.Getenv("UNBOTTLE_SECRET"))
 	if err != nil {
 		return err
 	}
-	a.OAuth = &gh.OAuth{ClientID: clientID, ClientSecret: os.Getenv("LENS_GITHUB_CLIENT_SECRET"), WebURL: os.Getenv("LENS_GITHUB_WEB_URL")}
+	a.OAuth = &gh.OAuth{ClientID: clientID, ClientSecret: os.Getenv("UNBOTTLE_GITHUB_CLIENT_SECRET"), WebURL: os.Getenv("UNBOTTLE_GITHUB_WEB_URL")}
 	if a.OAuth.ClientSecret == "" {
-		return errors.New("LENS_GITHUB_CLIENT_SECRET is required with LENS_GITHUB_CLIENT_ID")
+		return errors.New("UNBOTTLE_GITHUB_CLIENT_SECRET is required with UNBOTTLE_GITHUB_CLIENT_ID")
 	}
 	a.APIURL = apiURL
 	a.PublicURL = srv.PublicURL
 	srv.Auth = a
 
 	switch {
-	case os.Getenv("LENS_GITHUB_APP_ID") != "":
-		appID, err := strconv.ParseInt(os.Getenv("LENS_GITHUB_APP_ID"), 10, 64)
+	case os.Getenv("UNBOTTLE_GITHUB_APP_ID") != "":
+		appID, err := strconv.ParseInt(os.Getenv("UNBOTTLE_GITHUB_APP_ID"), 10, 64)
 		if err != nil {
-			return fmt.Errorf("LENS_GITHUB_APP_ID: %w", err)
+			return fmt.Errorf("UNBOTTLE_GITHUB_APP_ID: %w", err)
 		}
-		pemBytes := []byte(os.Getenv("LENS_GITHUB_APP_PRIVATE_KEY"))
-		if f := os.Getenv("LENS_GITHUB_APP_PRIVATE_KEY_FILE"); f != "" {
+		pemBytes := []byte(os.Getenv("UNBOTTLE_GITHUB_APP_PRIVATE_KEY"))
+		if f := os.Getenv("UNBOTTLE_GITHUB_APP_PRIVATE_KEY_FILE"); f != "" {
 			if pemBytes, err = os.ReadFile(f); err != nil {
 				return err
 			}
@@ -303,10 +303,10 @@ func configureAuth(ctx context.Context, srv *api.Server, database *sql.DB, addr 
 		}
 		srv.Bot = api.BotFromApp(&gh.App{ID: appID, Key: key, APIURL: apiURL}, apiURL)
 		slog.Info("GitHub sign-in enabled; background work uses the GitHub App", "app", appID)
-	case os.Getenv("LENS_GITHUB_BOT_TOKEN") != "":
-		c, err := gh.New(ctx, os.Getenv("LENS_GITHUB_BOT_TOKEN"), apiURL)
+	case os.Getenv("UNBOTTLE_GITHUB_BOT_TOKEN") != "":
+		c, err := gh.New(ctx, os.Getenv("UNBOTTLE_GITHUB_BOT_TOKEN"), apiURL)
 		if err != nil {
-			return fmt.Errorf("LENS_GITHUB_BOT_TOKEN: %w", err)
+			return fmt.Errorf("UNBOTTLE_GITHUB_BOT_TOKEN: %w", err)
 		}
 		srv.Bot = api.BotFromToken(c)
 		slog.Info("GitHub sign-in enabled; background work uses a bot token", "bot", c.Login)

@@ -1,5 +1,5 @@
-// Command lens is the CLI for Lens: open PRs from the current branch, attach media,
-// and fetch agent-ready context. It talks to the Lens server over its REST API.
+// Command unbottle is the CLI for Unbottle: open PRs from the current branch, attach media,
+// and fetch agent-ready context. It talks to the Unbottle server over its REST API.
 package main
 
 import (
@@ -20,34 +20,34 @@ import (
 	"text/tabwriter"
 )
 
-const usage = `lens — PR reviews with walkthroughs, video and diagrams
+const usage = `unbottle — PR reviews with walkthroughs, video and diagrams
 
 Usage:
-  lens pr create [-title T] [-body B] [-base main] [-draft] [-no-github] [-reviewer a,b] [-label x]
-  lens pr edit <id> [-add-reviewer a,org/team] [-remove-reviewer a] [-add-assignee a] [-remove-assignee a]
+  unbottle pr create [-title T] [-body B] [-base main] [-draft] [-no-github] [-reviewer a,b] [-label x]
+  unbottle pr edit <id> [-add-reviewer a,org/team] [-remove-reviewer a] [-add-assignee a] [-remove-assignee a]
                     [-labels x,y] [-ready | -draft] [-base B]
-  lens pr list [-state open|closed|merged|all]
-  lens pr view <id>                         open in the browser
-  lens pr context <id> [-since SHA] [-json] agent-ready context (markdown by default)
-  lens pr comment <id> -body B [-file F -line N] [-reply-to C] [-pending]
-  lens pr review <id> -approve | -request-changes | -comment [-body B]
-  lens pr status <id>                       reviews, checks and merge blockers
-  lens pr merge <id> [-method squash|merge|rebase] [-auto | -disable-auto]
-  lens pr propose-walkthrough <id> <file.json>  propose a reading order ({"rationale":..., "sections":[{"title","body","hunks":[ids]}]})
-  lens media add <id> <file>... [-title T] [-group G] [-commit SHA]   upload videos, images or HTML
-  lens media add -repo R -branch B|-github-pr N [-commit SHA] [-group G] <file>...   from CI
-  lens diagram add <id> <steps.json>        add an animated diagram ({"title":..., "steps":[...]})
-  lens repo add <owner/repo | url | path>
-  lens auth login | logout | status         sign in through GitHub in your browser
-  lens mcp                                  MCP server URL and client config for agents
+  unbottle pr list [-state open|closed|merged|all]
+  unbottle pr view <id>                         open in the browser
+  unbottle pr context <id> [-since SHA] [-json] agent-ready context (markdown by default)
+  unbottle pr comment <id> -body B [-file F -line N] [-reply-to C] [-pending]
+  unbottle pr review <id> -approve | -request-changes | -comment [-body B]
+  unbottle pr status <id>                       reviews, checks and merge blockers
+  unbottle pr merge <id> [-method squash|merge|rebase] [-auto | -disable-auto]
+  unbottle pr propose-walkthrough <id> <file.json>  propose a reading order ({"rationale":..., "sections":[{"title","body","hunks":[ids]}]})
+  unbottle media add <id> <file>... [-title T] [-group G] [-commit SHA]   upload videos, images or HTML
+  unbottle media add -repo R -branch B|-github-pr N [-commit SHA] [-group G] <file>...   from CI
+  unbottle diagram add <id> <steps.json>        add an animated diagram ({"title":..., "steps":[...]})
+  unbottle repo add <owner/repo | url | path>
+  unbottle auth login | logout | status         sign in through GitHub in your browser
+  unbottle mcp                                  MCP server URL and client config for agents
 
 Environment:
-  LENS_URL    server address (default: saved by "auth login", else http://127.0.0.1:7420)
-  LENS_TOKEN  API token (default: saved by "auth login"); create one in Settings for CI
+  UNBOTTLE_URL    server address (default: saved by "auth login", else http://127.0.0.1:7420)
+  UNBOTTLE_TOKEN  API token (default: saved by "auth login"); create one in Settings for CI
 `
 
 var cfg = loadConfig()
-var base = strings.TrimRight(envOr("LENS_URL", firstOf(cfg.URL, "http://127.0.0.1:7420")), "/")
+var base = strings.TrimRight(envOr("UNBOTTLE_URL", firstOf(cfg.URL, "http://127.0.0.1:7420")), "/")
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "mcp" {
@@ -100,7 +100,7 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "lens:", err)
+		fmt.Fprintln(os.Stderr, "unbottle:", err)
 		os.Exit(1)
 	}
 }
@@ -131,7 +131,7 @@ func prCreate(args []string) error {
 	body := fs.String("body", "", "PR description (default: last commit body)")
 	baseRef := fs.String("base", "", "base branch (default: origin's default branch)")
 	draft := fs.Bool("draft", false, "open as draft on GitHub")
-	noGH := fs.Bool("no-github", false, "create in Lens only")
+	noGH := fs.Bool("no-github", false, "create in Unbottle only")
 	reviewers := fs.String("reviewer", "", "comma-separated reviewers (users or org/team)")
 	labels := fs.String("label", "", "comma-separated labels")
 	fs.Parse(args)
@@ -176,7 +176,7 @@ func prCreate(args []string) error {
 	if out.GitHubURL != "" {
 		fmt.Printf("  %s\n", out.GitHubURL)
 	}
-	fmt.Println("Next: add a walkthrough in the UI, or `lens media add` a recording.")
+	fmt.Println("Next: add a walkthrough in the UI, or `unbottle media add` a recording.")
 	return nil
 }
 
@@ -201,7 +201,7 @@ func findRepo() (repo, error) {
 	if owner != "" {
 		hint = owner + "/" + name
 	}
-	return repo{}, fmt.Errorf("this repository isn't registered in Lens; run: lens repo add %s", hint)
+	return repo{}, fmt.Errorf("this repository isn't registered in Unbottle; run: unbottle repo add %s", hint)
 }
 
 func parseRemote(u string) (string, string) {
@@ -238,7 +238,7 @@ func prList(args []string) error {
 
 func prView(args []string) error {
 	if len(args) < 1 {
-		return errors.New("usage: lens pr view <id>")
+		return errors.New("usage: unbottle pr view <id>")
 	}
 	u := base + "/prs/" + args[0]
 	fmt.Println(u)
@@ -500,7 +500,7 @@ func proposeWalkthrough(args []string) error {
 		return err
 	}
 	if len(rest) < 1 {
-		return errors.New("usage: lens pr propose-walkthrough <id> <file.json>  (use - for stdin)")
+		return errors.New("usage: unbottle pr propose-walkthrough <id> <file.json>  (use - for stdin)")
 	}
 	var b []byte
 	if rest[0] == "-" {
@@ -536,10 +536,10 @@ func proposeWalkthrough(args []string) error {
 // a dedicated token from Settings → API tokens is better for long-lived agent configs.
 func mcpInfo() error {
 	u := base + "/mcp"
-	tok := envOr("LENS_TOKEN", cfg.tokenFor(base))
+	tok := envOr("UNBOTTLE_TOKEN", cfg.tokenFor(base))
 	shown := tok
 	if shown == "" {
-		shown = "<LENS_API_TOKEN>"
+		shown = "<UNBOTTLE_API_TOKEN>"
 	}
 	type server struct {
 		Type    string            `json:"type"`
@@ -551,28 +551,28 @@ func mcpInfo() error {
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	enc.Encode(map[string]any{
-		"mcpServers": map[string]server{"lens": {"http", u, map[string]string{"Authorization": "Bearer " + shown}}},
+		"mcpServers": map[string]server{"unbottle": {"http", u, map[string]string{"Authorization": "Bearer " + shown}}},
 	})
 	cfgJSON := strings.TrimSpace(buf.String())
 	fmt.Printf("MCP endpoint (Streamable HTTP): %s\n\n", u)
 	fmt.Printf("Client config (Claude Code .mcp.json, Cursor, VS Code and most others accept this shape):\n\n%s\n\n", cfgJSON)
-	fmt.Printf("Claude Code CLI:\n\n  claude mcp add --transport http lens %s --header \"Authorization: Bearer %s\"\n\n", u, shown)
+	fmt.Printf("Claude Code CLI:\n\n  claude mcp add --transport http unbottle %s --header \"Authorization: Bearer %s\"\n\n", u, shown)
 	if tok == "" {
-		fmt.Println("No token found: run `lens auth login`, or create one under Settings → API tokens.")
+		fmt.Println("No token found: run `unbottle auth login`, or create one under Settings → API tokens.")
 	} else {
 		fmt.Println("This is your CLI token. For a long-lived agent, create a dedicated one under Settings → API tokens.")
 	}
 	return nil
 }
 
-// mediaAdd uploads to a Lens PR by id, or (for CI, which doesn't know the id) to the PR
+// mediaAdd uploads to an Unbottle PR by id, or (for CI, which doesn't know the id) to the PR
 // for a branch or GitHub PR number in a repository.
 func mediaAdd(args []string) error {
 	fs := flag.NewFlagSet("media add", flag.ExitOnError)
 	title := fs.String("title", "", "title (default: file name)")
 	group := fs.String("group", "", `group uploads together, e.g. "playwright run 123"`)
 	commit := fs.String("commit", "", "commit the media was produced for (default: the PR head)")
-	repoName := fs.String("repo", "", "Lens repository name (instead of a PR id)")
+	repoName := fs.String("repo", "", "Unbottle repository name (instead of a PR id)")
 	branch := fs.String("branch", "", "with -repo: the PR's head branch")
 	ghPR := fs.Int("github-pr", 0, "with -repo: the GitHub PR number")
 	var files []string
@@ -600,7 +600,7 @@ func mediaAdd(args []string) error {
 		path = "/api/repos/" + url.PathEscape(*repoName) + "/media"
 	} else {
 		if len(files) == 0 {
-			return errors.New("usage: lens media add <id> <file>... | lens media add -repo R -branch B|-github-pr N <file>...")
+			return errors.New("usage: unbottle media add <id> <file>... | unbottle media add -repo R -branch B|-github-pr N <file>...")
 		}
 		if _, err := strconv.Atoi(files[0]); err != nil {
 			return fmt.Errorf("invalid PR id %q (or pass -repo with -branch or -github-pr)", files[0])
@@ -673,7 +673,7 @@ func diagramAdd(args []string) error {
 		return err
 	}
 	if len(rest) < 1 {
-		return errors.New("usage: lens diagram add <id> <steps.json>")
+		return errors.New("usage: unbottle diagram add <id> <steps.json>")
 	}
 	b, err := os.ReadFile(rest[0])
 	if err != nil {
@@ -692,7 +692,7 @@ func diagramAdd(args []string) error {
 
 func repoAdd(args []string) error {
 	if len(args) < 1 {
-		return errors.New("usage: lens repo add <owner/repo | url | path>")
+		return errors.New("usage: unbottle repo add <owner/repo | url | path>")
 	}
 	src := args[0]
 	if st, err := os.Stat(src); err == nil && st.IsDir() {
@@ -708,7 +708,7 @@ func repoAdd(args []string) error {
 
 func idArg(args []string, cmd string) (string, []string, error) {
 	if len(args) < 1 {
-		return "", nil, fmt.Errorf("usage: lens %s <id>", cmd)
+		return "", nil, fmt.Errorf("usage: unbottle %s <id>", cmd)
 	}
 	if _, err := strconv.Atoi(args[0]); err != nil {
 		return "", nil, fmt.Errorf("invalid PR id %q", args[0])
@@ -745,16 +745,16 @@ func do(method, path string, body io.Reader, ct string) (*http.Response, error) 
 	if ct != "" {
 		req.Header.Set("Content-Type", ct)
 	}
-	if t := envOr("LENS_TOKEN", cfg.tokenFor(base)); t != "" {
+	if t := envOr("UNBOTTLE_TOKEN", cfg.tokenFor(base)); t != "" {
 		req.Header.Set("Authorization", "Bearer "+t)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("can't reach Lens at %s (set LENS_URL): %w", base, err)
+		return nil, fmt.Errorf("can't reach Unbottle at %s (set UNBOTTLE_URL): %w", base, err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		resp.Body.Close()
-		return nil, fmt.Errorf("not signed in to %s; run: lens auth login", base)
+		return nil, fmt.Errorf("not signed in to %s; run: unbottle auth login", base)
 	}
 	if resp.StatusCode >= 400 {
 		defer resp.Body.Close()

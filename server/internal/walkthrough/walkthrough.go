@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Pedro-Revez-Silva/lens/server/internal/diff"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/diff"
 )
 
 type HunkRef struct {

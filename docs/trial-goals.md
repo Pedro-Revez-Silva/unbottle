@@ -1,6 +1,6 @@
 # Trial-phase goals
 
-Everything needed for the team to use Lens as its PR interface during a trial.
+Everything needed for the team to use Unbottle as its PR interface during a trial.
 Each goal is done when its acceptance criteria pass in automated tests
 (Go integration tests against `ghfake`, plus Playwright where there is UI).
 
@@ -22,24 +22,24 @@ Each goal is done when its acceptance criteria pass in automated tests
 ## 1. GitHub authentication
 
 - Sign in with GitHub (OAuth web flow, works with a GitHub App's user-to-server
-  tokens or an OAuth App). Lens actions on GitHub are performed as the signed-in user.
+  tokens or an OAuth App). Unbottle actions on GitHub are performed as the signed-in user.
 - Sessions are stored server-side; the cookie holds only a random ID. User tokens
   are encrypted at rest. Expiring GitHub App tokens are refreshed automatically.
 - Background work (fetching, webhooks, imports) uses a GitHub App installation
   token, or a configured service token.
-- CLI and agents sign in with `lens auth login` (browser hand-off to a loopback
-  port) or a personal Lens API token created in the UI for CI.
+- CLI and agents sign in with `unbottle auth login` (browser hand-off to a loopback
+  port) or a personal Unbottle API token created in the UI for CI.
 - Cookie-authenticated writes are protected against CSRF.
-- With no OAuth configured, Lens runs in single-user dev mode bound to loopback.
+- With no OAuth configured, Unbottle runs in single-user dev mode bound to loopback.
 
 ## 2. Per-user access control
 
 - Users only see repos and PRs they can read on GitHub; writes require the
-  matching GitHub permission (GitHub enforces it, Lens surfaces the error).
+  matching GitHub permission (GitHub enforces it, Unbottle surfaces the error).
 
 ## 3. PR metadata
 
-- Request and remove reviewers (users and teams), assignees and labels, in Lens
+- Request and remove reviewers (users and teams), assignees and labels, in Unbottle
   and the CLI, synced both ways with GitHub.
 - Convert between draft and ready for review. Change the base branch.
 
@@ -50,9 +50,9 @@ Each goal is done when its acceptance criteria pass in automated tests
 
 ## 5. Full comment sync and suggested changes
 
-- Edits and deletions on GitHub flow into Lens; edits in Lens flow to GitHub.
+- Edits and deletions on GitHub flow into Unbottle; edits in Unbottle flow to GitHub.
 - Reviewers can write ```suggestion blocks; the author can apply one or several
-  as a single commit from Lens.
+  as a single commit from Unbottle.
 
 ## 6. Auto-merge
 
@@ -90,7 +90,7 @@ Each goal is done when its acceptance criteria pass in automated tests
 
 ## 11. Media from CI and transcripts
 
-- CI uploads recordings and screenshots with an API token (`lens media add` or
+- CI uploads recordings and screenshots with an API token (`unbottle media add` or
   a plain `curl`), tied to a commit.
 - Videos get a transcript when a speech-to-text command is configured; transcripts
   are searchable and included in agent context.

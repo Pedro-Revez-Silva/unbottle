@@ -18,7 +18,7 @@ function Root() {
   const me = useQuery({ queryKey: ["me"], queryFn: api.me, staleTime: Infinity, retry: false });
   if (me.isLoading) return <div className="loading">Loading…</div>;
   if (me.error instanceof ApiError && me.error.status === 401) return <SignIn />;
-  if (me.error) return <div className="error">Can't reach Lens: {me.error.message}</div>;
+  if (me.error) return <div className="error">Can't reach Unbottle: {me.error.message}</div>;
   return <SignedIn />;
 }
 
@@ -37,12 +37,12 @@ function SignIn() {
   return (
     <div className="signin">
       <div className="signin-card">
-        <h1>Lens</h1>
+        <h1>Unbottle</h1>
         <p className="muted">Pull requests you can actually read: walkthroughs, video and diagrams on top of GitHub.</p>
         <a className="button primary big" href={`/auth/login?return_to=${next}`}>
           Sign in with GitHub
         </a>
-        <p className="muted small">Lens acts on GitHub as you, with your repository permissions.</p>
+        <p className="muted small">Unbottle acts on GitHub as you, with your repository permissions.</p>
       </div>
     </div>
   );
