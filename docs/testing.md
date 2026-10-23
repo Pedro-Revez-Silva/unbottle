@@ -216,8 +216,14 @@ failure evidence before rerunning it.
 ## CI
 
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on pull requests,
-pushes to `main` and manual dispatch. The Go job installs ffmpeg, runs the tests
-with the race detector, vets and builds all packages. The browser job installs
+pushes to `main` and manual dispatch. The Go job uses
+[`deploy/ci/go.Dockerfile`](../deploy/ci/go.Dockerfile): Go 1.26.6 and Alpine 3.24,
+with git, ffmpeg/ffprobe and the C toolchain needed by the race detector. Tests,
+vet and build run as UID 10001 with writable cache and disk-backed temporary
+directories. This avoids the hosted runner's slow Ubuntu media-package mirror.
+Run the same check locally with
+`docker build --progress=plain --file deploy/ci/go.Dockerfile --tag unbottle:ci-go .`.
+The browser job installs
 the locked Bun dependencies and Chromium, runs the identity unit tests, then
 runs the same browser command as local development, including the production
 frontend build. It uploads the browser report and failure artifacts for seven days.

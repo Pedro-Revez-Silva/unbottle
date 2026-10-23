@@ -1,0 +1,13 @@
+FROM golang:1.26.6-alpine3.24
+RUN apk add --no-cache git ffmpeg build-base \
+ && addgroup -S -g 10001 unbottle \
+ && adduser -S -D -H -u 10001 -G unbottle -h /work unbottle \
+ && mkdir -p /src /work /cache /scratch \
+ && chown 10001:10001 /src /work /cache /scratch
+ENV HOME=/work GOCACHE=/cache/go-build GOPATH=/cache/go TMPDIR=/scratch CGO_ENABLED=1
+WORKDIR /src
+COPY --chown=10001:10001 go.mod go.sum ./
+COPY --chown=10001:10001 server/ server/
+COPY --chown=10001:10001 cli/ cli/
+USER 10001:10001
+RUN go test -race ./... && go vet ./... && go build ./...

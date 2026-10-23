@@ -60,8 +60,9 @@ older local reviews lack immutable submission snapshots for automatic replay.
   edits, viewed state, pending reviews, suggestion commits, image upload and diagrams.
 - [x] Replace stale README gaps with current limits and distinguish implemented
   features from completed trial acceptance.
-- [ ] Verify the first hosted Actions run after pushing this work. Keep the report
-  as evidence; configure required checks separately if desired.
+
+Hosted verification is recorded against each published `main` commit in GitHub
+Actions. Keep the run as evidence; configure required checks separately if desired.
 
 ## P1: finish trial validation
 
