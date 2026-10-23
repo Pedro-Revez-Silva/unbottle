@@ -26,6 +26,8 @@ let worker: Worker | null = null;
 let seq = 0;
 const pending = new Map<number, (t: Token[][] | null) => void>();
 const cache = new Map<string, Token[][] | null>();
+// Every line row of a hunk asks for the same tokens; share one worker request per hunk.
+const inflight = new Map<string, Promise<Token[][] | null>>();
 
 function getWorker() {
   if (!worker) {
@@ -40,15 +42,21 @@ function getWorker() {
 
 function highlight(key: string, lang: string, lines: Line[]): Promise<Token[][] | null> {
   if (cache.has(key)) return Promise.resolve(cache.get(key)!);
-  return new Promise((resolve) => {
-    const id = ++seq;
-    pending.set(id, (t) => {
-      cache.set(key, t);
-      if (cache.size > 2000) cache.delete(cache.keys().next().value!);
-      resolve(t);
+  let p = inflight.get(key);
+  if (!p) {
+    p = new Promise((resolve) => {
+      const id = ++seq;
+      pending.set(id, (t) => {
+        cache.set(key, t);
+        inflight.delete(key);
+        if (cache.size > 2000) cache.delete(cache.keys().next().value!);
+        resolve(t);
+      });
+      getWorker().postMessage({ id, lang, lines: lines.map((l) => ({ k: l.k, t: l.t })) });
     });
-    getWorker().postMessage({ id, lang, lines: lines.map((l) => ({ k: l.k, t: l.t })) });
-  });
+    inflight.set(key, p);
+  }
+  return p;
 }
 
 export function useHighlight(hunkId: string, path: string, lines: Line[] | undefined): Token[][] | null {

@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -125,7 +126,11 @@ func authLogin(args []string) error {
 		if err := c.save(); err != nil {
 			return err
 		}
-		fmt.Printf("Signed in to %s as @%s\n", base, res.login)
+		who := res.login
+		if !strings.Contains(who, "@") {
+			who = "@" + who // a GitHub login (an email address in WorkOS mode)
+		}
+		fmt.Printf("Signed in to %s as %s\n", base, who)
 		return nil
 	case <-time.After(5 * time.Minute):
 		return errors.New("timed out waiting for sign-in")
@@ -148,15 +153,37 @@ func authStatus() error {
 		User   string `json:"user"`
 		Auth   bool   `json:"auth"`
 		GitHub bool   `json:"github"`
+		Mode   string `json:"mode"`
+		Tenant struct {
+			Slug string `json:"slug"`
+		} `json:"tenant"`
+		Profile struct {
+			Email string `json:"email"`
+		} `json:"profile"`
+		TokenExpiresAt string `json:"tokenExpiresAt"`
 	}
 	if err := call("GET", "/api/me", nil, &me); err != nil {
 		return err
 	}
-	mode := "GitHub sign-in"
-	if !me.Auth {
-		mode = "single-user dev mode"
+	who := "@" + me.User
+	if me.User == "" {
+		who = me.Profile.Email
 	}
-	fmt.Printf("%s: @%s (%s, GitHub %v)\n", base, me.User, mode, me.GitHub)
+	switch me.Mode {
+	case "workos":
+		gh := "GitHub not linked: link it in Settings to reach repositories"
+		if me.GitHub {
+			gh = "GitHub @" + me.User
+		}
+		fmt.Printf("%s: %s in workspace %s (%s)\n", base, who, me.Tenant.Slug, gh)
+	case "dev":
+		fmt.Printf("%s: %s (single-user dev mode, GitHub %v)\n", base, who, me.GitHub)
+	default:
+		fmt.Printf("%s: %s (GitHub sign-in, GitHub %v)\n", base, who, me.GitHub)
+	}
+	if me.TokenExpiresAt != "" {
+		fmt.Printf("token expires %s\n", me.TokenExpiresAt)
+	}
 	return nil
 }
 

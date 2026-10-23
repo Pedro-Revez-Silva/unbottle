@@ -68,7 +68,7 @@ func (s *Server) buildContext(ctx context.Context, p PR, repo Repo, from, to str
 		return c, err
 	}
 	c.wt = walkthrough.Build(c.diff, a)
-	if c.comments, err = s.comments(ctx, p.ID, userOf(ctx)); err != nil {
+	if c.comments, err = s.comments(ctx, p.ID, userIDOf(ctx)); err != nil {
 		return c, err
 	}
 	if c.media, err = s.loadMedia(ctx, "pr_id=?", p.ID); err != nil {

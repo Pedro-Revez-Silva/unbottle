@@ -8,12 +8,17 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"sync"
+	"time"
 
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/audit"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/diff"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/logx"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/media"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/storage"
 )
@@ -35,17 +40,49 @@ type Server struct {
 	WebhookSecret string
 	Events        *Hub
 
+	// AccessGrace: how long stored repository access is honoured while GitHub can't
+	// confirm it (DefaultAccessGrace when zero). PullInterval: how often open PRs are
+	// reconciled from GitHub besides webhooks (DefaultPullInterval when zero; <0 disables).
+	AccessGrace  time.Duration
+	PullInterval time.Duration
+
 	mirrors sync.Map // repo name -> *gitx.Mirror
 	checks  checksCache
 	perms   permCache
+
+	gh          ghHealth
+	syncOnce    sync.Once
+	syncStarted time.Time
+	// inheritedJobs is the highest sync job ID this process found at start-up: jobs up to it
+	// (e.g. from a restored backup) may have reached GitHub even if their phase says not.
+	inheritedJobs int64
+	syncKick      chan struct{}
+	inboundKick   chan struct{}
+	syncWG        sync.WaitGroup
+	degradedMu    sync.Mutex
+	degraded      map[int64]degradedAccess
+	viewedPulls   sync.Map // "pr:user" -> time.Time of the last pull of GitHub's viewed files
+	repoChecked   sync.Map // repo ID -> time.Time its GitHub identity was last confirmed
 }
 
 // Routes returns the full HTTP surface. Everything under /api, /media and /mcp requires a
 // signed-in user; /auth and /webhooks authenticate on their own terms, and /healthz and
 // /readyz are public.
 func (s *Server) Routes() http.Handler {
-	s.Events.User = s.user
+	s.Events.User = func(r *http.Request) string { return userKey(r.Context()) }
+	s.Events.Tenant = func(r *http.Request) int64 {
+		if id, ok := auth.FromContext(r.Context()); ok {
+			return id.Tenant.ID
+		}
+		return -1
+	}
 	s.Events.CanSee = s.prVisibility
+	s.Events.Alive = s.streamAlive
+	s.initSync()
+	if s.Auth != nil {
+		s.Auth.OnSignIn = s.requeueForActor
+		s.Auth.OnRevoked = s.onRevoked
+	}
 	mux := http.NewServeMux()
 	h := func(pattern string, fn func(w http.ResponseWriter, r *http.Request) error) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -55,6 +92,11 @@ func (s *Server) Routes() http.Handler {
 		})
 	}
 	h("GET /api/me", s.me)
+	h("POST /api/me/github/link", s.linkGitHub)
+	h("POST /api/me/github/disconnect", s.unlinkGitHub)
+	h("POST /api/me/tenant", s.switchTenant)
+	h("GET /api/audit", s.auditLog)
+	h("GET /api/audit/export", s.auditExport)
 	h("GET /api/tokens", s.listTokens)
 	h("POST /api/tokens", s.createToken)
 	h("DELETE /api/tokens/{tid}", s.revokeToken)
@@ -63,6 +105,15 @@ func (s *Server) Routes() http.Handler {
 	h("POST /api/repos/{repo}/fetch", s.fetchRepo)
 	h("GET /api/repos/{repo}/branches", s.listBranches)
 	h("POST /api/repos/{repo}/import", s.importGitHub)
+	h("POST /api/repos/native", s.createNativeRepo)
+	h("POST /api/repos/{repo}/bundle", s.uploadBundle)
+	h("GET /api/repos/{repo}/access", s.getRepoAccess)
+	h("PUT /api/repos/{repo}/access/grants/{uid}", s.setGrant)
+	h("DELETE /api/repos/{repo}/access/grants/{uid}", s.revokeGrant)
+	h("PUT /api/repos/{repo}/access/authority", s.setAuthority)
+	h("PUT /api/repos/{repo}/access/transport", s.setTransport)
+	h("GET /api/admin/repos", s.adminRepos)
+	h("POST /api/admin/repos/{repo}/recover-admin", s.recoverRepoAdmin)
 
 	h("GET /api/prs", s.listPRs)
 	h("GET /api/inbox", s.inbox)
@@ -96,6 +147,10 @@ func (s *Server) Routes() http.Handler {
 	h("PUT /api/prs/{id}/auto-merge", s.setAutoMerge)
 	h("POST /api/prs/{id}/update-branch", s.updateBranch)
 	h("POST /api/prs/{id}/sync-comments", s.syncComments)
+	h("GET /api/prs/{id}/sync", s.getPRSync)
+	h("GET /api/sync", s.syncOverview)
+	h("POST /api/sync/jobs/{jid}/retry", s.retryJob)
+	h("POST /api/sync/jobs/{jid}/discard", s.discardJob)
 	h("POST /api/prs/{id}/apply-suggestions", s.applySuggestions)
 
 	h("PUT /api/prs/{id}/viewed", s.setViewed)
@@ -123,40 +178,119 @@ func (s *Server) Routes() http.Handler {
 	root.Handle("/readyz", s.Health())
 	root.HandleFunc("GET /auth/login", s.Auth.Login)
 	root.HandleFunc("GET /auth/callback", s.Auth.Callback)
-	root.HandleFunc("POST /auth/logout", s.Auth.Logout)
-	root.Handle("/webhooks/", mux)
+	root.HandleFunc("GET /auth/workos/callback", s.Auth.WorkOSCallback)
+	root.HandleFunc("POST /auth/workos/select", s.Auth.WorkOSSelect)
+	root.HandleFunc("POST /auth/github/claim", s.Auth.GitHubClaim)
+	root.HandleFunc("POST /auth/logout", s.logout)
+	root.HandleFunc("POST /webhooks/workos", s.Auth.WorkOSWebhook)
+	root.Handle("/webhooks/github", mux)
 	root.Handle("/", s.requireUser(mux))
 	return root
 }
 
-// requireUser attaches the caller's identity and enforces CSRF on cookie-authenticated writes.
+// logout ends the session. A cross-site page can't sign people out: a request from another
+// origin is refused.
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if o := r.Header.Get("Origin"); o != "" && !sameOrigin(o, s.PublicURL) && !(s.Auth.CurrentMode() == auth.ModeDev && auth.LoopbackRequest(r)) {
+		writeErr(w, r, errf(http.StatusForbidden, "cross-site sign-out refused"))
+		return
+	}
+	s.Auth.Logout(w, r)
+}
+
+func sameOrigin(origin, public string) bool {
+	o, err1 := url.Parse(origin)
+	p, err2 := url.Parse(public)
+	return err1 == nil && err2 == nil && strings.EqualFold(o.Scheme, p.Scheme) && strings.EqualFold(o.Host, p.Host)
+}
+
+// streamAlive re-authenticates a long-lived event stream as the same user and tenant.
+func (s *Server) streamAlive(r *http.Request) bool {
+	id, ok := auth.FromContext(r.Context())
+	if !ok {
+		return false
+	}
+	now, err := s.Auth.Authenticate(r)
+	return err == nil && now.User.ID == id.User.ID && now.Tenant.ID == id.Tenant.ID
+}
+
+// requireUser attaches the caller's identity and enforces CSRF on cookie-authenticated
+// writes. Responses carry company data, so they are never cached.
 func (s *Server) requireUser(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "same-origin")
 		id, err := s.Auth.Authenticate(r)
 		if err != nil {
+			code, reason := http.StatusUnauthorized, "signed_out"
+			switch {
+			case errors.Is(err, auth.ErrForbiddenHost):
+				code, reason = http.StatusForbidden, "host"
+			case errors.Is(err, auth.ErrNotMember):
+				reason = "not_member"
+			case errors.Is(err, auth.ErrIdentityUnverified):
+				code, reason = http.StatusServiceUnavailable, "identity_unverified"
+			}
 			if r.URL.Path == "/api/me" {
-				// Lets the SPA discover that it must sign in, and whether sign-in exists.
-				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error(), "signIn": "/auth/login"})
+				// Lets the SPA discover that it must sign in, and how.
+				writeJSON(w, code, map[string]any{"error": err.Error(), "reason": reason, "signIn": "/auth/login", "mode": s.Auth.CurrentMode()})
 				return
 			}
-			writeErr(w, r, errf(http.StatusUnauthorized, "%v", err))
+			writeErr(w, r, errf(code, "%v", err))
 			return
 		}
-		if !auth.CheckCSRF(r, id) {
+		if !s.Auth.CheckCSRF(r, id) {
 			writeErr(w, r, errf(http.StatusForbidden, "missing or invalid CSRF token"))
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
+		next.ServeHTTP(&noStoreWriter{ResponseWriter: w}, r.WithContext(auth.WithIdentity(r.Context(), id)))
 	})
 }
 
-// ghc returns the GitHub client for the current caller: the signed-in user inside a
-// request, so actions are attributed to them, otherwise the bot.
+// noStoreWriter keeps every authenticated response uncacheable, whatever a handler set:
+// company data must not outlive revoked access in a browser or proxy cache.
+type noStoreWriter struct {
+	http.ResponseWriter
+	wrote bool
+}
+
+func (n *noStoreWriter) WriteHeader(code int) {
+	if !n.wrote {
+		n.wrote = true
+		if h := n.Header(); !strings.Contains(h.Get("Cache-Control"), "no-store") {
+			h.Set("Cache-Control", "no-store")
+		}
+	}
+	n.ResponseWriter.WriteHeader(code)
+}
+
+func (n *noStoreWriter) Write(b []byte) (int, error) {
+	if !n.wrote {
+		n.WriteHeader(http.StatusOK)
+	}
+	return n.ResponseWriter.Write(b)
+}
+
+func (n *noStoreWriter) Flush() {
+	if f, ok := n.ResponseWriter.(http.Flusher); ok {
+		if !n.wrote {
+			n.WriteHeader(http.StatusOK)
+		}
+		f.Flush()
+	}
+}
+
+func (n *noStoreWriter) Unwrap() http.ResponseWriter { return n.ResponseWriter }
+
+// ghc returns the GitHub client for the current caller: inside a request only the user's
+// own linked account (nil without one, never a bot), so actions are attributed to them and
+// limited to what they may do on GitHub. Trusted background work uses the bot.
 func (s *Server) ghc(ctx context.Context, repo Repo) *gh.Client {
-	if id, ok := auth.FromContext(ctx); ok && id.GH != nil {
+	if id, ok := auth.FromContext(ctx); ok {
 		return id.GH
 	}
-	if s.Bot != nil && repo.GitHubOwner != "" {
+	if auth.IsSystem(ctx) && s.Bot != nil && repo.GitHubOwner != "" {
 		return s.Bot(ctx, repo.GitHubOwner, repo.GitHubRepo)
 	}
 	return nil
@@ -208,7 +342,13 @@ func writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, context.Canceled):
 		return
 	default:
+		// Internal errors can name paths, hosts or upstream responses: log them, and give
+		// the client only the request ID to quote.
 		slog.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "err", err)
+		msg = "internal error"
+		if rid := logx.RequestID(r.Context()); rid != "" {
+			msg += " (request " + rid + ")"
+		}
 	}
 	writeJSON(w, code, map[string]string{"error": msg})
 }
@@ -237,34 +377,176 @@ func pathID(r *http.Request, name string) (int64, error) {
 	return id, nil
 }
 
-// user is the signed-in user's GitHub login, which is also how authorship is recorded.
+// user is how the signed-in user is shown as an author (see userOf).
 func (s *Server) user(r *http.Request) string { return userOf(r.Context()) }
 
+// userOf is how the caller is shown as an author: their linked GitHub login, else their
+// name, else a stable "user N" handle. It is display only: ownership and per-user state
+// always use userIDOf.
 func userOf(ctx context.Context) string {
 	if id, ok := auth.FromContext(ctx); ok {
-		return id.User.Login
+		return displayHandle(id.User)
 	}
 	return ""
 }
 
+func displayHandle(u auth.User) string {
+	switch {
+	case u.Login != "":
+		return u.Login
+	case strings.TrimSpace(u.Name) != "" && !strings.Contains(u.Name, "@"):
+		return strings.TrimSpace(u.Name)
+	case u.ID != 0:
+		return fmt.Sprintf("user %d", u.ID)
+	}
+	return ""
+}
+
+// userIDOf is the caller's stable local user ID (0 outside a request).
+func userIDOf(ctx context.Context) int64 {
+	if id, ok := auth.FromContext(ctx); ok {
+		return id.User.ID
+	}
+	return 0
+}
+
+// tenantOf is the caller's tenant (-1 outside a request: matches nothing).
+func tenantOf(ctx context.Context) int64 {
+	if id, ok := auth.FromContext(ctx); ok {
+		return id.Tenant.ID
+	}
+	return -1
+}
+
+// userKey addresses one user's event streams.
+func userKey(ctx context.Context) string {
+	if id, ok := auth.FromContext(ctx); ok && id.User.ID != 0 {
+		return "u:" + strconv.FormatInt(id.User.ID, 10)
+	}
+	return ""
+}
+
+func userKeyOf(uid int64) string {
+	if uid == 0 {
+		return ""
+	}
+	return "u:" + strconv.FormatInt(uid, 10)
+}
+
+func (s *Server) audit(ctx context.Context, action, target string, detail map[string]any) {
+	e := audit.Entry{ActorKind: audit.KindSystem, Action: action, Target: target, Detail: detail}
+	if id, ok := auth.FromContext(ctx); ok {
+		e.TenantID, e.ActorID, e.ActorKind = id.Tenant.ID, id.User.ID, audit.KindUser
+	}
+	audit.Record(ctx, s.DB, e)
+}
+
 func (s *Server) me(w http.ResponseWriter, r *http.Request) error {
 	id, _ := auth.FromContext(r.Context())
-	return ok(w, map[string]any{
-		"user":    id.User.Login,
+	out := map[string]any{
+		"user":   id.User.Login,
+		"userId": id.User.ID,
+		// handle is how this user's comments and reviews are labelled (see userOf).
+		"handle":  displayHandle(id.User),
 		"profile": id.User,
 		"github":  id.GH != nil,
 		"storage": s.Store != nil,
 		"auth":    s.Auth.Enabled(),
+		"mode":    s.Auth.CurrentMode(),
 		"csrf":    id.CSRF,
-	})
+		"tenant":  map[string]any{"slug": id.Tenant.Slug, "name": id.Tenant.Name, "role": id.Role},
+		"githubLink": map[string]any{
+			"linked":   id.User.GitHubID != 0,
+			"login":    id.User.Login,
+			"stale":    id.GHStale,
+			"required": s.Auth.CurrentMode() == auth.ModeWorkOS,
+			"canLink":  s.Auth.CurrentMode() == auth.ModeWorkOS && s.Auth.OAuth != nil && !id.Bearer,
+		},
+		"accessLeaseHours": s.accessGrace().Hours(),
+	}
+	if s.Auth.CurrentMode() == auth.ModeWorkOS {
+		var tenants []map[string]string
+		for _, t := range s.Auth.TenantsOf(r.Context(), id.User.ID) {
+			tenants = append(tenants, map[string]string{"slug": t.Slug, "name": t.Name})
+		}
+		out["tenants"] = tenants
+		out["identity"] = map[string]any{
+			"verifiedAt": id.IdentityVerifiedAt.UTC().Format(time.RFC3339),
+			"degraded":   id.IdentityDegraded,
+			"leaseHours": s.Auth.IdentityLease.Hours(),
+		}
+	}
+	if !id.TokenExpiresAt.IsZero() {
+		out["tokenExpiresAt"] = id.TokenExpiresAt.UTC().Format(time.RFC3339)
+	}
+	if a := s.degradedAccess(id.User.ID); !a.IsZero() {
+		out["accessVerifiedAt"] = a.UTC().Format(time.RFC3339)
+	}
+	return ok(w, out)
+}
+
+func (s *Server) linkGitHub(w http.ResponseWriter, r *http.Request) error {
+	id, _ := auth.FromContext(r.Context())
+	u, err := s.Auth.StartGitHubLink(w, r, id)
+	if err != nil {
+		return errf(400, "%v", err)
+	}
+	return ok(w, map[string]string{"url": u})
+}
+
+func (s *Server) unlinkGitHub(w http.ResponseWriter, r *http.Request) error {
+	id, _ := auth.FromContext(r.Context())
+	if err := s.Auth.UnlinkGitHub(r.Context(), id); err != nil {
+		return errf(400, "%v", err)
+	}
+	s.perms.drop(id.User.ID, 0)
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *Server) switchTenant(w http.ResponseWriter, r *http.Request) error {
+	id, _ := auth.FromContext(r.Context())
+	var in struct {
+		Tenant string `json:"tenant"`
+	}
+	if err := decode(r, &in); err != nil {
+		return err
+	}
+	switch err := s.Auth.SwitchTenant(w, r, id, in.Tenant); {
+	case err == nil:
+	case errors.Is(err, auth.ErrNotMember):
+		return errf(403, "you aren't an active member of that workspace")
+	case errors.Is(err, auth.ErrIdentityUnverified):
+		return errf(503, "%v", err)
+	default:
+		return errf(400, "%v", err)
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// auditLog shows the tenant's audit trail to its administrators (WorkOS role "admin").
+// It contains identifiers and outcomes, not repository content.
+func (s *Server) auditLog(w http.ResponseWriter, r *http.Request) error {
+	id, _ := auth.FromContext(r.Context())
+	if id.Role != "admin" {
+		return errf(403, "only workspace administrators can read the audit log")
+	}
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	items, err := audit.List(r.Context(), s.DB, id.Tenant.ID, before, limit)
+	if err != nil {
+		return err
+	}
+	return ok(w, items)
 }
 
 func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) error {
 	id, _ := auth.FromContext(r.Context())
 	if !s.Auth.Enabled() {
-		return errf(400, "API tokens need GitHub sign-in to be configured")
+		return errf(400, "API tokens need sign-in to be configured")
 	}
-	ts, err := s.Auth.ListAPITokens(r.Context(), id.User.ID)
+	ts, err := s.Auth.ListAPITokens(r.Context(), id.User.ID, id.Tenant.ID)
 	if err != nil {
 		return err
 	}
@@ -274,7 +556,7 @@ func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) createToken(w http.ResponseWriter, r *http.Request) error {
 	id, _ := auth.FromContext(r.Context())
 	if !s.Auth.Enabled() {
-		return errf(400, "API tokens need GitHub sign-in to be configured")
+		return errf(400, "API tokens need sign-in to be configured")
 	}
 	var in struct {
 		Name string `json:"name"`
@@ -282,10 +564,10 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	if in.Name == "" {
-		return errf(400, "name is required")
+	if in.Name == "" || len(in.Name) > 100 {
+		return errf(400, "name is required (at most 100 characters)")
 	}
-	tok, err := s.Auth.CreateAPIToken(r.Context(), id.User.ID, in.Name)
+	tok, err := s.Auth.CreateAPIToken(r.Context(), id.User.ID, id.Tenant.ID, in.Name)
 	if err != nil {
 		return err
 	}
@@ -298,7 +580,7 @@ func (s *Server) revokeToken(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := s.Auth.RevokeAPIToken(r.Context(), id.User.ID, tid); err != nil {
+	if err := s.Auth.RevokeAPIToken(r.Context(), id.User.ID, id.Tenant.ID, tid); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)

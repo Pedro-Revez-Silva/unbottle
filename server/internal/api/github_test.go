@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/api/ghfake"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
@@ -90,7 +92,7 @@ func TestGitHubReviewFlow(t *testing.T) {
 
 	// A GitHub-linked repo whose mirror source is the local fixture.
 	repo := Repo{Name: "r"}
-	if _, err := database.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src); err != nil {
+	if _, err := database.Exec(`INSERT INTO repos(tenant_id, name, source, github_owner, github_repo, github_repo_id) VALUES(2, 'r', ?, 'o', 'r', ?)`, src, ghfake.RepoID("o/r")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -98,6 +100,16 @@ func TestGitHubReviewFlow(t *testing.T) {
 	if code := author.do("POST", "/api/prs", map[string]any{"repo": repo.Name, "title": "Feat", "baseRef": "main", "headRef": "feat", "publish": true}, &pr); code != 201 {
 		t.Fatalf("create PR: %d", code)
 	}
+	// Saved in Unbottle at once; GitHub follows from the sync queue.
+	if pr.GitHubNumber != 0 || pr.Sync == nil {
+		var got PR
+		author.do("GET", fmt.Sprintf("/api/prs/%d", pr.ID), nil, &got)
+		if got.Sync == nil || got.Sync.Publish == nil || got.Sync.Publish.State != "queued" {
+			t.Fatalf("publication should be queued: %+v", got.Sync)
+		}
+	}
+	drainAll(t, srv)
+	author.do("GET", fmt.Sprintf("/api/prs/%d", pr.ID), nil, &pr)
 	if pr.GitHubNumber != 1 || !strings.Contains(fake.PR(1)["body"].(string), gh.MarkerStart) {
 		t.Fatalf("PR not published with managed block: %+v", pr)
 	}
@@ -115,6 +127,7 @@ func TestGitHubReviewFlow(t *testing.T) {
 	if len(seen) != 0 {
 		t.Fatalf("author can see reviewer's pending comments: %+v", seen)
 	}
+	drainAll(t, srv)
 	if fake.Called("POST /repos/o/r/pulls/1/comments") != 0 {
 		t.Fatal("pending comment was posted to GitHub early")
 	}
@@ -126,8 +139,14 @@ func TestGitHubReviewFlow(t *testing.T) {
 	if code := rev.do("POST", base+"/reviews", map[string]any{"event": "REQUEST_CHANGES", "body": "please justify the global"}, &rv); code != 201 {
 		t.Fatalf("submit review: %d", code)
 	}
-	if rv.GitHubURL == "" || fake.Reviews() != 1 {
-		t.Fatalf("review not on GitHub: %+v", rv)
+	if rv.Sync == nil || rv.Sync.State != "queued" || fake.Reviews() != 0 {
+		t.Fatalf("review should be saved and queued for GitHub: %+v", rv)
+	}
+	drainAll(t, srv)
+	var rvs []Review
+	rev.do("GET", base+"/reviews", nil, &rvs)
+	if len(rvs) != 1 || rvs[0].GitHubURL == "" || rvs[0].Sync.State != "synced" || fake.Reviews() != 1 {
+		t.Fatalf("review not on GitHub: %+v", rvs)
 	}
 	if !contains(fake.Actors(), "POST /repos/o/r/pulls/1/reviews by reviewer") {
 		t.Fatalf("review should be submitted as the reviewer: %v", fake.Actors())
@@ -146,6 +165,7 @@ func TestGitHubReviewFlow(t *testing.T) {
 	// Reply in Unbottle -> threaded reply on GitHub.
 	var reply Comment
 	author.do("POST", base+"/comments", map[string]any{"body": "it's a constant really", "parentId": seen[0].ID}, &reply)
+	drainAll(t, srv)
 	if fake.Called("POST /repos/o/r/pulls/1/comments") != 1 {
 		t.Fatalf("reply should use the GitHub reply endpoint")
 	}
@@ -162,6 +182,7 @@ func TestGitHubReviewFlow(t *testing.T) {
 	if code := author.do("PATCH", fmt.Sprintf("/api/comments/%d", reply.ID), map[string]any{"resolved": true}, nil); code != 204 {
 		t.Fatalf("resolve: %d", code)
 	}
+	drainAll(t, srv)
 	if !fake.Resolved(fmt.Sprintf("T_%d", seen[0].GitHubID)) {
 		t.Fatal("thread not resolved on GitHub")
 	}
@@ -234,6 +255,26 @@ func contains(xs []string, want string) bool {
 	return false
 }
 
+// drainAll runs every runnable sync job, as the background workers would, and requires the
+// queue to be empty afterwards: nothing may be left waiting, blocked or failing.
+func drainAll(t *testing.T, srv *Server) {
+	t.Helper()
+	if _, err := srv.DrainSync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := srv.DB.Query(`SELECT id, kind, state, last_error FROM sync_jobs WHERE state NOT IN ('done','cancelled')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var kind, state, msg string
+		rows.Scan(&id, &kind, &state, &msg)
+		t.Fatalf("sync job %d (%s) is %s after draining: %s", id, kind, state, msg)
+	}
+}
+
 // newAuthServer runs Unbottle with GitHub sign-in against the fake, with the fake's
 // default token acting as the background bot.
 func newAuthServer(t *testing.T, tmp string, fake *ghfake.Fake) (*httptest.Server, *Server) {
@@ -251,7 +292,8 @@ func newAuthServer(t *testing.T, tmp string, fake *ghfake.Fake) (*httptest.Serve
 	}
 	a.OAuth = &gh.OAuth{ClientID: "cid", ClientSecret: "csecret", WebURL: ghs.URL}
 	a.APIURL = ghs.URL + "/api/v3"
-	bot, err := gh.New(context.Background(), "bot-token", ghs.URL+"/api/v3")
+	// As in production, a bot token doesn't need GitHub to answer at start-up.
+	bot, err := gh.NewWithToken("bot-token", ghs.URL+"/api/v3")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +310,9 @@ func newAuthServer(t *testing.T, tmp string, fake *ghfake.Fake) (*httptest.Serve
 // and the redirect to the CLI carrying an Unbottle API token.
 func signIn(t *testing.T, ts *httptest.Server, login string) string {
 	t.Helper()
-	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// The browser that starts sign-in carries its flow cookie back to the callback.
+	jar, _ := cookiejar.New(nil)
+	noFollow := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := noFollow.Get(ts.URL + "/auth/login?cli_port=45678&cli_nonce=n1")
 	if err != nil {
 		t.Fatal(err)
@@ -305,15 +349,23 @@ func TestAuth(t *testing.T) {
 		t.Fatalf("unauthenticated media = %d", resp.StatusCode)
 	}
 
-	// Browser flow: state is single-use, the session cookie is HttpOnly, and the GitHub
-	// token is stored encrypted.
-	resp, _ = noFollow.Get(ts.URL + "/auth/login?return_to=/prs/7")
+	// Browser flow: state is single-use and bound to the browser that started it, the
+	// session cookie is HttpOnly, and the GitHub token is stored encrypted.
+	jar, _ := cookiejar.New(nil)
+	browser := &http.Client{Jar: jar, CheckRedirect: noFollow.CheckRedirect}
+	resp, _ = browser.Get(ts.URL + "/auth/login?return_to=/prs/7")
 	authz, _ := url.Parse(resp.Header.Get("Location"))
 	state := authz.Query().Get("state")
 	if authz.Query().Get("redirect_uri") != ts.URL+"/auth/callback" {
 		t.Fatalf("redirect_uri = %s", authz.Query().Get("redirect_uri"))
 	}
-	resp, _ = noFollow.Get(ts.URL + "/auth/callback?code=code-alice&state=" + url.QueryEscape(state))
+	// A callback carried to another browser (login CSRF) is refused and burns the state.
+	resp, _ = browser.Get(ts.URL + "/auth/login?return_to=/prs/7")
+	authz2, _ := url.Parse(resp.Header.Get("Location"))
+	if resp, _ = noFollow.Get(ts.URL + "/auth/callback?code=code-mallory&state=" + url.QueryEscape(authz2.Query().Get("state"))); resp.StatusCode != 400 || len(resp.Cookies()) != 0 && resp.Cookies()[0].Name == "unbottle_session" {
+		t.Fatalf("callback without the initiating browser's flow cookie = %d", resp.StatusCode)
+	}
+	resp, _ = browser.Get(ts.URL + "/auth/callback?code=code-alice&state=" + url.QueryEscape(state))
 	if resp.StatusCode != 302 || resp.Header.Get("Location") != "/prs/7" {
 		t.Fatalf("callback = %d -> %s", resp.StatusCode, resp.Header.Get("Location"))
 	}
@@ -326,7 +378,7 @@ func TestAuth(t *testing.T) {
 	if cookie == nil || !cookie.HttpOnly {
 		t.Fatalf("session cookie missing or not HttpOnly: %+v", resp.Cookies())
 	}
-	resp, _ = noFollow.Get(ts.URL + "/auth/callback?code=code-alice&state=" + url.QueryEscape(state))
+	resp, _ = browser.Get(ts.URL + "/auth/callback?code=code-alice&state=" + url.QueryEscape(state))
 	if resp.StatusCode != 400 {
 		t.Fatalf("reused OAuth state accepted: %d", resp.StatusCode)
 	}
@@ -406,6 +458,10 @@ func TestAuth(t *testing.T) {
 	carol := client{t, ts.URL, signIn(t, ts, "carol")}
 	var meCarol map[string]any
 	carol.do("GET", "/api/me", nil, &meCarol)
+	// The refresh happens in the background while the current token is still valid.
+	for i := 0; i < 100 && fake.Called("REFRESH refresh-carol") == 0; i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
 	if meCarol["user"] != "carol" || fake.Called("REFRESH refresh-carol") != 1 {
 		t.Fatalf("token not refreshed: %v %v", meCarol, fake.Called("REFRESH"))
 	}
@@ -419,11 +475,13 @@ func TestAuth(t *testing.T) {
 	}
 
 	// Open redirects are refused.
-	resp, _ = noFollow.Get(ts.URL + "/auth/login?return_to=//evil.example")
-	authz, _ = url.Parse(resp.Header.Get("Location"))
-	resp, _ = noFollow.Get(ts.URL + "/auth/callback?code=code-alice&state=" + url.QueryEscape(authz.Query().Get("state")))
-	if resp.Header.Get("Location") != "/" {
-		t.Fatalf("open redirect: %s", resp.Header.Get("Location"))
+	for _, target := range []string{"//evil.example", "/\\evil.example", "https://evil.example/", "/\tevil"} {
+		resp, _ = browser.Get(ts.URL + "/auth/login?return_to=" + url.QueryEscape(target))
+		authz, _ = url.Parse(resp.Header.Get("Location"))
+		resp, _ = browser.Get(ts.URL + "/auth/callback?code=code-alice&state=" + url.QueryEscape(authz.Query().Get("state")))
+		if resp.Header.Get("Location") != "/" {
+			t.Fatalf("open redirect for %q: %s", target, resp.Header.Get("Location"))
+		}
 	}
 }
 
@@ -455,7 +513,7 @@ func TestAccessControl(t *testing.T) {
 		t.Fatalf("local path accepted with sign-in: %d", code)
 	}
 	// Set up a GitHub-linked repo directly (the mirror source is the local fixture).
-	if _, err := srv.DB.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src); err != nil {
+	if _, err := srv.DB.Exec(`INSERT INTO repos(tenant_id, name, source, github_owner, github_repo, github_repo_id) VALUES(2, 'r', ?, 'o', 'r', ?)`, src, ghfake.RepoID("o/r")); err != nil {
 		t.Fatal(err)
 	}
 	var pr PR
@@ -524,7 +582,7 @@ func TestPRMetadata(t *testing.T) {
 
 	fake := ghfake.New(run(t, src, "git", "rev-parse", "HEAD"))
 	ts, srv := newAuthServer(t, tmp, fake)
-	srv.DB.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src)
+	srv.DB.Exec(`INSERT INTO repos(tenant_id, name, source, github_owner, github_repo, github_repo_id) VALUES(2, 'r', ?, 'o', 'r', ?)`, src, ghfake.RepoID("o/r"))
 	author := client{t, ts.URL, signIn(t, ts, "author")}
 
 	var pr PR
@@ -532,6 +590,10 @@ func TestPRMetadata(t *testing.T) {
 		"reviewers": []string{"reviewer", "o/backend"}, "labels": []string{"bug"}}, &pr); code != 201 {
 		t.Fatalf("create: %d", code)
 	}
+	if !pr.Draft || len(pr.Meta.Reviewers) != 1 || len(pr.Meta.Labels) != 1 {
+		t.Fatalf("metadata should be saved in Unbottle before GitHub sync: %+v", pr.Meta)
+	}
+	drainAll(t, srv)
 	author.do("GET", fmt.Sprintf("/api/prs/%d", pr.ID), nil, &pr)
 	if !pr.Draft || len(pr.Meta.Reviewers) != 1 || pr.Meta.Reviewers[0] != "reviewer" || len(pr.Meta.TeamReviewers) != 1 || len(pr.Meta.Labels) != 1 {
 		t.Fatalf("initial meta not applied: draft=%v %+v", pr.Draft, pr.Meta)
@@ -555,6 +617,9 @@ func TestPRMetadata(t *testing.T) {
 		"addAssignees": []string{"author"}, "labels": []string{"needs-video"}, "draft": &f, "baseRef": "release"}, &meta); code != 200 {
 		t.Fatalf("update meta: %d", code)
 	}
+	drainAll(t, srv)
+	author.do("GET", fmt.Sprintf("/api/prs/%d", pr.ID), nil, &pr)
+	meta = pr.Meta
 	if len(meta.Reviewers) != 1 || meta.Reviewers[0] != "carol" || len(meta.TeamReviewers) != 0 || meta.Assignees[0] != "author" ||
 		meta.Labels[0].Name != "needs-video" || meta.Draft || meta.BaseRef != "release" {
 		t.Fatalf("meta after update: %+v", meta)
@@ -590,7 +655,7 @@ func TestInbox(t *testing.T) {
 	}
 	fake := ghfake.New(run(t, src, "git", "rev-parse", "f1"))
 	ts, srv := newAuthServer(t, tmp, fake)
-	srv.DB.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src)
+	srv.DB.Exec(`INSERT INTO repos(tenant_id, name, source, github_owner, github_repo, github_repo_id) VALUES(2, 'r', ?, 'o', 'r', ?)`, src, ghfake.RepoID("o/r"))
 	alice := client{t, ts.URL, signIn(t, ts, "alice")}
 	bob := client{t, ts.URL, signIn(t, ts, "bob")}
 
@@ -598,6 +663,7 @@ func TestInbox(t *testing.T) {
 	alice.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "Alice asks Bob", "baseRef": "main", "headRef": "f1", "publish": true, "reviewers": []string{"bob"}}, &p1)
 	alice.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "Alice, no reviewers", "baseRef": "main", "headRef": "f2", "publish": true}, &p2)
 	bob.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "Bob's own", "baseRef": "main", "headRef": "f3", "publish": true}, &p3)
+	drainAll(t, srv)
 
 	var in Inbox
 	bob.do("GET", "/api/inbox", nil, &in)
@@ -654,12 +720,13 @@ func TestCommentSyncAndSuggestions(t *testing.T) {
 	fake := ghfake.New(head)
 	fake.GitDir = src
 	ts, srv := newAuthServer(t, tmp, fake)
-	srv.DB.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src)
+	srv.DB.Exec(`INSERT INTO repos(tenant_id, name, source, github_owner, github_repo, github_repo_id) VALUES(2, 'r', ?, 'o', 'r', ?)`, src, ghfake.RepoID("o/r"))
 	author := client{t, ts.URL, signIn(t, ts, "author")}
 	rev := client{t, ts.URL, signIn(t, ts, "reviewer")}
 
 	var pr PR
 	author.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "Feat", "baseRef": "main", "headRef": "feat", "publish": true}, &pr)
+	drainAll(t, srv)
 	base := fmt.Sprintf("/api/prs/%d", pr.ID)
 
 	// Two suggestions on different lines, plus a plain comment.
@@ -670,6 +737,8 @@ func TestCommentSyncAndSuggestions(t *testing.T) {
 	if len(s1.Suggestions) != 1 || s1.Suggestions[0].Text != "var answer = 42" || len(s2.Suggestions) != 1 || s2.Suggestions[0].Text != "" {
 		t.Fatalf("suggestions not parsed: %+v %+v", s1.Suggestions, s2.Suggestions)
 	}
+	drainAll(t, srv)
+	s1, s2, plain = commentByID(t, rev, base, s1.ID), commentByID(t, rev, base, s2.ID), commentByID(t, rev, base, plain.ID)
 
 	// Edit in Unbottle -> GitHub; only the author may edit.
 	if code := author.do("PATCH", fmt.Sprintf("/api/comments/%d", plain.ID), map[string]string{"body": "x"}, nil); code != 403 {
@@ -678,7 +747,8 @@ func TestCommentSyncAndSuggestions(t *testing.T) {
 	if code := rev.do("PATCH", fmt.Sprintf("/api/comments/%d", plain.ID), map[string]string{"body": "typo here (fixed wording)"}, nil); code != 204 {
 		t.Fatalf("edit = %d", code)
 	}
-	if !contains(fake.Edits(), fmt.Sprintf("edit %d: typo here (fixed wording)", plain.GitHubID)) {
+	drainAll(t, srv)
+	if !containsUnmarked(fake.Edits(), fmt.Sprintf("edit %d: typo here (fixed wording)", plain.GitHubID)) {
 		t.Fatalf("edit not sent to GitHub: %v", fake.Edits())
 	}
 
@@ -734,12 +804,15 @@ func TestCommentSyncAndSuggestions(t *testing.T) {
 	// Deleting your own published comment leaves a tombstone and deletes it on GitHub.
 	var mine Comment
 	rev.do("POST", base+"/comments", map[string]any{"body": "never mind"}, &mine)
+	drainAll(t, srv)
+	mine = commentByID(t, rev, base, mine.ID)
 	if code := author.do("DELETE", fmt.Sprintf("/api/comments/%d", mine.ID), nil, nil); code != 403 {
 		t.Fatalf("non-author delete = %d", code)
 	}
 	if code := rev.do("DELETE", fmt.Sprintf("/api/comments/%d", mine.ID), nil, nil); code != 204 {
 		t.Fatalf("delete = %d", code)
 	}
+	drainAll(t, srv)
 	if !contains(fake.Edits(), fmt.Sprintf("delete %d", mine.GitHubID)) {
 		t.Fatalf("delete not sent to GitHub: %v", fake.Edits())
 	}
@@ -785,10 +858,12 @@ func TestViewedSync(t *testing.T) {
 	run(t, src, "git", "commit", "-qam", "feat")
 	fake := ghfake.New(run(t, src, "git", "rev-parse", "HEAD"))
 	ts, srv := newAuthServer(t, tmp, fake)
-	srv.DB.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src)
+	srv.DB.Exec(`INSERT INTO repos(tenant_id, name, source, github_owner, github_repo, github_repo_id) VALUES(2, 'r', ?, 'o', 'r', ?)`, src, ghfake.RepoID("o/r"))
 	alice := client{t, ts.URL, signIn(t, ts, "alice")}
 	var pr PR
 	alice.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "Feat", "baseRef": "main", "headRef": "feat", "publish": true}, &pr)
+	drainAll(t, srv)
+	alice.do("GET", fmt.Sprintf("/api/prs/%d", pr.ID), nil, &pr)
 	base := fmt.Sprintf("/api/prs/%d", pr.ID)
 	var d struct {
 		Files []struct {
@@ -808,21 +883,29 @@ func TestViewedSync(t *testing.T) {
 	}
 	// One of two hunks viewed: not a viewed file on GitHub yet.
 	alice.do("PUT", base+"/viewed", map[string]any{"hunks": hunks["a.go"][:1], "viewed": true}, nil)
+	drainAll(t, srv)
 	if fake.Viewed(1, "alice", "a.go") {
 		t.Fatal("file marked viewed on GitHub with a hunk left")
 	}
 	alice.do("PUT", base+"/viewed", map[string]any{"hunks": hunks["a.go"][1:], "viewed": true}, nil)
+	drainAll(t, srv)
 	if !fake.Viewed(1, "alice", "a.go") {
 		t.Fatal("fully viewed file not marked viewed on GitHub")
 	}
 	alice.do("PUT", base+"/viewed", map[string]any{"hunks": hunks["a.go"][:1], "viewed": false}, nil)
+	drainAll(t, srv)
 	if fake.Viewed(1, "alice", "a.go") {
 		t.Fatal("file still viewed on GitHub after unviewing a hunk")
 	}
 	// Viewed on github.com shows up in Unbottle.
 	fake.SetViewed(1, "alice", "b.go", true)
 	var wt struct{ Viewed []string }
+	// The first walkthrough read starts a background pull; a later read shows its result.
 	alice.do("GET", base+"/walkthrough", nil, &wt)
+	for i := 0; i < 100 && !contains(wt.Viewed, hunks["b.go"][0]); i++ {
+		time.Sleep(20 * time.Millisecond)
+		alice.do("GET", base+"/walkthrough", nil, &wt)
+	}
 	if !contains(wt.Viewed, hunks["b.go"][0]) {
 		t.Fatalf("GitHub viewed state not pulled: %v", wt.Viewed)
 	}
@@ -850,7 +933,7 @@ func TestStack(t *testing.T) {
 	commit("s3", "s2", "three.go")
 	fake := ghfake.New("")
 	ts, srv := newAuthServer(t, tmp, fake)
-	srv.DB.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src)
+	srv.DB.Exec(`INSERT INTO repos(tenant_id, name, source, github_owner, github_repo, github_repo_id) VALUES(2, 'r', ?, 'o', 'r', ?)`, src, ghfake.RepoID("o/r"))
 	a := client{t, ts.URL, signIn(t, ts, "alice")}
 	var p1, p2, p3 PR
 	a.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "One", "baseRef": "main", "headRef": "s1"}, &p1)
@@ -887,5 +970,49 @@ func TestStack(t *testing.T) {
 	a.do("GET", fmt.Sprintf("/api/prs/%d/stack", solo.ID), nil, &st)
 	if len(st.Layers) != 0 {
 		t.Fatalf("solo PR has a stack: %+v", st)
+	}
+}
+
+// containsUnmarked compares GitHub-side text without Unbottle's hidden markers.
+func containsUnmarked(xs []string, want string) bool {
+	for _, x := range xs {
+		if _, clean := gh.SplitMarker(x); clean == want {
+			return true
+		}
+	}
+	return false
+}
+
+func commentByID(t *testing.T, c client, base string, id int64) Comment {
+	t.Helper()
+	var cs []Comment
+	c.do("GET", base+"/comments", nil, &cs)
+	for _, x := range cs {
+		if x.ID == id {
+			return x
+		}
+	}
+	t.Fatalf("comment %d not listed", id)
+	return Comment{}
+}
+
+// userID is the local account a GitHub login signed in as.
+func userID(t *testing.T, srv *Server, login string) int64 {
+	t.Helper()
+	var id int64
+	if err := srv.DB.QueryRow(`SELECT id FROM users WHERE login=?`, login).Scan(&id); err != nil {
+		t.Fatalf("user %s: %v", login, err)
+	}
+	return id
+}
+
+// grantLocal gives signed-in users admin access to a local (non-GitHub) repository.
+func grantLocal(t *testing.T, srv *Server, repo string, logins ...string) {
+	t.Helper()
+	for _, l := range logins {
+		if _, err := srv.DB.Exec(`INSERT INTO repo_grants(tenant_id, user_id, repo_id, perm, source, verified_at)
+			SELECT r.tenant_id, ?, r.id, ?, 'local', 0 FROM repos r WHERE r.name=?`, userID(t, srv, l), int(permAdmin), repo); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

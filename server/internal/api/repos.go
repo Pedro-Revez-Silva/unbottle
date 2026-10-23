@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gitx"
 )
@@ -24,37 +26,117 @@ type Repo struct {
 	GitHubOwner string `json:"githubOwner"`
 	GitHubRepo  string `json:"githubRepo"`
 	LastFetched string `json:"lastFetched"`
+	TenantID    int64  `json:"-"`
+	// Authority decides who may access the repository: "github" (each user's own GitHub
+	// permission) or "local" (explicit Unbottle grants).
+	Authority string `json:"authority"`
+	// Transport decides whose GitHub credentials copy review work to GitHub: "user" (each
+	// person's own account) or "bot". It never decides access.
+	Transport string `json:"transport"`
+	// Native: hosted by Unbottle only (no GitHub, no source path); content arrives as
+	// uploaded git bundles.
+	Native bool   `json:"native"`
+	Mirror string `json:"-"`
+	// GitHubRepoID is the immutable ID of the GitHub repository verified at registration
+	// (0: never verified, e.g. data from before this was recorded). IdentityConflict is set
+	// when owner/name later resolved to a different repository.
+	GitHubRepoID     int64  `json:"-"`
+	IdentityConflict string `json:"-"`
 }
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
-func (s *Server) loadRepo(ctx context.Context, q string, args ...any) (Repo, error) {
+const repoCols = `id, name, source, github_owner, github_repo, COALESCE(last_fetched,''), tenant_id, authority, mirror, github_repo_id, identity_conflict, transport`
+
+func scanRepo(sc interface{ Scan(...any) error }) (Repo, error) {
 	var r Repo
-	var lf sql.NullString
-	err := s.DB.QueryRowContext(ctx, `SELECT id, name, source, github_owner, github_repo, last_fetched FROM repos WHERE `+q, args...).
-		Scan(&r.ID, &r.Name, &r.Source, &r.GitHubOwner, &r.GitHubRepo, &lf)
-	r.LastFetched = lf.String
+	err := sc.Scan(&r.ID, &r.Name, &r.Source, &r.GitHubOwner, &r.GitHubRepo, &r.LastFetched, &r.TenantID, &r.Authority, &r.Mirror, &r.GitHubRepoID, &r.IdentityConflict, &r.Transport)
+	r.Native = r.Source == "" && r.GitHubOwner == ""
 	return r, err
 }
 
-func (s *Server) mirror(r Repo) (*gitx.Mirror, error) {
-	if m, ok := s.mirrors.Load(r.Name); ok {
-		return m.(*gitx.Mirror), nil
+// loadRepo loads a repository by a trusted condition (IDs from the database). Requests
+// look repositories up with repoNamed, which is scoped to the caller's tenant.
+func (s *Server) loadRepo(ctx context.Context, q string, args ...any) (Repo, error) {
+	return scanRepo(s.DB.QueryRowContext(ctx, `SELECT `+repoCols+` FROM repos WHERE `+q, args...))
+}
+
+// repoNamed finds a repository by name in the caller's tenant.
+func (s *Server) repoNamed(ctx context.Context, name string) (Repo, error) {
+	id, ok := auth.FromContext(ctx)
+	if !ok {
+		return Repo{}, errf(404, "repo not found")
 	}
-	m, err := gitx.Open(s.MirrorRoot, r.Name, r.Source)
+	r, err := s.loadRepo(ctx, "tenant_id=? AND name=?", id.Tenant.ID, name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, errf(404, "repo not found")
+	}
+	return r, err
+}
+
+func (s *Server) tenantRepos(ctx context.Context, tenant int64) ([]Repo, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+repoCols+` FROM repos WHERE tenant_id=? ORDER BY name`, tenant)
 	if err != nil {
 		return nil, err
 	}
-	actual, _ := s.mirrors.LoadOrStore(r.Name, m)
+	defer rows.Close()
+	var out []Repo
+	for rows.Next() {
+		r, err := scanRepo(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// repoCacheKey identifies a repository in in-memory caches: its tenant and immutable ID.
+func repoCacheKey(r Repo) string { return fmt.Sprintf("t%d/r%d", r.TenantID, r.ID) }
+
+// mirrorName is the repository's own directory under MirrorRoot, never shared with another
+// repository: the old (globally unique) name for repositories from before tenancy, and a
+// random storage ID under "store/" (unreachable by names, which can't contain "/") for
+// repositories created since. Rows without one (inserted by hand) use their ID.
+func (r Repo) mirrorName() string {
+	if r.Mirror != "" {
+		return r.Mirror
+	}
+	return fmt.Sprintf("store/id-%d", r.ID)
+}
+
+// newMirrorName is a fresh, collision-proof storage ID for a new repository.
+func newMirrorName() string { return "store/" + newSyncKey() }
+
+func (s *Server) mirror(r Repo) (*gitx.Mirror, error) {
+	name := r.mirrorName()
+	if m, ok := s.mirrors.Load(name); ok {
+		return m.(*gitx.Mirror), nil
+	}
+	m, err := gitx.Open(s.MirrorRoot, name, r.Source)
+	if err != nil {
+		return nil, err
+	}
+	actual, _ := s.mirrors.LoadOrStore(name, m)
 	return actual.(*gitx.Mirror), nil
 }
 
 func (s *Server) fetch(ctx context.Context, r Repo) error {
+	if r.Native {
+		// Hosted by Unbottle: nothing to fetch from (see uploadBundle).
+		_, err := s.mirror(r)
+		return err
+	}
+	// Never fetch whatever repository now answers at owner/name into this mirror.
+	r, err := s.verifyRepoIdentity(ctx, r)
+	if err != nil {
+		return err
+	}
 	m, err := s.mirror(r)
 	if err != nil {
 		return err
 	}
-	if err := m.Fetch(ctx, s.gitEnv(ctx, r)); err != nil {
+	if err := m.FetchFrom(ctx, r.Source, s.gitEnv(ctx, r)); err != nil {
 		return err
 	}
 	_, err = s.DB.ExecContext(ctx, `UPDATE repos SET last_fetched=? WHERE id=?`, time.Now().UTC().Format(time.RFC3339), r.ID)
@@ -62,22 +144,18 @@ func (s *Server) fetch(ctx context.Context, r Repo) error {
 }
 
 func (s *Server) listRepos(w http.ResponseWriter, r *http.Request) error {
-	rows, err := s.DB.QueryContext(r.Context(), `SELECT id, name, source, github_owner, github_repo, COALESCE(last_fetched,'') FROM repos ORDER BY name`)
+	id, _ := auth.FromContext(r.Context())
+	repos, err := s.tenantRepos(r.Context(), id.Tenant.ID)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 	readable, err := s.readableRepoIDs(r.Context())
 	if err != nil {
 		return err
 	}
 	out := []Repo{}
-	for rows.Next() {
-		var x Repo
-		if err := rows.Scan(&x.ID, &x.Name, &x.Source, &x.GitHubOwner, &x.GitHubRepo, &x.LastFetched); err != nil {
-			return err
-		}
-		if readable == nil || readable[x.ID] {
+	for _, x := range repos {
+		if readable[x.ID] {
 			out = append(out, x)
 		}
 	}
@@ -105,9 +183,9 @@ func (s *Server) addRepo(w http.ResponseWriter, r *http.Request) error {
 		owner, name = parts[0], parts[1]
 		src = "https://github.com/" + owner + "/" + name + ".git"
 	} else {
-		if s.Auth.Enabled() {
-			// Local paths would expose the server's filesystem to every signed-in user.
-			return errf(400, "with GitHub sign-in enabled, add repositories as owner/repo or a GitHub URL")
+		if s.Auth.CurrentMode() != auth.ModeDev {
+			// Local paths would expose the server's filesystem to signed-in users.
+			return errf(400, "add repositories as owner/repo or a GitHub URL")
 		}
 		abs, err := filepath.Abs(expandHome(src))
 		if err != nil {
@@ -131,12 +209,58 @@ func (s *Server) addRepo(w http.ResponseWriter, r *http.Request) error {
 	if !repoName.MatchString(in.Name) {
 		return errf(400, "name must match %s", repoName)
 	}
-	if owner != "" {
-		if err := s.canWrite(r.Context(), Repo{GitHubOwner: owner, GitHubRepo: name}); err != nil {
+	ctx := r.Context()
+	caller, _ := auth.FromContext(ctx)
+	var githubID int64
+	if owner != "" && s.Auth.CurrentMode() != auth.ModeDev {
+		// Registering a GitHub repository needs the caller's own write access to it, and
+		// records the repository's immutable ID GitHub reports for that path now.
+		if caller.GH == nil || caller.User.GitHubID == 0 {
+			return errf(403, "link your GitHub account to add GitHub repositories")
+		}
+		meta, _, err := s.githubRepo(ctx, caller, owner, name)
+		if err != nil {
 			return err
 		}
+		p := parsePerm(meta.Permission)
+		if p < permRead {
+			return errf(404, "repository not found on GitHub")
+		}
+		if p < permWrite {
+			return errf(403, "you need write access to %s/%s on GitHub", owner, name)
+		}
+		githubID = meta.ID
+		if o, n, ok := strings.Cut(meta.FullName, "/"); ok && (o != owner || n != name) {
+			owner, name = o, n // GitHub's current name, if the given one was renamed
+			if strings.HasPrefix(src, "https://github.com/") {
+				src = "https://github.com/" + owner + "/" + name + ".git"
+			}
+		}
+	} else if owner != "" && caller.GH != nil {
+		// Dev mode: record the ID too when GitHub can say, so the repository can move to a
+		// signed-in tenant later.
+		cctx, cancel := context.WithTimeout(ctx, accessCheckTimeout)
+		if meta, err := caller.GH.Repo(cctx, owner, name); err == nil {
+			githubID = meta.ID
+		}
+		cancel()
 	}
-	res, err := s.DB.ExecContext(r.Context(), `INSERT INTO repos(name, source, github_owner, github_repo) VALUES(?,?,?,?)`, in.Name, src, owner, nameIf(owner, name))
+	if owner != "" {
+		// A GitHub repository belongs to one workspace, so webhooks and imports can't cross.
+		var other int64
+		s.DB.QueryRowContext(ctx, `SELECT tenant_id FROM repos WHERE (github_owner=? COLLATE NOCASE AND github_repo=? COLLATE NOCASE) OR (github_repo_id=? AND github_repo_id>0) LIMIT 1`,
+			owner, name, githubID).Scan(&other)
+		if other != 0 && other != caller.Tenant.ID {
+			return errf(409, "%s/%s is already registered in another workspace on this server", owner, name)
+		}
+	}
+	authority := "github"
+	if owner == "" {
+		authority = "local"
+	}
+	mirror := newMirrorName()
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO repos(tenant_id, name, source, github_owner, github_repo, authority, mirror, created_by, github_repo_id) VALUES(?,?,?,?,?,?,?,?,?)`,
+		caller.Tenant.ID, in.Name, src, owner, nameIf(owner, name), authority, mirror, caller.User.ID, githubID)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return errf(409, "repo %q already exists", in.Name)
@@ -144,18 +268,22 @@ func (s *Server) addRepo(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	id, _ := res.LastInsertId()
-	repo, err := s.loadRepo(r.Context(), "id=?", id)
+	if authority == "local" && s.Auth.CurrentMode() != auth.ModeDev {
+		s.DB.ExecContext(ctx, `INSERT INTO repo_grants(tenant_id, user_id, repo_id, perm, source, verified_at) VALUES(?,?,?,?, 'local', ?)`, caller.Tenant.ID, caller.User.ID, id, int(permAdmin), nowMS())
+	}
+	repo, err := s.loadRepo(ctx, "id=?", id)
 	if err != nil {
 		return err
 	}
-	if err := s.fetch(r.Context(), repo); err != nil {
+	if err := s.fetch(auth.System(ctx, "initial fetch"), repo); err != nil {
 		s.DB.Exec(`DELETE FROM repos WHERE id=?`, id)
-		os.RemoveAll(filepath.Join(s.MirrorRoot, repo.Name+".git"))
-		s.mirrors.Delete(repo.Name)
-		return errf(400, "could not fetch %s: %v", src, err)
+		os.RemoveAll(filepath.Join(s.MirrorRoot, repo.mirrorName()+".git"))
+		s.mirrors.Delete(repo.mirrorName())
+		return errf(400, "could not fetch %s: %s", src, gh.Describe(err))
 	}
-	repo, _ = s.loadRepo(r.Context(), "id=?", id)
-	s.Events.Publish(Event{Type: "repos"})
+	s.audit(ctx, "repo.added", fmt.Sprintf("repo:%d", id), map[string]any{"github": owner + "/" + name, "authority": authority})
+	repo, _ = s.loadRepo(ctx, "id=?", id)
+	s.Events.Publish(Event{Type: "repos", Tenant: caller.Tenant.ID})
 	return writeJSON(w, http.StatusCreated, repo)
 }
 
@@ -194,10 +322,7 @@ func expandHome(p string) string {
 }
 
 func (s *Server) repoByPath(r *http.Request) (Repo, error) {
-	repo, err := s.loadRepo(r.Context(), "name=?", r.PathValue("repo"))
-	if errors.Is(err, sql.ErrNoRows) {
-		return repo, errf(404, "repo not found")
-	}
+	repo, err := s.repoNamed(r.Context(), r.PathValue("repo"))
 	if err != nil {
 		return repo, err
 	}
@@ -283,26 +408,45 @@ func (s *Server) importGitHub(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	s.Events.Publish(Event{Type: "repos"})
+	s.Events.Publish(Event{Type: "repos", Tenant: repo.TenantID})
 	return ok(w, map[string]any{"imported": n, "open": len(prs)})
 }
 
-// upsertGitHubPR tracks the PR head through refs/pull/N/head so forks and deleted branches work.
+// upsertGitHubPR tracks the PR head through refs/pull/N/head so forks and deleted branches
+// work. For a known PR, fields with a local change still waiting to sync keep the local
+// value (title, open/closed, reviewers and labels); a merge on GitHub always applies.
 func (s *Server) upsertGitHubPR(ctx context.Context, repo Repo, p gh.PR) (int64, bool, error) {
 	var id int64
 	err := s.DB.QueryRowContext(ctx, `SELECT id FROM prs WHERE repo_id=? AND github_number=?`, repo.ID, p.Number).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		if aid, ok := s.adoptPublished(ctx, repo, p); ok {
+			id, err = aid, nil
+		}
+	}
 	if err == nil {
-		_, err = s.DB.ExecContext(ctx, `UPDATE prs SET title=?, state=?, base_ref=?, github_url=?, draft=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, p.Title, p.State, p.BaseRef, p.URL, p.Draft, id)
+		dirty := func(kind string) string {
+			return `EXISTS (SELECT 1 FROM sync_jobs WHERE pr_id=prs.id AND kind='` + kind + `' AND state IN ` + openStates + `)`
+		}
+		_, err = s.DB.ExecContext(ctx, `UPDATE prs SET
+			title=CASE WHEN `+dirty(jobPRText)+` THEN title ELSE ? END,
+			state=CASE WHEN ?='merged' OR NOT `+dirty(jobPRState)+` THEN ? ELSE state END,
+			github_url=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, p.Title, p.State, p.State, p.URL, id)
 		if err == nil {
 			s.storeMeta(ctx, id, p.Meta)
+			if p.AuthorID > 0 {
+				s.DB.ExecContext(ctx, `UPDATE prs SET author_github_id=? WHERE id=? AND author_github_id=0`, p.AuthorID, id)
+				s.DB.ExecContext(ctx, `UPDATE prs SET author_id=(SELECT id FROM users WHERE github_id=? AND status='active')
+					WHERE id=? AND author_id=0 AND author_github_id=? AND EXISTS (SELECT 1 FROM users WHERE github_id=? AND status='active')`, p.AuthorID, id, p.AuthorID, p.AuthorID)
+			}
 		}
 		return id, false, err
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return 0, false, err
 	}
-	res, err := s.DB.ExecContext(ctx, `INSERT INTO prs(repo_id, title, body, author, base_ref, head_ref, state, github_number, github_url, draft) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		repo.ID, p.Title, stripUnbottleBlock(p.Body), p.Author, p.BaseRef, refPull(p.Number), p.State, p.Number, p.URL, p.Draft)
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO prs(repo_id, title, body, author, author_github_id, author_id, base_ref, head_ref, state, github_number, github_url, draft)
+		VALUES(?,?,?,?,?,COALESCE((SELECT id FROM users WHERE github_id=? AND github_id>0 AND status='active'),0),?,?,?,?,?,?)`,
+		repo.ID, p.Title, stripUnbottleBlock(p.Body), p.Author, p.AuthorID, p.AuthorID, p.BaseRef, refPull(p.Number), p.State, p.Number, p.URL, p.Draft)
 	if err != nil {
 		return 0, false, err
 	}

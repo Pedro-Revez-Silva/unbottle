@@ -1,3 +1,4 @@
+import { endView } from "./identity";
 export type Repo = {
   id: number;
   name: string;
@@ -5,6 +6,40 @@ export type Repo = {
   githubOwner: string;
   githubRepo: string;
   lastFetched: string;
+  // Who decides access: each person's GitHub permission, or Unbottle's own grants.
+  authority: "github" | "local";
+  // Whose GitHub credentials copy review work to GitHub.
+  transport: "user" | "bot";
+  // Hosted by Unbottle only; branches arrive as git bundles.
+  native: boolean;
+};
+
+export type RepoPermission = "read" | "write" | "admin";
+export type RepoGrant = { userId: number; name: string; login?: string; email?: string; permission: RepoPermission; grantedBy?: number; active: boolean };
+export type WorkspaceMember = { userId: number; name: string; login?: string; email?: string };
+export type RepoAccess = {
+  repo: string;
+  authority: Repo["authority"];
+  transport: Repo["transport"];
+  native: boolean;
+  github: boolean;
+  githubRepo: string;
+  permission: RepoPermission;
+  canAdmin: boolean;
+  botAvailable: boolean;
+  devMode: boolean;
+  grants?: RepoGrant[];
+  members?: WorkspaceMember[];
+  activeAdmins?: number;
+};
+export type InventoryRepo = {
+  name: string;
+  authority: Repo["authority"];
+  transport: Repo["transport"];
+  native: boolean;
+  githubRepo?: string;
+  activeAdmins: number;
+  identityConflict?: boolean;
 };
 
 export type Commit = { sha: string; author: string; date: string; subject: string };
@@ -16,6 +51,8 @@ export type PR = {
   title: string;
   body: string;
   author: string;
+  // The author's stable account; absent for PRs nobody in Unbottle owns.
+  authorId?: number;
   baseRef: string;
   headRef: string;
   baseSha: string;
@@ -32,6 +69,58 @@ export type PR = {
   commits?: Commit[];
   lastReviewed?: string;
   meta: PRMeta;
+  sync?: PRSync;
+};
+
+// How far an Unbottle change has got to GitHub. Everything here is already saved in Unbottle.
+export type SyncState = {
+  state: "queued" | "syncing" | "blocked" | "synced" | "local";
+  error?: string;
+  reason?: "auth" | "denied" | "rejected" | "conflict";
+  job?: number;
+  attempts?: number;
+  nextAttempt?: string;
+};
+export type SyncJob = {
+  id: number;
+  kind: string;
+  entity?: string;
+  actor: string;
+  actorId?: number;
+  state: "queued" | "syncing" | "blocked" | "held";
+  error?: string;
+  reason?: SyncState["reason"];
+  attempts: number;
+  nextAttempt?: string;
+  createdAt: string;
+  updatedAt: string;
+  waiting?: boolean;
+};
+export type PRSync = {
+  mirrored: boolean;
+  queued: number;
+  syncing: number;
+  blocked: number;
+  // Review work saved for GitHub, copied once the PR is opened there.
+  held: number;
+  lastError?: string;
+  lastPushedAt?: string;
+  pulledAt?: string;
+  pullError?: string;
+  githubDown?: boolean;
+  publish?: SyncState;
+  jobs: SyncJob[];
+};
+export type SyncOverview = {
+  githubConfigured: boolean;
+  githubDown: boolean;
+  githubError?: string;
+  githubErrorAt?: string;
+  githubOkAt?: string;
+  githubSessionStale?: boolean;
+  accessVerifiedAt?: string;
+  accessGraceHours: number;
+  mine: { pending: number; blocked: number };
 };
 
 export type Label = { name: string; color: string };
@@ -112,10 +201,12 @@ export type Section = { key: string; id?: number; title: string; body: string; a
 export type Walkthrough = { mode: "authored" | "auto"; sections: Section[]; orphaned: number; remapped: number; viewed: string[] };
 
 export type ProposalSection = { title: string; body?: string; hunks: string[] };
-export type Proposal = { id: number; author: string; rationale?: string; sections: ProposalSection[]; headSha: string; stale: boolean; createdAt: string };
+export type Proposal = { id: number; author: string; authorId?: number; rationale?: string; sections: ProposalSection[]; headSha: string; stale: boolean; createdAt: string };
 
 export type Comment = {
   id: number;
+  // The author's stable account; absent for content nobody in Unbottle owns.
+  authorId?: number;
   parentId?: number;
   pending?: boolean;
   editedAt?: string;
@@ -133,6 +224,8 @@ export type Comment = {
   githubId?: number;
   githubUrl?: string;
   syncError?: string;
+  reviewId?: number;
+  sync?: SyncState;
   createdAt: string;
 };
 
@@ -175,7 +268,7 @@ export type Media = {
 export type TranscriptSegment = { start: number; end: number; text: string };
 export type TranscriptHit = { mediaId: number; title: string; start: number; end: number; text: string };
 
-export type Review = { id: number; author: string; state: string; body?: string; commitSha: string; githubUrl?: string; submittedAt: string };
+export type Review = { id: number; author: string; authorId?: number; state: string; body?: string; commitSha: string; githubUrl?: string; submittedAt: string; sync?: SyncState };
 export type Annotation = { path: string; startLine: number; endLine: number; level: "notice" | "warning" | "failure"; title?: string; message: string };
 export type Check = {
   name: string;
@@ -188,7 +281,7 @@ export type Check = {
   annotations?: Annotation[];
 };
 export type Status = {
-  reviewers: { user: string; state: string; commitSha: string; stale: boolean }[];
+  reviewers: { user: string; authorId?: number; state: string; commitSha: string; stale: boolean }[];
   approvals: number;
   changesRequested: number;
   checks: Check[];
@@ -200,17 +293,45 @@ export type Status = {
   blockers: string[];
   unresolved: number;
   headSha: string;
+  mergeError?: string;
+  syncPending: number;
+  syncBlocked: number;
 };
 
+export type AuthMode = "workos" | "github-compat" | "dev";
 export type Me = {
   user: string;
-  profile: { id: number; login: string; name: string; avatarUrl: string };
+  userId: number;
+  // How this user's comments and reviews are labelled (GitHub login, else name). Display
+  // only: ownership is decided by userId (see owns).
+  handle?: string;
+  profile: { id: number; login: string; name: string; avatarUrl: string; email?: string };
   github: boolean;
   storage: boolean;
   auth: boolean;
+  mode: AuthMode;
   csrf: string;
+  tenant: { slug: string; name: string; role: string };
+  tenants?: { slug: string; name: string }[];
+  githubLink: { linked: boolean; login: string; stale: boolean; required: boolean; canLink: boolean };
+  identity?: { verifiedAt: string; degraded: boolean; leaseHours: number };
+  accessLeaseHours: number;
+  accessVerifiedAt?: string;
+  tokenExpiresAt?: string;
 };
-export type APIToken = { id: number; name: string; prefix: string; createdAt: string; lastUsedAt?: string };
+export type APIToken = { id: number; name: string; prefix: string; createdAt: string; lastUsedAt?: string; expiresAt: string };
+
+// owns reports whether something belongs to the viewer, by stable account ID only: never by
+// a name or login (two people can share one), and never for unowned content (no ID). The
+// server enforces ownership on every change; this only decides which controls to show.
+export function owns(viewer: number, authorId: number | undefined) {
+  return viewer > 0 && authorId === viewer;
+}
+
+// Who the signed-in person is, for display: their GitHub login when linked, else their name.
+export function displayName(m: Me) {
+  return m.user ? `@${m.user}` : m.profile.name || m.profile.email || "you";
+}
 
 // Set from /api/me; sent on every write so cookie sessions are CSRF-safe.
 let csrf = "";
@@ -222,7 +343,7 @@ export function getCSRF() {
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public data: Record<string, unknown> = {}) {
     super(message);
   }
 }
@@ -237,14 +358,17 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   }
   const res = await fetch(path, init);
   if (res.status === 401 && path !== "/api/me") {
-    window.location.href = `/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`;
+    // Signed out or access revoked: drop this identity's cached data and show why.
+    endView();
   }
   if (!res.ok) {
     let msg = res.statusText;
+    let data: Record<string, unknown> = {};
     try {
-      msg = (await res.json()).error ?? msg;
+      data = await res.json();
+      msg = (data.error as string) ?? msg;
     } catch {}
-    throw new ApiError(res.status, msg);
+    throw new ApiError(res.status, msg, data);
   }
   if (res.status === 204) return undefined as T;
   return res.json();
@@ -265,7 +389,10 @@ export const api = {
     setCSRF(m.csrf);
     return m;
   },
-  logout: () => req<void>("POST", "/auth/logout"),
+  logout: () => req<{ logoutUrl?: string }>("POST", "/auth/logout"),
+  linkGitHub: (returnTo: string) => req<{ url: string }>("POST", "/api/me/github/link", { returnTo }),
+  unlinkGitHub: () => req<void>("POST", "/api/me/github/disconnect"),
+  switchTenant: (tenant: string) => req<void>("POST", "/api/me/tenant", { tenant }),
   tokens: () => req<APIToken[]>("GET", "/api/tokens"),
   createToken: (name: string) => req<{ token: string }>("POST", "/api/tokens", { name }),
   revokeToken: (id: number) => req<void>("DELETE", `/api/tokens/${id}`),
@@ -274,6 +401,18 @@ export const api = {
   fetchRepo: (name: string) => req<{ refreshed: number }>("POST", `/api/repos/${name}/fetch`),
   importRepo: (name: string) => req<{ imported: number; open: number }>("POST", `/api/repos/${name}/import`),
   branches: (name: string) => req<string[]>("GET", `/api/repos/${name}/branches`),
+  createHostedRepo: (name: string) => req<Repo>("POST", "/api/repos/native", { name }),
+  repoAccess: (name: string) => req<RepoAccess>("GET", `/api/repos/${encodeURIComponent(name)}/access`),
+  setGrant: (name: string, userId: number, permission: RepoPermission) =>
+    req<void>("PUT", `/api/repos/${encodeURIComponent(name)}/access/grants/${userId}`, { permission }),
+  revokeGrant: (name: string, userId: number) => req<void>("DELETE", `/api/repos/${encodeURIComponent(name)}/access/grants/${userId}`),
+  setAuthority: (name: string, authority: Repo["authority"], confirm: string) =>
+    req<void>("PUT", `/api/repos/${encodeURIComponent(name)}/access/authority`, { authority, confirm }),
+  setTransport: (name: string, transport: Repo["transport"], confirm: string) =>
+    req<void>("PUT", `/api/repos/${encodeURIComponent(name)}/access/transport`, { transport, confirm }),
+  inventory: () => req<{ repos: InventoryRepo[]; members: WorkspaceMember[] }>("GET", "/api/admin/repos"),
+  recoverAdmin: (name: string, userId: number, confirm: string) =>
+    req<void>("POST", `/api/admin/repos/${encodeURIComponent(name)}/recover-admin`, { userId, confirm }),
 
   prs: (state = "open") => req<PR[]>("GET", `/api/prs${q({ state })}`),
   inbox: () => req<Inbox>("GET", "/api/inbox"),
@@ -337,6 +476,10 @@ export const api = {
     req<{ enabled: boolean; method?: string; enabledBy?: string }>("PUT", `/api/prs/${id}/auto-merge`, { enabled, method, title }),
   updateBranch: (id: number) => req<{ status: string }>("POST", `/api/prs/${id}/update-branch`),
   syncComments: (id: number) => req<{ imported: number }>("POST", `/api/prs/${id}/sync-comments`),
+  prSync: (id: number) => req<PRSync>("GET", `/api/prs/${id}/sync`),
+  syncOverview: () => req<SyncOverview>("GET", "/api/sync"),
+  retrySync: (job: number) => req<void>("POST", `/api/sync/jobs/${job}/retry`),
+  discardSync: (job: number) => req<void>("POST", `/api/sync/jobs/${job}/discard`),
 
   media: (id: number) => req<Media[]>("GET", `/api/prs/${id}/media`),
   createDiagram: (id: number, title: string, steps: DiagramStep[]) => req<Media>("POST", `/api/prs/${id}/diagrams`, { title, steps }),

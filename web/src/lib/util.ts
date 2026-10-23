@@ -1,13 +1,18 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
-import DOMPurify from "dompurify";
-import { marked } from "marked";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { endView } from "./identity";
 
 // One EventSource for the app; server events invalidate exactly the queries they affect.
 export function useLiveUpdates() {
   const qc = useQueryClient();
   useEffect(() => {
     const es = new EventSource("/api/events");
+    // The server ends the stream with this event when the session or membership behind it
+    // no longer holds: nothing shown from the old identity may stay on screen.
+    es.addEventListener("signed-out", () => {
+      es.close();
+      endView(qc);
+    });
     es.onmessage = (e) => {
       const ev = JSON.parse(e.data) as { type: string; pr?: number };
       switch (ev.type) {
@@ -19,6 +24,7 @@ export function useLiveUpdates() {
           qc.invalidateQueries({ queryKey: ["prs"] });
           qc.invalidateQueries({ queryKey: ["pr", ev.pr] });
           qc.invalidateQueries({ queryKey: ["status", ev.pr] });
+          qc.invalidateQueries({ queryKey: ["sync", ev.pr] });
           break;
         case "status":
           qc.invalidateQueries({ queryKey: ["status", ev.pr] });
@@ -31,6 +37,20 @@ export function useLiveUpdates() {
         case "media":
           qc.invalidateQueries({ queryKey: ["media", ev.pr] });
           break;
+        case "sync":
+          // A sync job changed state: refresh the PR's sync summary and the badges on its
+          // comments and reviews. Completed jobs also send the specific event.
+          qc.invalidateQueries({ queryKey: ["sync", ev.pr] });
+          qc.invalidateQueries({ queryKey: ["comments", ev.pr] });
+          qc.invalidateQueries({ queryKey: ["reviews", ev.pr] });
+          qc.invalidateQueries({ queryKey: ["syncOverview"] });
+          break;
+        case "access":
+          // Repository access changed for this person: nothing fetched under the old
+          // access may stay on screen. Every query refetches from scratch (a revoked
+          // review becomes "not found").
+          qc.resetQueries();
+          break;
         case "walkthrough":
           qc.invalidateQueries({ queryKey: ["walkthrough", ev.pr] });
           qc.invalidateQueries({ queryKey: ["proposals", ev.pr] });
@@ -39,10 +59,6 @@ export function useLiveUpdates() {
     };
     return () => es.close();
   }, [qc]);
-}
-
-export function markdown(src: string): string {
-  return DOMPurify.sanitize(marked.parse(src, { async: false, gfm: true, breaks: true }) as string);
 }
 
 export function short(sha?: string) {
@@ -81,4 +97,48 @@ export function useKey(handler: (e: KeyboardEvent) => void, deps: unknown[]) {
     return () => window.removeEventListener("keydown", fn);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
+}
+
+// A stable function that always calls the latest render's handler, so memoized children
+// can take callbacks without re-rendering whenever the parent does.
+export function useEvent<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const ref = useRef(fn);
+  ref.current = fn;
+  return useCallback((...args: A) => ref.current(...args), []);
+}
+
+// A boolean preference kept in localStorage.
+export function useStoredFlag(key: string, initial: boolean): [boolean, (v: boolean) => void] {
+  const [v, setV] = useState(() => {
+    try {
+      const s = localStorage.getItem(key);
+      return s === null ? initial : s === "1";
+    } catch {
+      return initial;
+    }
+  });
+  const set = useCallback(
+    (next: boolean) => {
+      setV(next);
+      try {
+        localStorage.setItem(key, next ? "1" : "0");
+      } catch {
+        // Private mode or storage disabled: keep the in-memory value.
+      }
+    },
+    [key],
+  );
+  return [v, set];
+}
+
+export function useMediaQuery(query: string) {
+  const [match, setMatch] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const m = window.matchMedia(query);
+    const on = () => setMatch(m.matches);
+    on();
+    m.addEventListener("change", on);
+    return () => m.removeEventListener("change", on);
+  }, [query]);
+  return match;
 }

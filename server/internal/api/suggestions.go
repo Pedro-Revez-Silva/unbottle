@@ -94,14 +94,13 @@ func (s *Server) applySuggestionsFor(ctx context.Context, p PR, repo Repo, items
 	var edits []suggestionEdit
 	authors := map[string]bool{}
 	for _, it := range items {
-		cm, err := s.comment(ctx, it.CommentID)
-		if err != nil {
-			return "", errf(404, "comment %d not found", it.CommentID)
-		}
+		// Another person's draft doesn't exist for the caller; a deleted comment has no
+		// suggestion left to apply.
+		cm, err := s.visibleComment(ctx, it.CommentID)
 		var prID int64
 		s.DB.QueryRowContext(ctx, `SELECT pr_id FROM comments WHERE id=?`, it.CommentID).Scan(&prID)
-		if prID != p.ID {
-			return "", errf(400, "comment %d isn't on this PR", it.CommentID)
+		if err != nil || prID != p.ID || cm.Deleted {
+			return "", errf(404, "comment %d not found", it.CommentID)
 		}
 		if cm.AppliedSHA != "" {
 			return "", errf(409, "suggestion in comment %d was already applied", it.CommentID)

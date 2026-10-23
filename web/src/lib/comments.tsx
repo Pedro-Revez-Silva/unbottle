@@ -6,7 +6,7 @@ import { api } from "./api";
 // in the conversation tab behave the same without prop drilling.
 type Ctx = {
   prId: number;
-  me: string;
+  me: number; // the viewer's user ID (see owns)
   isAuthor: boolean; // the viewer authored the PR (only they and writers apply suggestions)
   canApply: boolean;
   batch: Map<string, { commentId: number; index: number }>;
@@ -16,7 +16,7 @@ type Ctx = {
 
 const CommentCtx = createContext<Ctx | null>(null);
 
-export function CommentProvider({ prId, me, isAuthor, canApply, children }: { prId: number; me: string; isAuthor: boolean; canApply: boolean; children: ReactNode }) {
+export function CommentProvider({ prId, me, isAuthor, canApply, children }: { prId: number; me: number; isAuthor: boolean; canApply: boolean; children: ReactNode }) {
   const [batch, setBatch] = useState<Map<string, { commentId: number; index: number }>>(() => new Map());
   return (
     <CommentCtx.Provider

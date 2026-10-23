@@ -2,13 +2,11 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 )
 
 type Comment struct {
@@ -32,15 +30,23 @@ type Comment struct {
 	// AppliedSHA is the commit that applied this comment's suggestion, if any.
 	AppliedSHA  string       `json:"appliedSha,omitempty"`
 	Suggestions []Suggestion `json:"suggestions,omitempty"`
-	githubKind  string
+	// ReviewID is the Unbottle review that published this comment, if any.
+	ReviewID int64 `json:"reviewId,omitempty"`
+	// Sync is how far this comment has got to GitHub; nil when it isn't mirrored at all.
+	Sync *SyncState `json:"sync,omitempty"`
+	// AuthorID is the author's stable local account (0: unowned, e.g. imported from a
+	// GitHub account nobody linked). Clients decide "mine" by it, never by name.
+	AuthorID   int64 `json:"authorId,omitempty"`
+	githubKind string
+	syncKey    string
 }
 
-const commentCols = `id, parent_id, author, body, file_path, line, side, hunk_id, commit_sha, resolved, pending, github_id, github_url, sync_error, created_at, edited_at, deleted, applied_sha, github_kind`
+const commentCols = `id, parent_id, author, body, file_path, line, side, hunk_id, commit_sha, resolved, pending, github_id, github_url, sync_error, created_at, edited_at, deleted, applied_sha, github_kind, sync_key, review_id, author_id`
 
 func scanComment(sc interface{ Scan(...any) error }) (Comment, error) {
 	var c Comment
 	err := sc.Scan(&c.ID, &c.ParentID, &c.Author, &c.Body, &c.FilePath, &c.Line, &c.Side, &c.HunkID, &c.CommitSHA, &c.Resolved, &c.Pending, &c.GitHubID, &c.GitHubURL, &c.SyncError, &c.CreatedAt,
-		&c.EditedAt, &c.Deleted, &c.AppliedSHA, &c.githubKind)
+		&c.EditedAt, &c.Deleted, &c.AppliedSHA, &c.githubKind, &c.syncKey, &c.ReviewID, &c.AuthorID)
 	if c.Deleted {
 		c.Body = ""
 	}
@@ -52,8 +58,8 @@ func scanComment(sc interface{ Scan(...any) error }) (Comment, error) {
 
 // comments returns published comments plus the viewer's own pending (draft review) ones.
 // Replies inherit their root's anchor and resolution so clients can thread them simply.
-func (s *Server) comments(ctx context.Context, prID int64, viewer string) ([]Comment, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+commentCols+` FROM comments WHERE pr_id=? AND (pending=0 OR author=?) ORDER BY created_at, id`, prID, viewer)
+func (s *Server) comments(ctx context.Context, prID int64, viewer int64) ([]Comment, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+commentCols+` FROM comments WHERE pr_id=? AND (pending=0 OR (author_id=? AND author_id<>0)) ORDER BY created_at, id`, prID, viewer)
 	if err != nil {
 		return nil, err
 	}
@@ -68,6 +74,10 @@ func (s *Server) comments(ctx context.Context, prID int64, viewer string) ([]Com
 		byID[c.ID] = len(out)
 		out = append(out, c)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
 	for i := range out {
 		if out[i].ParentID == 0 {
 			continue
@@ -77,11 +87,68 @@ func (s *Server) comments(ctx context.Context, prID int64, viewer string) ([]Com
 			out[i].FilePath, out[i].Line, out[i].Side, out[i].HunkID, out[i].Resolved = root.FilePath, root.Line, root.Side, root.HunkID, root.Resolved
 		}
 	}
-	return out, rows.Err()
+	return out, s.attachCommentSync(ctx, prID, out)
+}
+
+// attachCommentSync fills in each comment's GitHub sync state.
+func (s *Server) attachCommentSync(ctx context.Context, prID int64, cs []Comment) error {
+	if len(cs) == 0 {
+		return nil
+	}
+	_, repo, err := s.loadPR(ctx, prID)
+	if err != nil {
+		return err
+	}
+	linked := repo.GitHubOwner != "" && s.githubConfigured()
+	states, err := s.entityStates(ctx, prID)
+	if err != nil {
+		return err
+	}
+	for i := range cs {
+		c := &cs[i]
+		switch st := states[fmt.Sprintf("comment:%d", c.ID)]; {
+		case c.Pending:
+		case st != nil:
+			c.Sync = st
+		case c.GitHubID > 0:
+			c.Sync = &SyncState{State: "synced"}
+		case linked && !c.Deleted:
+			// Saved in Unbottle only: the PR isn't on GitHub yet, or copying was discarded.
+			c.Sync = &SyncState{State: "local"}
+		}
+	}
+	return nil
 }
 
 func (s *Server) comment(ctx context.Context, id int64) (Comment, error) {
 	return scanComment(s.DB.QueryRowContext(ctx, `SELECT `+commentCols+` FROM comments WHERE id=?`, id))
+}
+
+// ownComment: the caller wrote c (by stable user ID).
+func ownComment(ctx context.Context, c Comment) bool {
+	uid := userIDOf(ctx)
+	return uid != 0 && c.AuthorID == uid
+}
+
+// visibleComment loads a comment the caller may see: another person's draft is not found,
+// whatever its ID, for every operation (read, reply, edit, resolve, delete, suggestions).
+func (s *Server) visibleComment(ctx context.Context, id int64) (Comment, error) {
+	c, err := s.comment(ctx, id)
+	if err != nil || (c.Pending && !ownComment(ctx, c)) {
+		return Comment{}, errf(404, "comment not found")
+	}
+	return c, nil
+}
+
+// commentWithSync loads one comment with its sync state, as returned to clients.
+func (s *Server) commentWithSync(ctx context.Context, prID, id int64) (Comment, error) {
+	c, err := s.comment(ctx, id)
+	if err != nil {
+		return c, err
+	}
+	cs := []Comment{c}
+	err = s.attachCommentSync(ctx, prID, cs)
+	return cs[0], err
 }
 
 func (s *Server) listComments(w http.ResponseWriter, r *http.Request) error {
@@ -89,7 +156,7 @@ func (s *Server) listComments(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	c, err := s.comments(r.Context(), p.ID, s.user(r))
+	c, err := s.comments(r.Context(), p.ID, userIDOf(r.Context()))
 	if err != nil {
 		return err
 	}
@@ -132,7 +199,7 @@ func (s *Server) addComment(ctx context.Context, p PR, repo Repo, in commentIn) 
 		in.Side = "RIGHT"
 	}
 	if in.ParentID > 0 {
-		parent, err := s.comment(ctx, in.ParentID)
+		parent, err := s.visibleComment(ctx, in.ParentID)
 		if err != nil {
 			return Comment{}, errf(404, "parent comment not found")
 		}
@@ -142,8 +209,8 @@ func (s *Server) addComment(ctx context.Context, p PR, repo Repo, in commentIn) 
 			return Comment{}, errf(404, "parent comment not found")
 		}
 		for parent.ParentID > 0 {
-			if parent, err = s.comment(ctx, parent.ParentID); err != nil {
-				return Comment{}, err
+			if parent, err = s.visibleComment(ctx, parent.ParentID); err != nil {
+				return Comment{}, errf(404, "parent comment not found")
 			}
 		}
 		// Replies are published immediately, like on GitHub, and always target the thread root.
@@ -154,69 +221,93 @@ func (s *Server) addComment(ctx context.Context, p PR, repo Repo, in commentIn) 
 		return Comment{}, errf(400, "only line comments can be pending")
 	}
 	user := userOf(ctx)
-	res, err := s.DB.ExecContext(ctx, `INSERT INTO comments(pr_id, parent_id, author, body, file_path, line, side, hunk_id, commit_sha, pending) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		p.ID, in.ParentID, user, in.Body, in.FilePath, in.Line, in.Side, in.HunkID, p.HeadSHA, in.Pending)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Comment{}, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `INSERT INTO comments(pr_id, parent_id, author, author_id, body, file_path, line, side, hunk_id, commit_sha, pending, sync_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, in.ParentID, user, userIDOf(ctx), in.Body, in.FilePath, in.Line, in.Side, in.HunkID, p.HeadSHA, in.Pending, newSyncKey())
 	if err != nil {
 		return Comment{}, err
 	}
 	id, _ := res.LastInsertId()
-	if !in.Pending && s.hasGH(ctx, repo) && p.GitHubNumber > 0 {
-		s.pushComment(ctx, p, repo, id)
+	queued := false
+	if !in.Pending && s.linked(repo) {
+		mode := "issue"
+		keys := []jobKey{subj(fmt.Sprintf("comment:%d", id))}
+		switch {
+		case in.ParentID > 0:
+			mode = "reply"
+			keys = append(keys, dep(fmt.Sprintf("comment:%d", in.ParentID)))
+		case in.FilePath != "" && in.Line > 0:
+			mode = "line"
+		}
+		if _, err := enqueue(ctx, tx, newJob{Kind: jobCommentCreate, PRID: p.ID, Entity: fmt.Sprintf("comment:%d", id), Actor: user,
+			Payload: commentCreatePayload{Mode: mode, Body: in.Body}, Keys: keys}); err != nil {
+			return Comment{}, err
+		}
+		queued = true
+	}
+	if err := tx.Commit(); err != nil {
+		return Comment{}, err
+	}
+	if queued {
+		s.afterEnqueue(p.ID)
 	}
 	if in.Pending {
-		s.Events.PublishTo(user, Event{Type: "comments", PR: p.ID})
+		s.Events.PublishTo(userKey(ctx), Event{Type: "comments", PR: p.ID})
 	} else {
 		s.Events.Publish(Event{Type: "comments", PR: p.ID})
 	}
-	return s.comment(ctx, id)
+	return s.commentWithSync(ctx, p.ID, id)
 }
 
 func (s *Server) commentLink(prID, id int64) string {
 	return fmt.Sprintf("%s/prs/%d#comment-%d", strings.TrimRight(s.PublicURL, "/"), prID, id)
 }
 
-// pushComment mirrors an Unbottle comment to GitHub. Line comments go on the diff when GitHub
-// accepts the position; otherwise (e.g. lines outside GitHub's truncated diff) they become
-// a conversation comment that links to the exact spot in Unbottle.
-func (s *Server) pushComment(ctx context.Context, p PR, repo Repo, id int64) {
-	c, err := s.comment(ctx, id)
-	if err != nil {
-		return
-	}
-	var gc gh.Comment
-	switch {
-	case c.ParentID > 0:
-		var parentGH int64
-		var parentKind string
-		s.DB.QueryRowContext(ctx, `SELECT github_id, github_kind FROM comments WHERE id=?`, c.ParentID).Scan(&parentGH, &parentKind)
-		if parentGH > 0 && parentKind == "review" {
-			gc, err = s.ghc(ctx, repo).Reply(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, parentGH, c.Body)
-		} else {
-			body := fmt.Sprintf("Reply on **`%s` line %d** ([view in Unbottle](%s))\n\n%s", c.FilePath, c.Line, s.commentLink(p.ID, c.ParentID), c.Body)
-			gc, err = s.ghc(ctx, repo).IssueComment(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, body)
-		}
-	case c.FilePath != "" && c.Line > 0:
-		gc, err = s.ghc(ctx, repo).ReviewComment(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, c.CommitSHA, c.FilePath, c.Line, c.Side, c.Body)
-		if err != nil {
-			slog.Info("line comment rejected by GitHub; falling back to conversation comment", "comment", id, "err", err)
-			gc, err = s.ghc(ctx, repo).IssueComment(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, s.anchoredBody(p.ID, c))
-		}
-	default:
-		gc, err = s.ghc(ctx, repo).IssueComment(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, c.Body)
-	}
-	if err != nil {
-		s.DB.ExecContext(ctx, `UPDATE comments SET sync_error=? WHERE id=?`, err.Error(), id)
-		return
-	}
-	s.DB.ExecContext(ctx, `UPDATE comments SET github_id=?, github_url=?, github_kind=?, sync_error='' WHERE id=?`, gc.ID, gc.URL, gc.Kind, id)
-}
-
+// anchoredBody is a line comment as a GitHub conversation comment: file, line and the
+// reviewed commit, with a link to the thread in Unbottle.
 func (s *Server) anchoredBody(prID int64, c Comment) string {
-	return fmt.Sprintf("**`%s` line %d** ([view in Unbottle](%s))\n\n%s", c.FilePath, c.Line, s.commentLink(prID, c.ID), c.Body)
+	at := ""
+	if len(c.CommitSHA) >= 7 {
+		at = fmt.Sprintf(" at `%s`", c.CommitSHA[:7])
+	}
+	return fmt.Sprintf("**`%s` line %d**%s ([view in Unbottle](%s))\n\n%s", c.FilePath, c.Line, at, s.commentLink(prID, c.ID), c.Body)
 }
 
-// updateComment edits, resolves or unresolves. Resolution applies to the whole thread and
-// is mirrored to GitHub's review thread when there is one.
+// unsentCreate finds a comment's creation job that has never been attempted by this
+// process, so a later edit or deletion can change or cancel it instead of
+// following it. A job inherited from before start-up (e.g. a restored backup) may have
+// been delivered by a process whose record was lost, so it is never treated as unsent.
+func (s *Server) unsentCreate(ctx context.Context, tx execer, id int64) int64 {
+	var jid int64
+	var created string
+	tx.QueryRowContext(ctx, `SELECT id, created_at FROM sync_jobs WHERE kind=? AND entity=? AND state IN ('queued','blocked','held') AND phase='' AND attempts=0`,
+		jobCommentCreate, fmt.Sprintf("comment:%d", id)).Scan(&jid, &created)
+	if jid == 0 || s.inherited(jid, created) {
+		return 0
+	}
+	return jid
+}
+
+// queuedJob finds a not-yet-running job of kind for entity whose payload can still be
+// updated in place (idempotent operations whose latest intent is all that matters). Only
+// the newest unfinished job on its keys qualifies: rewriting an older one would move this
+// intent ahead of a later change by someone else.
+func queuedJob(ctx context.Context, tx execer, kind, entity string, actorID int64) (int64, string) {
+	var jid int64
+	var payload string
+	tx.QueryRowContext(ctx, `SELECT j.id, j.payload FROM sync_jobs j WHERE j.kind=? AND j.entity=? AND j.actor_id=? AND j.actor_id<>0 AND j.state IN ('queued','held')
+		AND NOT EXISTS (SELECT 1 FROM sync_job_keys k JOIN sync_job_keys k2 ON k2.key=k.key AND k2.job_id>k.job_id JOIN sync_jobs j2 ON j2.id=k2.job_id
+			WHERE k.job_id=j.id AND j2.state IN `+openStates+`)
+		ORDER BY j.id DESC LIMIT 1`, kind, entity, actorID).Scan(&jid, &payload)
+	return jid, payload
+}
+
+// updateComment edits, resolves or unresolves. Resolution applies to the whole thread. The
+// change is saved in Unbottle; GitHub's copy follows through the sync queue.
 func (s *Server) updateComment(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r, "cid")
 	if err != nil {
@@ -229,18 +320,41 @@ func (s *Server) updateComment(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	c, err := s.comment(r.Context(), id)
-	if err != nil {
-		return err
-	}
+	ctx := r.Context()
 	var prID int64
-	s.DB.QueryRowContext(r.Context(), `SELECT pr_id FROM comments WHERE id=?`, id).Scan(&prID)
-	// Editing and resolving are review actions: read access is enough, as on GitHub.
+	if err := s.DB.QueryRowContext(ctx, `SELECT pr_id FROM comments WHERE id=?`, id).Scan(&prID); err != nil {
+		return errf(404, "comment not found")
+	}
+	// Authors may edit their comments with read access. Resolving someone else's
+	// thread requires write access unless the caller owns the PR.
 	if err := s.authorizeReview(r, prID); err != nil {
 		return err
 	}
+	c, err := s.visibleComment(ctx, id)
+	if err != nil {
+		return err
+	}
+	if in.Resolved != nil {
+		p, repo, err := s.loadPR(ctx, prID)
+		if err != nil {
+			return err
+		}
+		root := c
+		if c.ParentID > 0 {
+			root, err = s.visibleComment(ctx, c.ParentID)
+			if err != nil {
+				return err
+			}
+		}
+		if !ownComment(ctx, root) && p.AuthorID != userIDOf(ctx) {
+			if err := s.canWrite(ctx, repo); err != nil {
+				return err
+			}
+		}
+	}
+	user := s.user(r)
 	if in.Body != nil {
-		if !strings.EqualFold(c.Author, s.user(r)) {
+		if !ownComment(ctx, c) {
 			return errf(403, "only the author can edit a comment")
 		}
 		if c.Deleted {
@@ -249,25 +363,43 @@ func (s *Server) updateComment(w http.ResponseWriter, r *http.Request) error {
 		if strings.TrimSpace(*in.Body) == "" {
 			return errf(400, "body is required")
 		}
-		if c.GitHubID > 0 {
-			_, repo, err := s.loadPR(r.Context(), prID)
-			if err != nil {
-				return err
-			}
-			gc := s.ghc(r.Context(), repo)
-			if gc == nil {
-				return errf(409, "GitHub isn't reachable; can't edit a synced comment")
-			}
-			if err := gc.EditComment(r.Context(), repo.GitHubOwner, repo.GitHubRepo, c.githubKind, c.GitHubID, *in.Body); err != nil {
-				return errf(502, "GitHub: %v", err)
-			}
-		}
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	queued := false
+	if in.Body != nil {
 		edited := ""
 		if !c.Pending {
 			edited = time.Now().UTC().Format(time.RFC3339)
 		}
-		if _, err := s.DB.ExecContext(r.Context(), `UPDATE comments SET body=?, edited_at=CASE WHEN ?<>'' THEN ? ELSE edited_at END WHERE id=?`, *in.Body, edited, edited, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE comments SET body=?, edited_at=CASE WHEN ?<>'' THEN ? ELSE edited_at END WHERE id=?`, *in.Body, edited, edited, id); err != nil {
 			return err
+		}
+		key := fmt.Sprintf("comment:%d", id)
+		switch {
+		case c.Pending:
+		case s.unsentCreate(ctx, tx, id) > 0:
+			// Not on GitHub yet: post the edited text in the first place.
+			jid := s.unsentCreate(ctx, tx, id)
+			var payload string
+			tx.QueryRowContext(ctx, `SELECT payload FROM sync_jobs WHERE id=?`, jid).Scan(&payload)
+			var pl commentCreatePayload
+			json.Unmarshal([]byte(payload), &pl)
+			pl.Body = *in.Body
+			b, _ := json.Marshal(pl)
+			if _, err := tx.ExecContext(ctx, `UPDATE sync_jobs SET payload=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, string(b), jid); err != nil {
+				return err
+			}
+			queued = true
+		case c.GitHubID > 0 || hasOpenJob(ctx, tx, key, ""):
+			if _, err := enqueue(ctx, tx, newJob{Kind: jobCommentEdit, PRID: prID, Entity: key, Actor: user,
+				Payload: commentEditPayload{Body: *in.Body}, Keys: []jobKey{subj(key)}}); err != nil {
+				return err
+			}
+			queued = true
 		}
 	}
 	if in.Resolved != nil {
@@ -275,189 +407,111 @@ func (s *Server) updateComment(w http.ResponseWriter, r *http.Request) error {
 		if c.ParentID > 0 {
 			root = c.ParentID
 		}
-		if _, err := s.DB.ExecContext(r.Context(), `UPDATE comments SET resolved=? WHERE id=?`, *in.Resolved, root); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE comments SET resolved=? WHERE id=?`, *in.Resolved, root); err != nil {
 			return err
 		}
-		var thread, kind string
 		var ghID int64
-		s.DB.QueryRowContext(r.Context(), `SELECT github_thread, github_kind, github_id FROM comments WHERE id=?`, root).Scan(&thread, &kind, &ghID)
-		_, repo, err := s.loadPR(r.Context(), prID)
-		if err != nil {
-			return err
-		}
-		if s.hasGH(r.Context(), repo) && thread == "" && kind == "review" && ghID > 0 {
-			thread = s.lookupThread(r.Context(), prID, ghID)
-		}
-		if s.hasGH(r.Context(), repo) && thread != "" {
-			if err := s.ghc(r.Context(), repo).ResolveThread(r.Context(), thread, *in.Resolved); err != nil {
-				slog.Warn("resolve on GitHub", "comment", root, "err", err)
+		var path string
+		tx.QueryRowContext(ctx, `SELECT github_id, file_path FROM comments WHERE id=?`, root).Scan(&ghID, &path)
+		key := fmt.Sprintf("comment:%d", root)
+		if path != "" && (ghID > 0 || hasOpenJob(ctx, tx, key, "")) {
+			if jid, _ := queuedJob(ctx, tx, jobThreadResolve, key, userIDOf(ctx)); jid > 0 {
+				b, _ := json.Marshal(resolvePayload{*in.Resolved})
+				if _, err := tx.ExecContext(ctx, `UPDATE sync_jobs SET payload=? WHERE id=?`, string(b), jid); err != nil {
+					return err
+				}
+			} else if _, err := enqueue(ctx, tx, newJob{Kind: jobThreadResolve, PRID: prID, Entity: key, Actor: user,
+				Payload: resolvePayload{*in.Resolved}, Keys: []jobKey{subj(key)}}); err != nil {
+				return err
 			}
+			queued = true
 		}
 	}
-	s.Events.Publish(Event{Type: "comments", PR: prID})
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if queued {
+		s.afterEnqueue(prID)
+	}
+	if c.Pending {
+		s.Events.PublishTo(userKey(ctx), Event{Type: "comments", PR: prID})
+	} else {
+		s.Events.Publish(Event{Type: "comments", PR: prID})
+	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
-// deleteComment removes a pending comment outright, or deletes a published one (on
-// GitHub too) leaving a tombstone so its replies keep their thread.
+// deleteComment removes a pending comment outright, or deletes a published one leaving a
+// tombstone so its replies keep their thread. A comment that never reached GitHub has its
+// creation cancelled; otherwise the GitHub copy is deleted through the sync queue.
 func (s *Server) deleteComment(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r, "cid")
 	if err != nil {
 		return err
 	}
-	c, err := s.comment(r.Context(), id)
-	if err != nil {
-		return err
-	}
+	ctx := r.Context()
 	var prID int64
-	s.DB.QueryRowContext(r.Context(), `SELECT pr_id FROM comments WHERE id=?`, id).Scan(&prID)
+	if err := s.DB.QueryRowContext(ctx, `SELECT pr_id FROM comments WHERE id=?`, id).Scan(&prID); err != nil {
+		return errf(404, "comment not found")
+	}
 	if err := s.authorizeReview(r, prID); err != nil {
 		return err
 	}
-	if !strings.EqualFold(c.Author, s.user(r)) {
+	c, err := s.visibleComment(ctx, id)
+	if err != nil {
+		return err
+	}
+	user := s.user(r)
+	if !ownComment(ctx, c) {
 		return errf(403, "only the author can delete a comment")
 	}
 	if c.Pending {
-		if _, err := s.DB.ExecContext(r.Context(), `DELETE FROM comments WHERE id=?`, id); err != nil {
+		if _, err := s.DB.ExecContext(ctx, `DELETE FROM comments WHERE id=?`, id); err != nil {
 			return err
 		}
-		s.Events.PublishTo(s.user(r), Event{Type: "comments", PR: prID})
+		s.Events.PublishTo(userKey(ctx), Event{Type: "comments", PR: prID})
 		w.WriteHeader(http.StatusNoContent)
 		return nil
 	}
-	if c.GitHubID > 0 {
-		_, repo, err := s.loadPR(r.Context(), prID)
-		if err != nil {
+	if c.Deleted {
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE comments SET deleted=1, body='' WHERE id=?`, id); err != nil {
+		return err
+	}
+	key := fmt.Sprintf("comment:%d", id)
+	queued := false
+	if jid := s.unsentCreate(ctx, tx, id); jid > 0 {
+		// Never sent: cancel the creation and anything queued after it for this comment.
+		if _, err := tx.ExecContext(ctx, `UPDATE sync_jobs SET state='cancelled', done_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'), updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+			WHERE state IN ('queued','blocked','held') AND id IN (SELECT job_id FROM sync_job_keys WHERE key=? AND subject=1) AND kind IN (?,?,?)`,
+			key, jobCommentCreate, jobCommentEdit, jobThreadResolve); err != nil {
 			return err
 		}
-		if gc := s.ghc(r.Context(), repo); gc != nil {
-			if err := gc.DeleteComment(r.Context(), repo.GitHubOwner, repo.GitHubRepo, c.githubKind, c.GitHubID); err != nil && !isNotFound(err) {
-				return errf(502, "GitHub: %v", err)
-			}
+		queued = true
+	} else if c.GitHubID > 0 || hasOpenJob(ctx, tx, key, "") {
+		if _, err := enqueue(ctx, tx, newJob{Kind: jobCommentDelete, PRID: prID, Entity: key, Actor: user, Payload: struct{}{},
+			Keys: []jobKey{subj(key)}}); err != nil {
+			return err
 		}
+		queued = true
 	}
-	if _, err := s.DB.ExecContext(r.Context(), `UPDATE comments SET deleted=1, body='' WHERE id=?`, id); err != nil {
+	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if queued {
+		s.afterEnqueue(prID)
 	}
 	s.Events.Publish(Event{Type: "comments", PR: prID})
 	w.WriteHeader(http.StatusNoContent)
 	return nil
-}
-
-func (s *Server) syncComments(w http.ResponseWriter, r *http.Request) error {
-	p, repo, err := s.prFromPath(r)
-	if err != nil {
-		return err
-	}
-	n, err := s.pullComments(r.Context(), p, repo)
-	if err != nil {
-		return err
-	}
-	if _, err := s.pullReviews(r.Context(), p, repo); err != nil {
-		return err
-	}
-	return ok(w, map[string]int{"imported": n})
-}
-
-// pullComments imports comments made on github.com, rebuilds reply threads and copies
-// thread resolution. Unique github_id makes it idempotent.
-func (s *Server) pullComments(ctx context.Context, p PR, repo Repo) (int, error) {
-	if !s.hasGH(ctx, repo) || p.GitHubNumber == 0 {
-		return 0, nil
-	}
-	cs, err := s.ghc(ctx, repo).ListComments(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	seen := map[int64]bool{}
-	for _, c := range cs {
-		side := c.Side
-		if side == "" {
-			side = "RIGHT"
-		}
-		var parent int64
-		if c.InReplyTo > 0 {
-			s.DB.QueryRowContext(ctx, `SELECT id FROM comments WHERE github_id=?`, c.InReplyTo).Scan(&parent)
-		}
-		created := c.Created.UTC().Format("2006-01-02T15:04:05Z")
-		seen[c.ID] = true
-		res, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO comments(pr_id, parent_id, author, body, file_path, line, side, commit_sha, github_id, github_url, github_kind, created_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, p.ID, parent, c.Author, c.Body, c.Path, c.Line, side, c.Commit, c.ID, c.URL, c.Kind, created)
-		if err != nil {
-			return n, err
-		}
-		if k, _ := res.RowsAffected(); k > 0 {
-			n++
-			continue
-		}
-		// Existing comment: pick up edits made on github.com.
-		edited := ""
-		if !c.Updated.IsZero() && c.Updated.Sub(c.Created) > time.Second {
-			edited = c.Updated.UTC().Format(time.RFC3339)
-		}
-		if res, err := s.DB.ExecContext(ctx, `UPDATE comments SET body=?, edited_at=CASE WHEN ?<>'' THEN ? ELSE edited_at END
-			WHERE github_id=? AND pr_id=? AND deleted=0 AND body<>?`, c.Body, edited, edited, c.ID, p.ID, c.Body); err == nil {
-			if k, _ := res.RowsAffected(); k > 0 {
-				n++
-			}
-		}
-	}
-	// Comments that disappeared from GitHub were deleted there.
-	if rows, err := s.DB.QueryContext(ctx, `SELECT id, github_id FROM comments WHERE pr_id=? AND github_id>0 AND deleted=0`, p.ID); err == nil {
-		var gone []int64
-		for rows.Next() {
-			var id, gid int64
-			rows.Scan(&id, &gid)
-			if !seen[gid] {
-				gone = append(gone, id)
-			}
-		}
-		rows.Close()
-		for _, id := range gone {
-			s.DB.ExecContext(ctx, `UPDATE comments SET deleted=1, body='' WHERE id=?`, id)
-			n++
-		}
-	}
-	if threads, err := s.ghc(ctx, repo).Threads(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber); err == nil {
-		for _, t := range threads {
-			if len(t.CommentIDs) == 0 {
-				continue
-			}
-			s.DB.ExecContext(ctx, `UPDATE comments SET github_thread=?, resolved=? WHERE github_id=? AND pr_id=?`, t.ID, t.Resolved, t.CommentIDs[0], p.ID)
-		}
-	} else {
-		slog.Warn("read review threads", "pr", p.ID, "err", err)
-	}
-	s.Events.Publish(Event{Type: "comments", PR: p.ID})
-	return n, nil
-}
-
-// lookupThread finds the GitHub review thread for a comment created from Unbottle, whose
-// thread ID GitHub doesn't return on creation.
-func (s *Server) lookupThread(ctx context.Context, prID, githubID int64) string {
-	p, repo, err := s.loadPR(ctx, prID)
-	if err == nil && !s.hasGH(ctx, repo) {
-		return ""
-	}
-	if err != nil || p.GitHubNumber == 0 {
-		return ""
-	}
-	threads, err := s.ghc(ctx, repo).Threads(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
-	if err != nil {
-		slog.Warn("read review threads", "pr", prID, "err", err)
-		return ""
-	}
-	for _, t := range threads {
-		if len(t.CommentIDs) > 0 {
-			s.DB.ExecContext(ctx, `UPDATE comments SET github_thread=? WHERE github_id=? AND pr_id=?`, t.ID, t.CommentIDs[0], prID)
-			if t.CommentIDs[0] == githubID {
-				return t.ID
-			}
-		}
-	}
-	return ""
 }
 
 func (s *Server) authorizeReview(r *http.Request, prID int64) error {

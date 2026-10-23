@@ -1,0 +1,42 @@
+# Fake WorkOS and GitHub for the rehearsal (deploy/rehearsal/rehearse.py). One fixtures
+# project serves every Unbottle project of a run, so restored instances see the same
+# "external" state. Ports are published on loopback only, for the scripted browser.
+name: ${FX_PROJECT:?}
+
+x-hardening: &hardening
+  image: ${FIXTURES_IMAGE:?}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  labels:
+    io.unbottle.rehearsal: ${REHEARSAL_RUN:?}
+
+services:
+  workos:
+    <<: *hardening
+    command:
+      - unbottle-fakeworkos
+      - -addr=0.0.0.0:7422
+      - -client=client_rehearsal
+      - -member=user_alice=alice@acme.example:org_acme01:member
+      - -member=user_bob=bob@acme.example:org_acme01:member
+      - -member=user_carol=carol@acme.example:org_acme01:member
+      - -member=user_nina=nina@other.example:org_other01:member
+    ports: ["127.0.0.1:${WORKOS_PORT:?}:7422"]
+    networks:
+      fx:
+        aliases: [workos.fake]
+
+  github:
+    <<: *hardening
+    command: [unbottle-fakegh, "-addr=0.0.0.0:7421", "-head=${HEAD_SHA:?}"]
+    ports: ["127.0.0.1:${GITHUB_PORT:?}:7421"]
+    networks:
+      fx:
+        aliases: [github.fake]
+
+networks:
+  fx:
+    name: ${FX_NETWORK:?}
+    labels:
+      io.unbottle.rehearsal: ${REHEARSAL_RUN}

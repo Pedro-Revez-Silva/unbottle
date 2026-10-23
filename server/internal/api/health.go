@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"os/exec"
 	"time"
@@ -63,6 +64,16 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 	if s.Store != nil {
 		_, err := exec.LookPath("ffmpeg")
 		result("ffmpeg", false, err)
+	}
+
+	// Public and unauthenticated: only coarse status. Failure details go to the log, and
+	// sync activity (which reveals tenants' work) is shown to signed-in users at /api/sync.
+	for name, c := range checks {
+		if c.Error != "" {
+			slog.WarnContext(ctx, "readiness check failed", "check", name, "err", c.Error)
+			c.Error = ""
+			checks[name] = c
+		}
 	}
 
 	status, code := "ok", http.StatusOK

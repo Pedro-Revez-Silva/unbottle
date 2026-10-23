@@ -88,7 +88,7 @@ func TestMCPAgentFlow(t *testing.T) {
 	botTok := signIn(t, ts, "bot")
 	bot := client{t, ts.URL, botTok}
 	outsiderTok := signIn(t, ts, "outsider")
-	if _, err := srv.DB.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src); err != nil {
+	if _, err := srv.DB.Exec(`INSERT INTO repos(tenant_id, name, source, github_owner, github_repo, github_repo_id) VALUES(2, 'r', ?, 'o', 'r', ?)`, src, ghfake.RepoID("o/r")); err != nil {
 		t.Fatal(err)
 	}
 	var pr PR
@@ -272,7 +272,7 @@ func TestMCPMetaAndSuggestions(t *testing.T) {
 	fake.GitDir = src
 	fake.SetPermission("o/r", "bot", "pull")
 	ts, srv := newAuthServer(t, tmp, fake)
-	srv.DB.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src)
+	srv.DB.Exec(`INSERT INTO repos(tenant_id, name, source, github_owner, github_repo, github_repo_id) VALUES(2, 'r', ?, 'o', 'r', ?)`, src, ghfake.RepoID("o/r"))
 	authorTok := signIn(t, ts, "author")
 	botTok := signIn(t, ts, "bot")
 
@@ -283,8 +283,20 @@ func TestMCPMetaAndSuggestions(t *testing.T) {
 	res := callTool(t, acs, "create_pr", map[string]any{"repo": "r", "title": "Feat", "base": "main", "head": "feat", "publish": true, "reviewers": []string{"reviewer"}, "labels": []string{"bug"}})
 	var pr PR
 	json.Unmarshal([]byte(resultText(res)), &pr)
-	if res.IsError || pr.GitHubNumber != 1 || len(pr.Meta.Reviewers) != 1 || len(pr.Meta.Labels) != 1 {
-		t.Fatalf("create_pr: %s", resultText(res))
+	if res.IsError || pr.GitHubNumber != 0 || len(pr.Meta.Reviewers) != 1 || len(pr.Meta.Labels) != 1 {
+		t.Fatalf("create_pr should save the PR and queue publication: %s", resultText(res))
+	}
+	res = callTool(t, acs, "get_sync_status", map[string]any{"pr": pr.ID})
+	if res.IsError || !strings.Contains(resultText(res), `"kind":"pr.publish"`) || !strings.Contains(resultText(res), `"queued":1`) {
+		t.Fatalf("get_sync_status before sync: %s", resultText(res))
+	}
+	drainAll(t, srv)
+	res = callTool(t, acs, "get_sync_status", map[string]any{"pr": pr.ID})
+	if res.IsError || !strings.Contains(resultText(res), `"queued":0`) || !strings.Contains(resultText(res), `"lastPushedAt":"`) {
+		t.Fatalf("get_sync_status after sync: %s", resultText(res))
+	}
+	if gp := fake.PR(1); gp == nil || len(gp["requested_reviewers"].([]any)) != 1 {
+		t.Fatalf("PR not published with its reviewer: %+v", gp)
 	}
 
 	bcs, err := mcpSession(t, ts.URL, botTok)
@@ -298,6 +310,8 @@ func TestMCPMetaAndSuggestions(t *testing.T) {
 	if res.IsError || !strings.Contains(resultText(res), `"carol"`) || !strings.Contains(resultText(res), "needs-video") || !strings.Contains(resultText(res), `"draft":true`) {
 		t.Fatalf("update_pr_meta: %s", resultText(res))
 	}
+
+	drainAll(t, srv)
 
 	// The read-only agent suggests a change; the author applies it through MCP.
 	res = callTool(t, bcs, "add_comment", map[string]any{"pr": pr.ID, "body": "```suggestion\nvar answer = 42\n```", "file": "a.go", "line": 3})

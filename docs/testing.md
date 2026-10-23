@@ -1,0 +1,261 @@
+# Testing Unbottle
+
+The Go suite covers the diff engine, walkthroughs, access control, GitHub review
+and comment integration, media processing, MCP, setup, health checks, logging and
+backups. Integration tests use `server/internal/api/ghfake`, not github.com.
+
+Review actions are saved in Unbottle first and copied to GitHub by a durable sync
+queue. Integration tests run that queue deterministically with `drainAll`, which
+also fails the test if any job is left queued, blocked or failing; assertions about
+GitHub follow it. `server/internal/api/sync_test.go` covers the queue itself against
+an injected GitHub outage (`Fake.SetDown`), refusals before a request is applied
+(`Fake.Fail`), lost answers after it was applied (`Fake.FailAfter`) and rate limits
+(`Fake.RateLimit`):
+
+- every review action saved during an outage, intact after a server restart, then
+  copied by the real background workers as the original users (never the bot);
+- no duplicate comments, reviews or PRs after an ambiguous outcome, including a
+  crash mid-job and an inbound pull that sees the GitHub copy first;
+- per-object ordering (create, edits, reply, resolution), isolation between
+  objects, and `Retry-After` handling;
+- blocked jobs for rejected requests, lost access and refused credentials, with
+  retry/discard permissions and resumption after signing in again;
+- inbound pulls that keep unsynced local edits, deletions, resolutions, titles and
+  reviewers, and infer deletions only from complete listings;
+- stored repository access during an outage and a restart, the grace bound, refusal
+  of users never verified, a stale GitHub token, and clearing on definitive
+  revocation;
+- webhook deliveries kept as durable inbound tasks across an outage and a restart.
+
+`sync_followup_test.go`, `durability_acceptance_test.go` and
+`sync_regression_test.go` (regressions from the independent review of 2026-10-23)
+add:
+
+- review history saved before a PR is on GitHub (verdicts, batched comments,
+  resolution, viewed files, replies, later edits and deletions), held and copied in
+  order with its original reviewed head when the PR is published, including work
+  added while publication is queued; discarding publication keeps it held;
+  unlinked repositories create no sync jobs;
+- a review whose inline comments GitHub refuses to place (`Fake.RejectReviewPlacement`)
+  still copied as a verdict plus linked conversation comments, without duplicates
+  after lost answers; an unrelated 422 stays blocked;
+- one reviewer's successive verdicts serialized (different reviewers still run
+  concurrently); resolution changes by different people applied in order;
+- a lost review-comment ID lookup retried before dependent edits run; an inbound
+  adoption of an ambiguous publication performing the same catch-up as publication;
+  a restored pre-send database whose comment is then deleted removing GitHub's copy;
+- inbound pulls that ignore a listing taken before a comment was synced and keep
+  Unbottle's text for anchored conversation comments while importing real edits;
+- periodic discovery of PRs opened, reopened or closed on GitHub without a webhook
+  (bot credentials only), with error and backoff kept across restarts, and no
+  periodic GitHub reads when `UNBOTTLE_SYNC_PULL_INTERVAL=0`.
+
+Security and tenancy ([security.md](security.md)) are covered by
+`tenancy_security_test.go` (WorkOS mode, two tenants, the official WorkOS Go SDK
+running against `server/internal/auth/workosfake`, a protocol fixture with RS256
+access tokens, JWKS, PKCE code exchange, refresh, organization selection,
+memberships, session revocation, the events list and signed webhooks),
+`security_boundary_acceptance_test.go` (parent-owned draft and media boundaries,
+current mirror source after a move, malformed repository identity, and a fresh
+destination check before queued work), `server/internal/db/migrate_test.go` and
+`server/cmd/unbottle/main_test.go`:
+
+- tenant isolation across REST reads and writes, lists, the inbox, media files and
+  transcripts, sync job retry/discard, MCP tools and the event stream, with guessed
+  IDs, for a user who has GitHub access to the other tenant's repository;
+- sign-in refused without an active membership of a configured organization, for
+  callbacks in another browser or reused, for tokens issued to another WorkOS
+  application and for impersonated sessions; WorkOS sign-in or an admin role alone
+  grants no repository; same-email WorkOS accounts stay separate;
+- GitHub linking: explicit, refused when the GitHub account is linked elsewhere or
+  the session changed, not from API tokens, disconnect removing grants at once;
+- membership removal through signed webhooks (bad signatures, stale timestamps,
+  duplicates and out-of-order re-activation refused), through the recheck interval
+  when webhooks are lost, and through polling for idle token holders; WorkOS outages
+  within and beyond the identity lease, and a zero lease;
+- tenant-bound tokens and sessions, workspace switching and the chooser, token
+  expiry, compatibility-tenant tokens refused in WorkOS mode, cross-origin writes;
+- queued GitHub work blocked when its author was removed, lost GitHub permission or
+  re-linked another GitHub account before it ran;
+- missing identity never treated as admin; dev mode refusing foreign Host/Origin;
+  coarse public readiness; uncached responses and generic internal errors; uploads
+  typed by content; legacy data quarantined after the migration (and its queued
+  work deferred), legacy MIME types confined when served;
+- the tenancy migration on a pre-tenancy database (quarantine, child rows kept,
+  ambiguous logins left unbound, per-PR GitHub IDs, append-only audit log),
+  fail-closed start-up configuration and the `adopt-repo` command.
+
+`review_regression_test.go` keeps the independent review's regressions (2026-10-23):
+cross-tenant diff and checks caches, mirror collisions between legacy and new
+repositories, the explicit legacy-account claim (history, drafts and queued work kept),
+stale membership reads after a signed revocation on the request, reconciler and sign-in
+paths (with deterministic gates; repeat with `-race -count=25`), `no-store` on all
+authenticated responses, imported GitHub authorship bound by numeric ID (late binding,
+never by login), GitHub repository identity (same-ID rename followed; a replaced path
+denied with no pulls, fetches or sends), and a stream signed out when its session is
+replaced. `server/cmd/unbottle/main_test.go` covers `claim-account` and
+`bind-github-repo` end to end. `web/unit` (`bun run test:unit`) holds the identity hook
+tests, including the review's `signed-out` case.
+
+These use synthetic WorkOS and GitHub fixtures. They show Unbottle's side of the
+protocol; they are not evidence that a live WorkOS project is configured correctly
+(see the verification steps in [security.md](security.md)).
+
+The Playwright suite in `web/e2e` adds browser coverage against the real Go server
+and production frontend. It exercises:
+
+- GitHub sign-in, session persistence and sign-out;
+- PR creation and publication with a reviewer;
+- importing a PR opened on GitHub;
+- walkthrough edits and hunk assignments, plus viewed state across reload;
+- private pending comments followed by an approval from a separate reviewer;
+- committing a suggested change and refreshing the diff to the new head;
+- image upload and display after reload;
+- diagram creation, saved steps and rendering after reload;
+- diff reading: keyboard file/hunk navigation with the pinned file header and
+  outline position, the shortcuts dialog, a remembered side-panel choice, line
+  wrapping with correct virtual row sizes, and rollback of a failed viewed save;
+- narrow (phone-width) layout with walkthrough and side-panel drawers;
+- outage status and its sync panel stay within a 390 px viewport, including the
+  longer pending-delivery and stale-GitHub messages;
+- recovery: a failed unview falls back to the last saved viewed state, viewed
+  writes reach the server one at a time in click order, a failed download of the
+  PR page code offers a reload, and the shortcuts dialog keeps Tab and Shift+Tab
+  inside until Escape returns focus to its opener;
+- the not-found state for an unknown PR;
+- a conversation comment saved while the fake GitHub is down, marked as waiting
+  to sync, kept across reload, with a status notice on the PR and inbox that GitHub
+  isn't answering, and synced from the PR's sync panel once GitHub is back (the
+  notice then clears and the indicator reads "All changes copied to GitHub");
+- a comment on a PR not yet on GitHub shown as held, then copied when the PR is
+  opened on GitHub from the browser.
+- WorkOS mode (`workos.spec.ts`, against `unbottle-fakeworkos`): sign-in through the
+  simulated hosted page and workspace chooser, the "link your GitHub account" state with
+  no repositories, repositories after linking, the selected workspace, a second tab
+  switching workspace (the first follows), and a refused non-member;
+- two tabs (`identity.spec.ts`): another account signing in or signing out in one tab
+  clears and updates the other.
+
+These tests provide a baseline, not complete acceptance coverage for the trial.
+The remaining browser, live GitHub and deployment work is in [backlog.md](backlog.md).
+
+## Prerequisites
+
+- Go matching `go.mod`, Bun 1.4.3 or newer, Node.js 26 and git.
+- `ffmpeg` and `ffprobe` for the Go media tests. Those tests can skip when the
+  tools are absent; CI installs them so the media pipeline is exercised.
+- The Playwright Chromium browser and its system libraries. On a supported Linux
+  distribution, `bunx playwright install --with-deps chromium` installs both.
+
+From the repository root:
+
+```sh
+go test ./...
+go build ./...
+```
+
+From `web/`:
+
+```sh
+bun install --frozen-lockfile
+bunx playwright install chromium
+bun run test:e2e
+```
+
+The browser command type-checks the test code, builds the production frontend and
+Go test servers, then runs Chromium with two workers and no automatic retries.
+It does not require an existing server, MinIO, Docker or real GitHub credentials.
+`bun run typecheck` checks both app and browser-test TypeScript without starting
+the servers. `bun run build` only builds the frontend.
+
+## Isolation and fixtures
+
+Each test creates a tiny git repository, SQLite database and filesystem media
+store under its own `web/test-results/<test>/testdata` directory, then starts its
+own loopback Unbottle and fake GitHub servers on dynamically allocated ports. The fixture
+registers its local git source in dev mode, moves it to the GitHub sign-in tenant
+with `unbottle-server adopt-repo --from local` (repositories belong to one tenant),
+restarts with GitHub sign-in enabled, and uses the normal browser OAuth redirects,
+sessions and CSRF middleware. The WorkOS spec does the same with a WorkOS tenant and
+`unbottle-fakeworkos`; set `UNBOTTLE_E2E_EVIDENCE=<dir>` to save its screenshots.
+Other tests, an existing development instance and saved user data are not reused.
+The `testdata` directory name also keeps fixture Go source out of `go test ./...`.
+
+`unbottle-fakegh` accepts `POST /_fake/down?on=true|false` to simulate a GitHub
+outage (every API and OAuth request answers 503). Only the provider boundary is faked. The git mirror, diff engine, database,
+HTTP handlers, frontend and suggestion commits run normally. The fake supplies
+OAuth identities and GitHub API responses; it is not a substitute for validating
+GitHub's live permissions, merge protection, rate limits or webhook deliveries.
+Fixture git commits use synthetic identities and disable signing only for those
+disposable repositories.
+
+Server child processes discard inherited `UNBOTTLE_*`, `GITHUB_*`, `GH_*` and git
+configuration overrides. They receive fixture-only configuration that points at
+the local fake. No real PRs are opened and no real GitHub tokens are required.
+
+Compiled test binaries live under a unique `web/.cache/e2e-*` directory and are
+removed by global teardown. All servers are stopped after each test. Successful
+tests remove their fixture database, mirror and source; failing tests retain them
+beside their logs. Set `TMPDIR` to disk-backed storage for tool/browser scratch
+space when the operating system's default temporary directory is RAM-backed.
+
+## Debugging and evidence
+
+```sh
+bun run test:e2e --grep "walkthrough"
+bun run test:e2e --headed --workers=1
+bunx playwright show-report
+```
+
+`web/playwright-report` contains the HTML report. `web/test-results` contains the
+server, bootstrap and fake GitHub logs, plus screenshots, traces and videos for
+failed tests. Reports, fixtures, caches and TypeScript build info are ignored by
+git. A new Playwright run replaces its previous test output, so copy useful
+failure evidence before rerunning it.
+
+## CI
+
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on pull requests,
+pushes to `main` and manual dispatch. The Go job installs ffmpeg, runs the tests
+with the race detector, vets and builds all packages. The browser job installs
+the locked Bun dependencies and Chromium, runs the identity unit tests, then
+runs the same browser command as local development, including the production
+frontend build. It uploads the browser report and failure artifacts for seven days.
+Actions are pinned to commit SHAs; the workflow requests only repository read
+access and needs no application secrets.
+
+Hosted CI is verified when a pushed branch's Actions run passes. The configuration
+and local commands alone do not establish that result. Branch protection and
+required checks are repository settings and are not changed by this workflow.
+
+## Native authority, audit and recovery regressions
+
+`repo_permissions_test.go` and `migrate12_test.go` cover native grants, last-admin
+protection, admin recovery without self-appointment, native bundles, per-user
+reading state, account claims and attributed bot delivery with destination and
+actor checks. `ownership.spec.ts` exercises two no-GitHub accounts with the same
+display name; `repo-access.spec.ts` covers management and live grant revocation.
+
+`readiness_regression_test.go` preserves the independent review's four Go
+scenarios: PR-copy transport after a policy toggle, forbidden reader resolution,
+distinct same-name reviewer verdicts, and restored cookie/token/worker freshness.
+`recovery_test.go` invokes the standalone preparation command and verifies
+confirmation, retained native grants and revoked states, and audit rollback.
+
+The audit package and API/CLI tests cover workspace-scoped exports, checksums,
+private file handling, disabled/default retention, exact archive/database matching
+and transactional prune guards. See [audit-operations.md](audit-operations.md).
+
+Run the Docker/age safety suite with tools required (also a CI job):
+
+```sh
+UNBOTTLE_OPS_TESTS_REQUIRED=1 UNBOTTLE_AGE=/path/to/age \
+  python3 -m unittest -v deploy/ops/test_unbottle_ops.py
+```
+
+These use real encrypted synthetic archives and owned disposable labelled Docker
+volumes, including concurrent destination creation, failed decryption, malicious
+archive entries and service-owned secrets. The production-image smoke job checks
+non-root runtime and readiness. The longer optional upgrade/full/Litestream/
+snapshot rehearsal and its prerequisites are in
+[recovery-operations.md](recovery-operations.md#repeatable-synthetic-rehearsal).

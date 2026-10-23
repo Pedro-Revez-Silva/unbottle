@@ -35,7 +35,7 @@ func TestMovedCode(t *testing.T) {
 	fake := ghfake.New(run(t, src, "git", "rev-parse", "HEAD"))
 	ts, srv := newAuthServer(t, tmp, fake)
 	c := client{t, ts.URL, signIn(t, ts, "owner")}
-	if _, err := srv.DB.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src); err != nil {
+	if _, err := srv.DB.Exec(`INSERT INTO repos(tenant_id, name, source, github_owner, github_repo, github_repo_id) VALUES(2, 'r', ?, 'o', 'r', ?)`, src, ghfake.RepoID("o/r")); err != nil {
 		t.Fatal(err)
 	}
 	var pr PR

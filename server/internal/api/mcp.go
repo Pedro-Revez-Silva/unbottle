@@ -94,6 +94,10 @@ type diagramArgs struct {
 	Steps []DiagramStep `json:"steps" jsonschema:"frames of the animation; each step is a complete Mermaid diagram (source), optionally linked to code with filePath and line"`
 }
 
+type jobArg struct {
+	Job int64 `json:"job" jsonschema:"sync job ID from get_sync_status"`
+}
+
 type chaptersArgs struct {
 	MediaID  int64     `json:"media_id" jsonschema:"media ID (listed as 'media <id>' in get_pr_context)"`
 	Chapters []Chapter `json:"chapters" jsonschema:"chapters in time order; replaces existing chapters. Link each to code with filePath and line, or to a walkthrough section with sectionKey"`
@@ -212,14 +216,14 @@ func (s *Server) addMCPTools(srv *mcp.Server) {
 		if err != nil {
 			return nil, nil, err
 		}
-		cs, err := s.comments(ctx, p.ID, userOf(ctx))
+		cs, err := s.comments(ctx, p.ID, userIDOf(ctx))
 		return nil, map[string]any{"comments": cs}, err
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "add_comment",
 		Description: "Comment on a PR as you. With file and line it is a line comment (get line numbers from get_diff_hunks); with reply_to it replies in that thread; otherwise it comments on the whole PR. " +
-			"Posted comments are mirrored to GitHub. With pending=true the line comment stays private until submit_review.",
+			"Posted comments are saved in Unbottle at once and copied to GitHub in the background (the result's sync.state shows queued, syncing, synced or blocked). With pending=true the line comment stays private until submit_review.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in commentArgs) (*mcp.CallToolResult, any, error) {
 		p, repo, err := s.mcpPR(ctx, in.PR, false)
 		if err != nil {
@@ -238,7 +242,7 @@ func (s *Server) addMCPTools(srv *mcp.Server) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "submit_review",
-		Description: "Submit your review: APPROVE, REQUEST_CHANGES (needs a body) or COMMENT. Posts your pending comments with it as one GitHub review. You can't approve or request changes on your own PR.",
+		Description: "Submit your review: APPROVE, REQUEST_CHANGES (needs a body) or COMMENT. Publishes your pending comments with it. Saved in Unbottle at once and copied to GitHub as one review in the background. You can't approve or request changes on your own PR.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in reviewArgs) (*mcp.CallToolResult, any, error) {
 		p, repo, err := s.mcpPR(ctx, in.PR, false)
 		if err != nil {
@@ -308,8 +312,9 @@ func (s *Server) addMCPTools(srv *mcp.Server) {
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "create_pr",
-		Description: "Open a PR in Unbottle from a pushed branch (needs write access), optionally publishing it on GitHub. Returns the PR with its Unbottle ID.",
+		Name: "create_pr",
+		Description: "Open a PR in Unbottle from a pushed branch (needs write access), optionally publishing it on GitHub. Returns the PR with its Unbottle ID. " +
+			"The PR, its reviewers, assignees and labels are saved in Unbottle immediately; publishing on GitHub happens in the background (githubNumber is 0 until then; see get_sync_status).",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createPRArgs) (*mcp.CallToolResult, any, error) {
 		if _, ok := auth.FromContext(ctx); !ok {
 			return nil, nil, errf(401, "not signed in")
@@ -321,8 +326,8 @@ func (s *Server) addMCPTools(srv *mcp.Server) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "update_pr_meta",
-		Description: "Change a PR's reviewers, assignees, labels, draft state or base branch on GitHub, as you (needs write access; the PR must be on GitHub). " +
-			"Only the fields you pass change. Returns the metadata as GitHub reports it afterwards (GitHub silently ignores e.g. the author as a reviewer).",
+		Description: "Change a PR's reviewers, assignees, labels, draft state or base branch, as you (needs write access). " +
+			"Only the fields you pass change. Saved in Unbottle immediately and copied to GitHub in the background; once synced, the stored metadata is what GitHub accepted. Returns the saved metadata.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in metaArgs) (*mcp.CallToolResult, any, error) {
 		p, repo, err := s.mcpPR(ctx, in.PR, true)
 		if err != nil {
@@ -331,6 +336,37 @@ func (s *Server) addMCPTools(srv *mcp.Server) {
 		m, err := s.updateMetaFor(ctx, p, repo, metaIn{AddReviewers: in.AddReviewers, RemoveReviewers: in.RemoveReviewers, AddAssignees: in.AddAssignees,
 			RemoveAssignees: in.RemoveAssignees, Labels: in.Labels, Draft: in.Draft, BaseRef: in.Base})
 		return nil, m, err
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "get_sync_status",
+		Description: "Show how a PR's changes are syncing with GitHub: counts of queued, syncing and blocked changes, each unfinished sync job (id, kind, the object it changes, " +
+			"who it acts as, error and next attempt), when a change last reached GitHub and when GitHub was last read. Everything listed is already saved in Unbottle.",
+		Annotations: ro,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in prArg) (*mcp.CallToolResult, any, error) {
+		p, repo, err := s.mcpPR(ctx, in.PR, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		st, err := s.prSync(ctx, p, repo)
+		return nil, st, err
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "retry_sync",
+		Description: "Retry a queued or blocked sync job now (job id from get_sync_status), e.g. after fixing what GitHub refused. You can retry your own jobs; other people's need write access.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in jobArg) (*mcp.CallToolResult, any, error) {
+		if _, ok := auth.FromContext(ctx); !ok {
+			return nil, nil, errf(401, "not signed in")
+		}
+		j, err := s.loadJobFor(ctx, in.Job)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := s.retryJobNow(ctx, j); err != nil {
+			return nil, nil, err
+		}
+		return nil, map[string]any{"job": j.ID, "state": "queued"}, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{

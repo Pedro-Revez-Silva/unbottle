@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 )
 
@@ -172,17 +174,49 @@ func diagramFiles(raw json.RawMessage) []string {
 	return out
 }
 
-func kindFor(ct, name string) string {
-	ext := strings.ToLower(filepath.Ext(name))
-	switch {
-	case strings.HasPrefix(ct, "video/") || ext == ".mp4" || ext == ".webm" || ext == ".mov" || ext == ".mkv":
-		return "video"
-	case strings.HasPrefix(ct, "image/") || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp" || ext == ".svg":
-		return "image"
-	case ct == "text/html" || ext == ".html" || ext == ".htm":
-		return "html"
+// canonicalType lower-cases a MIME type and drops its parameters ("" if malformed).
+func canonicalType(ct string) string {
+	mt, _, err := mime.ParseMediaType(strings.TrimSpace(ct))
+	if err != nil {
+		return ""
 	}
-	return ""
+	return strings.ToLower(mt)
+}
+
+// Passive types that may be shown inline. Everything else is served as a download.
+var inlineTypes = map[string]string{
+	"image/png": "image", "image/jpeg": "image", "image/gif": "image", "image/webp": "image", "image/avif": "image",
+	"image/svg+xml": "image",
+	"video/mp4":     "video", "video/webm": "video", "video/quicktime": "video", "video/x-matroska": "video",
+	"text/html": "html",
+}
+
+// kindFor decides an upload's kind from its canonical declared type, falling back to the
+// file extension only when no type was declared.
+func kindFor(ct, name string) string {
+	ct = canonicalType(ct)
+	if ct == "" || ct == "application/octet-stream" {
+		ct = canonicalType(mime.TypeByExtension(strings.ToLower(filepath.Ext(name))))
+	}
+	return inlineTypes[ct]
+}
+
+// sniffAgrees checks the first bytes of an upload against its kind, so an HTML document
+// can't be stored as an "image" (or a script as a video).
+func sniffAgrees(kind, ct string, head []byte) bool {
+	got := canonicalType(http.DetectContentType(head))
+	switch kind {
+	case "image":
+		if ct == "image/svg+xml" {
+			return strings.HasPrefix(got, "text/xml") || strings.HasPrefix(got, "text/plain") || got == "image/svg+xml"
+		}
+		return strings.HasPrefix(got, "image/")
+	case "video":
+		return strings.HasPrefix(got, "video/") || got == "application/octet-stream"
+	case "html":
+		return true // served sandboxed, with no access to Unbottle
+	}
+	return false
 }
 
 // uploadMedia streams a multipart upload straight to object storage; nothing is buffered
@@ -198,10 +232,7 @@ func (s *Server) uploadMedia(w http.ResponseWriter, r *http.Request) error {
 // uploadRepoMedia is the CI entry point: CI knows the repository, branch or GitHub PR
 // number and commit, not the Unbottle PR id. PRs opened on github.com are imported on demand.
 func (s *Server) uploadRepoMedia(w http.ResponseWriter, r *http.Request) error {
-	repo, err := s.loadRepo(r.Context(), "name=?", r.PathValue("repo"))
-	if errors.Is(err, sql.ErrNoRows) {
-		return errf(404, "repo not found")
-	}
+	repo, err := s.repoNamed(r.Context(), r.PathValue("repo"))
 	if err != nil {
 		return err
 	}
@@ -277,7 +308,7 @@ func (s *Server) importForCI(ctx context.Context, repo Repo, gp gh.PR) (int64, e
 	if _, err := s.refresh(ctx, id, false); err != nil {
 		return 0, err
 	}
-	s.Events.Publish(Event{Type: "repos"})
+	s.Events.Publish(Event{Type: "repos", Tenant: repo.TenantID})
 	return id, nil
 }
 
@@ -338,16 +369,23 @@ type stored struct {
 // storePart streams one uploaded file to object storage.
 func (s *Server) storePart(ctx context.Context, prID int64, part *multipart.Part) (stored, error) {
 	name := path.Base(part.FileName())
-	ct := part.Header.Get("Content-Type")
+	ct := canonicalType(part.Header.Get("Content-Type"))
 	if ct == "" || ct == "application/octet-stream" {
-		ct = mime.TypeByExtension(filepath.Ext(name))
+		ct = canonicalType(mime.TypeByExtension(strings.ToLower(filepath.Ext(name))))
 	}
-	kind := kindFor(ct, name)
+	kind := inlineTypes[ct]
 	if kind == "" {
 		return stored{}, errf(415, "unsupported file type %q", name)
 	}
+	br := bufio.NewReaderSize(part, 512)
+	head, _ := br.Peek(512)
+	if !sniffAgrees(kind, ct, head) {
+		return stored{}, errf(415, "the contents of %q don't match its type %s", name, ct)
+	}
+	// The object key is server-generated: the client's file name only contributes safe
+	// characters, so it can't address another PR's objects.
 	key := fmt.Sprintf("prs/%d/%d-%s", prID, time.Now().UnixNano(), safeName(name))
-	if err := s.Store.Put(ctx, key, part, -1, ct); err != nil {
+	if err := s.Store.Put(ctx, key, br, -1, ct); err != nil {
 		return stored{}, fmt.Errorf("store upload: %w", err)
 	}
 	info, err := s.Store.Stat(ctx, key)
@@ -423,8 +461,8 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request, p PR, rep
 		if st.kind == "video" {
 			status = "processing"
 		}
-		res, err := s.DB.ExecContext(r.Context(), `INSERT INTO media(pr_id, kind, title, object_key, content_type, size, status, head_sha) VALUES(?,?,?,?,?,?,?,?)`,
-			p.ID, st.kind, strings.TrimSuffix(st.name, filepath.Ext(st.name)), st.key, st.ct, st.size, status, p.HeadSHA)
+		res, err := s.DB.ExecContext(r.Context(), `INSERT INTO media(pr_id, kind, title, object_key, content_type, size, status, head_sha, uploader_id) VALUES(?,?,?,?,?,?,?,?,?)`,
+			p.ID, st.kind, strings.TrimSuffix(st.name, filepath.Ext(st.name)), st.key, st.ct, st.size, status, p.HeadSHA, userIDOf(r.Context()))
 		if err != nil {
 			return fail(err)
 		}
@@ -541,8 +579,8 @@ func (s *Server) createCompare(w http.ResponseWriter, r *http.Request) error {
 	if before.key == "" || after.key == "" {
 		return errf(400, "a comparison needs a before and an after image")
 	}
-	res, err := s.DB.ExecContext(r.Context(), `INSERT INTO media(pr_id, kind, title, object_key, before_key, content_type, size, status, head_sha, group_name) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		p.ID, "compare", firstNonEmpty(title, "Before / after"), after.key, before.key, after.ct, after.size, "ready", head, group)
+	res, err := s.DB.ExecContext(r.Context(), `INSERT INTO media(pr_id, kind, title, object_key, before_key, content_type, size, status, head_sha, group_name, uploader_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, "compare", firstNonEmpty(title, "Before / after"), after.key, before.key, after.ct, after.size, "ready", head, group, userIDOf(r.Context()))
 	if err != nil {
 		return err
 	}
@@ -559,8 +597,22 @@ func (s *Server) createCompare(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) OnMediaDone(prID, mediaID int64, ok bool) {
 	s.Events.Publish(Event{Type: "media", PR: prID})
 	if ok {
-		if err := s.syncGitHubBody(context.Background(), prID); err != nil {
-			slog.Warn("update GitHub body after media", "pr", prID, "err", err)
+		// Processing finished in the background. The GitHub description lists media, but
+		// only someone allowed to edit it may update it there: the uploader, if they are the
+		// PR's author or had write access when last verified. Nobody else's credentials are
+		// used, and the sync queue re-checks the uploader's access before sending.
+		var uploader, author, tenant, repoID int64
+		var login string
+		s.DB.QueryRow(`SELECT m.uploader_id, p.author_id, r.tenant_id, r.id, COALESCE(u.login,'') FROM media m JOIN prs p ON p.id=m.pr_id JOIN repos r ON r.id=p.repo_id
+			LEFT JOIN users u ON u.id=m.uploader_id WHERE m.id=?`, mediaID).Scan(&uploader, &author, &tenant, &repoID, &login)
+		if uploader == 0 {
+			return
+		}
+		var p int
+		s.DB.QueryRow(`SELECT perm FROM repo_grants WHERE tenant_id=? AND user_id=? AND repo_id=?`, tenant, uploader, repoID).Scan(&p)
+		dev := s.Auth != nil && s.Auth.CurrentMode() == auth.ModeDev
+		if uploader == author || perm(p) >= permWrite || dev {
+			s.queueBodySync(auth.System(context.Background(), "media processed"), prID, login, uploader)
 		}
 	}
 }
@@ -775,13 +827,16 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	var key, poster, before, ct, kind string
 	if err := s.DB.QueryRowContext(r.Context(), `SELECT object_key, poster_key, before_key, content_type, kind FROM media WHERE id=?`, mid).Scan(&key, &poster, &before, &ct, &kind); err != nil {
-		writeErr(w, r, err)
+		writeErr(w, r, errf(404, "media not found"))
 		return
 	}
 	if _, err := s.mediaPR(r, mid); err != nil {
 		writeErr(w, r, err)
 		return
 	}
+	// Company media must not outlive revoked access in a browser or proxy cache.
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.PathValue("variant") == "captions.vtt" {
 		s.serveCaptions(w, r, mid)
 		return
@@ -819,11 +874,36 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer obj.Close()
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "private, max-age=86400")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if kind == "html" || strings.Contains(ct, "svg") || strings.Contains(ct, "html") {
-		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'")
-	}
+	confineMedia(w, kind, ct)
 	http.ServeContent(w, r, "", info.LastModified, obj)
+}
+
+// Media is served from Unbottle's own origin, so every response is confined whatever its
+// stored type, kind or file name (which may predate these rules):
+//   - passive images and video keep their type, under a sandbox that runs no script;
+//   - SVG is shown the same way (scripts in it never run);
+//   - HTML reports (kind html) run scripts only in an opaque-origin sandbox with no network
+//     or navigation, so they can't reach Unbottle or the user's session;
+//   - anything else is a sandboxed download (application/octet-stream).
+const (
+	cspPassive = "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'"
+	cspHTML    = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+)
+
+func confineMedia(w http.ResponseWriter, kind, stored string) {
+	ct := canonicalType(stored)
+	h := w.Header()
+	switch k := inlineTypes[ct]; {
+	case k == "html" && kind == "html":
+		h.Set("Content-Type", "text/html; charset=utf-8")
+		h.Set("Content-Security-Policy", cspHTML)
+	case k == "image" || k == "video":
+		h.Set("Content-Type", ct)
+		h.Set("Content-Security-Policy", cspPassive)
+	default:
+		h.Set("Content-Type", "application/octet-stream")
+		h.Set("Content-Disposition", "attachment")
+		h.Set("Content-Security-Policy", cspPassive)
+	}
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 }

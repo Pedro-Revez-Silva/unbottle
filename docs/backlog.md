@@ -1,0 +1,164 @@
+# Unbottle backlog
+
+This is the current implementation and trial-validation backlog. Feature scope
+lives in [trial-goals.md](trial-goals.md); available automated coverage lives in
+[testing.md](testing.md). Priorities express a suggested order, not a release date.
+
+## P0: tenant security before company testing
+
+Internal testing with company data requires WorkOS identity and organization
+membership and server-enforced repository permissions within each tenant. GitHub
+linking is required for inherited permissions; native grants work without it. Organization membership alone must not grant
+access to a repository. The layer is implemented with synthetic isolation and
+revocation regressions; the earlier GitHub-only demo is not evidence of this boundary.
+
+Acceptance must cover two tenants and users with different repository rights,
+including guessed object IDs through REST, MCP, media, live events, and sync
+controls. Verify account linking, session and API token revocation, missed
+membership webhooks, authorization expiry during outages and after restart,
+and queued actions whose actor loses access before delivery. Existing data
+needs explicit operator assignment, never automatic ownership on first login.
+
+Complete a real WorkOS staging flow and a two-user GitHub pilot before enabling
+company data. Synthetic tests must remain clearly identified as synthetic.
+See the [security contract](architecture.md#identity-tenants-and-repository-authorization).
+
+## P0: Unbottle owns review work
+
+The durable-review implementation is available with synthetic integration and
+browser coverage. A live GitHub pilot remains required. The platform direction
+and durable save contract are in [architecture.md](architecture.md).
+
+Review actions commit locally together with durable outgoing work, then
+synchronize to GitHub outside the saving request: comments and replies,
+submitted reviews with their draft comments, edits, deletion, resolution, viewed
+state, and PR text and review metadata. The queue preserves the actor and
+reviewed revision. Pending, delivered, and blocked synchronization are exposed
+separately from whether the local action was saved. Work on unpublished linked
+PRs is held until publication. Repository discovery and known-PR reconciliation
+recover missed webhook updates.
+
+Automated acceptance covers reviewing a PR while the server's GitHub connection
+returns errors; reload; restart Unbottle while GitHub remains unavailable; and
+continue with the existing session and previously verified access. Recover
+GitHub and observe automatic catch-up without duplicate comments or reviews.
+The suite also covers ambiguous success, ordering, rate limits, permanent
+failures, permission revocation, and incoming changes racing pending local work.
+The access grace bound and remaining live-only code-changing operations are
+documented in the README and self-hosting guide.
+
+Remaining acceptance: run these scenarios against a disposable live GitHub App
+installation with two users, validate placement-error responses and rate-limit
+headers, and complete the live-provider restore acceptance. Add browser coverage specifically for
+the stored-access notice. Legacy markerless failures require explicit inspection;
+older local reviews lack immutable submission snapshots for automatic replay.
+
+## Baseline now available
+
+- [x] Go tests/builds and production frontend/browser checks configured in CI.
+- [x] Isolated Chromium tests for authentication, PR creation/import, walkthrough
+  edits, viewed state, pending reviews, suggestion commits, image upload and diagrams.
+- [x] Replace stale README gaps with current limits and distinguish implemented
+  features from completed trial acceptance.
+- [ ] Verify the first hosted Actions run after pushing this work. Keep the report
+  as evidence; configure required checks separately if desired.
+
+## P1: finish trial validation
+
+### Broader browser coverage
+
+Extend the baseline with API token creation/revocation; PR metadata edits;
+comment editing, deletion, replies and resolution; auto-merge; stack navigation
+and rebase warnings; moved-code links; force-push comparisons; agent proposal
+preview/accept/dismiss; and video chapters, comparisons and transcript search.
+
+Acceptance: each added flow asserts the rendered result and persisted/server-side
+effect, including permissions and meaningful failure states. Add focused narrow
+viewport and keyboard scenarios. Covering these paths does not require tests that
+repeat the Go parser's unit assertions.
+
+### Live GitHub pilot
+
+Use a disposable real repository with two users and a GitHub App installation.
+Verify sign-in/token refresh, private repository access and denied access,
+webhook delivery, comment/review synchronization, suggestion commits, protected
+branch behavior and head-pinned merging.
+
+Acceptance: record the App permissions, tested roles, commits and observed
+outcomes. Confirm both directions of sync and a push arriving during a review.
+Keep synthetic-fake results distinct from live GitHub evidence.
+
+### Deployment and recovery rehearsal
+
+Implemented: encrypted signed cold backups, isolated fresh-volume restore,
+preflight checks, and an automated production-image upgrade/restore rehearsal
+with synthetic providers, MinIO and Litestream. Recovery preparation invalidates
+restored external-access freshness before startup. Procedures are in
+[recovery-operations.md](recovery-operations.md).
+
+Remaining acceptance: run the same checks with the separately configured live
+WorkOS project and GitHub App, verify encrypted host/off-host storage, and review
+native policy changes since the restore point before opening company access.
+
+### Native repository permissions and bot transport
+
+Implemented: explicit authority switching, member grants, last-admin protection,
+workspace-admin recovery, bundle imports, stable local reading state and optional
+attributed bot delivery. See [repository-permissions.md](repository-permissions.md).
+Audit export and archive-verified retention are implemented; retention stays off
+by default. Stable account IDs drive ownership-sensitive UI and reviewer status.
+
+Remaining: live installation-token scoping and bot-copy validation; native
+reviewer requests still use GitHub-shaped candidate/metadata fields. Native
+clone/fetch/push, protected branches and merges remain platform work below.
+
+## P2: close scope and reliability gaps
+
+### MCP file uploads
+
+The trial scope mentions media uploads over MCP, but the current tools only add
+diagrams and chapters; file uploads use REST or the CLI.
+
+Acceptance: decide whether the first pilot needs a dedicated MCP upload tool or
+whether documenting REST/CLI as the agent upload path is sufficient. If adding a
+tool, reuse the upload service and permissions, define size/transport limits and
+test denied access plus commit/group metadata. Avoid accepting arbitrary server
+filesystem paths as uploads.
+
+### Failed media jobs
+
+Interrupted work resumes, but failed jobs are marked failed without automatic
+retry. Add a deliberate retry/recovery path with useful error states before
+expanding the worker architecture.
+
+Acceptance: simulate a transient storage/transcoder failure, recover the job
+without duplicating media, and expose the resulting state in the UI and logs.
+Keep external transcription command/model setup explicit.
+
+### Performance measurements
+
+A synthetic before/after large-PR pass measured bundle, highlighting, diagrams
+and scroll work. Lazy PR loading, batched highlighting, the JavaScript highlighting
+engine and lighter default diagram layout are implemented. Repeat measurements
+on representative company reviews and devices before setting field targets.
+
+Acceptance: capture initial load, diff navigation and memory use with and without
+media, and compare any optimization to the same fixture. Parser benchmarks alone
+do not establish browser performance.
+
+## P3: evaluate after the pilot
+
+- Optional external permission providers beyond GitHub inheritance and native grants.
+- Repository management and authenticated clone/fetch/push, protected branches,
+  local merge execution, and outward code mirrors.
+- Additional versioning backends once one is selected: preserve review identity
+  and history through migration and define capabilities around that backend's
+  revision and change model. See [platform stages](architecture.md#stages-toward-an-independent-platform).
+
+- Merge-queue integration: establish which GitHub queue workflows the pilot needs,
+  then specify queue entry, status and failure behavior.
+- HLS/adaptive streaming: measure recording lengths and playback problems before
+  adding another processing and storage format.
+- Go module namespace: the source still uses `github.com/Pedro-Revez-Silva/unbottle` while
+  the private remote is personal. Revisit before publishing/importing the module;
+  the module identifier does not determine repository ownership or visibility.

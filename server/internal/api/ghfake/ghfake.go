@@ -62,6 +62,10 @@ func (f *Fake) Resolved(threadID string) bool {
 // fakeGitHub records calls and serves the minimum of GitHub's REST and GraphQL APIs that
 // Unbottle uses, so the GitHub integration is exercised without touching real repositories.
 type Fake struct {
+	// repoIDs overrides a path's repository ID (a different repository now at that path);
+	// renamed maps an old path to the full name GitHub redirects it to (same ID).
+	repoIDs   map[string]int64
+	renamed   map[string]string
 	mu        sync.Mutex
 	calls     []string
 	nextID    int64
@@ -86,6 +90,8 @@ type Fake struct {
 	viewed map[string]bool // "pr:login:path"
 	trees  map[string][]map[string]any
 	edits  []string
+	down   bool
+	faults []*fault
 }
 
 // Comment edits seen by the fake, for tests.
@@ -159,6 +165,36 @@ func (f *Fake) Actors() []string {
 // SetTokenTTL controls expires_in on issued user tokens (0 = non-expiring).
 func (f *Fake) SetTokenTTL(sec int) { f.mu.Lock(); f.tokenTTL = sec; f.mu.Unlock() }
 
+// RepoID is the fake's numeric ID for the repository at "owner/name".
+func RepoID(full string) int64 { return 1_000_000 + idFor("repo:"+strings.ToLower(full)) }
+
+// ReplaceRepo makes "owner/name" resolve to a different repository (new ID), as after the
+// original was deleted or renamed away and the name reused.
+func (f *Fake) ReplaceRepo(full string, id int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.repoIDs == nil {
+		f.repoIDs = map[string]int64{}
+	}
+	f.repoIDs[strings.ToLower(full)] = id
+}
+
+// RenameRepo makes "owner/name" answer as newFull with the same ID (GitHub's redirect).
+func (f *Fake) RenameRepo(full, newFull string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.renamed == nil {
+		f.renamed = map[string]string{}
+	}
+	f.renamed[strings.ToLower(full)] = newFull
+	if f.repoIDs == nil {
+		f.repoIDs = map[string]int64{}
+	}
+	if _, ok := f.repoIDs[strings.ToLower(newFull)]; !ok {
+		f.repoIDs[strings.ToLower(newFull)] = RepoID(full) // the same repository at its new name
+	}
+}
+
 func idFor(login string) int64 {
 	var h int64 = 7
 	for _, c := range login {
@@ -179,9 +215,113 @@ func (f *Fake) SetAnnotation(path string, line int) {
 
 func (f *Fake) id() int64 { f.nextID++; return f.nextID }
 
+// fault makes matching requests fail. Before: GitHub refuses without applying the request.
+// After: GitHub applies it but the answer is lost (an ambiguous outcome, like a timeout).
+type fault struct {
+	prefix     string // "METHOD /path" prefix
+	status     int
+	times      int // remaining; <0 = until cleared
+	after      bool
+	retryAfter int
+	response   string
+}
+
+// SetDown makes every API and OAuth request answer 503, as during a GitHub outage.
+func (f *Fake) SetDown(down bool) { f.mu.Lock(); f.down = down; f.mu.Unlock() }
+
+// Fail refuses the next n requests matching prefix (e.g. "POST /repos/o/r/issues/1/comments";
+// a trailing $ matches exactly) with status, without applying them. n<0 fails until ClearFaults.
+func (f *Fake) Fail(prefix string, status, n int) {
+	f.mu.Lock()
+	f.faults = append(f.faults, &fault{prefix: prefix, status: status, times: n})
+	f.mu.Unlock()
+}
+
+// RejectReviewPlacement refuses a review batch because an inline anchor cannot be
+// placed in GitHub's diff, without rejecting the verdict or creating any records.
+func (f *Fake) RejectReviewPlacement(prefix string, n int) {
+	f.mu.Lock()
+	f.faults = append(f.faults, &fault{prefix: prefix, status: 422, times: n,
+		response: `{"message":"Validation Failed","errors":[{"resource":"PullRequestReviewComment","field":"line","code":"invalid","message":"Line could not be resolved"}]}`})
+	f.mu.Unlock()
+}
+
+// FailAfter applies the next n matching requests but answers status, so the caller can't
+// tell whether they took effect.
+func (f *Fake) FailAfter(prefix string, status, n int) {
+	f.mu.Lock()
+	f.faults = append(f.faults, &fault{prefix: prefix, status: status, times: n, after: true})
+	f.mu.Unlock()
+}
+
+// RateLimit answers the next n matching requests with 429 and a Retry-After.
+func (f *Fake) RateLimit(prefix string, n, retryAfter int) {
+	f.mu.Lock()
+	f.faults = append(f.faults, &fault{prefix: prefix, status: 429, times: n, retryAfter: retryAfter})
+	f.mu.Unlock()
+}
+
+func (f *Fake) ClearFaults() { f.mu.Lock(); f.faults = nil; f.mu.Unlock() }
+
+// Calls lists every request seen, as "METHOD /path".
+func (f *Fake) Calls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.calls...)
+}
+
+type discard struct{ h http.Header }
+
+func (d *discard) Header() http.Header         { return d.h }
+func (d *discard) Write(b []byte) (int, error) { return len(b), nil }
+func (d *discard) WriteHeader(int)             {}
+
 func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	path := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/api/v3"), "/api")
+	if strings.HasPrefix(r.URL.Path, "/login/oauth/") {
+		path = r.URL.Path
+	}
+	if f.down && r.URL.Path != "/login/oauth/authorize" {
+		f.calls = append(f.calls, "DOWN "+r.Method+" "+path)
+		w.WriteHeader(503)
+		w.Write([]byte(`{"message":"Service Unavailable"}`))
+		return
+	}
+	key := r.Method + " " + path
+	for _, ft := range f.faults {
+		match := strings.HasPrefix(key, ft.prefix)
+		if exact, ok := strings.CutSuffix(ft.prefix, "$"); ok {
+			match = key == exact
+		}
+		if ft.times == 0 || !match {
+			continue
+		}
+		if ft.times > 0 {
+			ft.times--
+		}
+		if ft.after {
+			f.serve(&discard{h: http.Header{}}, r)
+		} else {
+			f.calls = append(f.calls, "FAIL "+key)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if ft.retryAfter > 0 {
+			w.Header().Set("Retry-After", fmt.Sprint(ft.retryAfter))
+		}
+		w.WriteHeader(ft.status)
+		if ft.response != "" {
+			fmt.Fprint(w, ft.response)
+			return
+		}
+		fmt.Fprintf(w, `{"message":"injected failure %d"}`, ft.status)
+		return
+	}
+	f.serve(w, r)
+}
+
+func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	r.Body = io.NopCloser(strings.NewReader(string(body)))
 	var in map[string]any
@@ -192,7 +332,10 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.calls = append(f.calls, r.Method+" "+path)
 	if a := r.Header.Get("Authorization"); r.Method != "GET" && a != "" {
-		f.actors = append(f.actors, r.Method+" "+path+" by "+strings.TrimPrefix(strings.TrimPrefix(a, "Bearer "), "tok-"))
+		// GraphQL reads are POSTs too; only mutations are writes.
+		if q, _ := in["query"].(string); path != "/graphql" || strings.HasPrefix(strings.TrimSpace(q), "mutation") {
+			f.actors = append(f.actors, r.Method+" "+path+" by "+strings.TrimPrefix(strings.TrimPrefix(a, "Bearer "), "tok-"))
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	// The bearer token identifies the user: "tok-<login>" acts as <login>, anything else
@@ -411,6 +554,19 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.prs[n]["state"], f.prs[n]["merged"] = "closed", true
 		send(map[string]any{"merged": true, "sha": "mergedsha"})
 	case len(parts) == 6 && parts[3] == "pulls" && parts[5] == "reviews" && r.Method == "POST":
+		// Like GitHub: a PR's author can only comment on it, never approve it or request
+		// changes on it.
+		var n int
+		fmt.Sscan(parts[4], &n)
+		if ev, _ := in["event"].(string); ev != "COMMENT" {
+			if pr := f.prs[n]; pr != nil {
+				if u, _ := pr["user"].(map[string]any); u != nil && u["login"] == login {
+					w.WriteHeader(422)
+					send(map[string]any{"message": "Unprocessable Entity", "errors": []any{"Can not approve your own pull request"}})
+					return
+				}
+			}
+		}
 		id := f.id()
 		rv := map[string]any{"id": id, "html_url": fmt.Sprintf("https://github.test/review/%d", id), "state": map[string]string{"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}[in["event"].(string)],
 			"body": in["body"], "commit_id": in["commit_id"], "user": user, "submitted_at": "2026-10-05T10:00:00Z"}
@@ -483,7 +639,16 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		send(map[string]any{"name": parts[2], "full_name": parts[1] + "/" + parts[2], "private": true, "permissions": ps})
+		full := parts[1] + "/" + parts[2]
+		id := RepoID(full)
+		if x, ok := f.repoIDs[strings.ToLower(full)]; ok {
+			id = x
+		}
+		if nf, ok := f.renamed[strings.ToLower(full)]; ok {
+			full = nf
+		}
+		name := full[strings.Index(full, "/")+1:]
+		send(map[string]any{"id": id, "name": name, "full_name": full, "private": true, "permissions": ps})
 	case (r.Method == "PATCH" || r.Method == "DELETE") && len(parts) == 6 && (parts[3] == "pulls" || parts[3] == "issues") && parts[4] == "comments":
 		var id int64
 		fmt.Sscan(parts[5], &id)

@@ -1,27 +1,34 @@
 /// <reference lib="webworker" />
-import { createHighlighter, type Highlighter, type BundledLanguage } from "shiki";
+import { createHighlighterCore, type HighlighterCore } from "shiki/core";
+import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
+import { bundledLanguages } from "shiki/langs";
+import { bundledThemes } from "shiki/themes";
 
 // Highlighting runs here so scrolling a huge diff never blocks the main thread.
 // Each hunk is tokenized as two contiguous blocks (old side, new side) so multi-line
 // constructs like block comments and template strings colour correctly.
+// The JavaScript regex engine avoids downloading and compiling Oniguruma's WASM build
+// (about 620 KB) before the first line can be coloured; grammars still load on demand.
 
 type Req = { id: number; lang: string; lines: { k: string; t: string }[] };
 export type Token = { c?: string; t: string };
 type Res = { id: number; tokens: Token[][] | null };
 
-let hl: Promise<Highlighter> | null = null;
+let hl: Promise<HighlighterCore> | null = null;
 const loaded = new Set<string>();
 const THEME = "github-dark";
 
 function highlighter() {
-  hl ??= createHighlighter({ themes: [THEME], langs: [] });
+  hl ??= createHighlighterCore({ themes: [bundledThemes[THEME]()], langs: [], engine: createJavaScriptRegexEngine({ forgiving: true }) });
   return hl;
 }
 
-async function ensureLang(h: Highlighter, lang: string) {
+async function ensureLang(h: HighlighterCore, lang: string) {
   if (loaded.has(lang)) return true;
+  const grammar = bundledLanguages[lang as keyof typeof bundledLanguages];
+  if (!grammar) return false;
   try {
-    await h.loadLanguage(lang as BundledLanguage);
+    await h.loadLanguage(grammar());
     loaded.add(lang);
     return true;
   } catch {
@@ -29,8 +36,8 @@ async function ensureLang(h: Highlighter, lang: string) {
   }
 }
 
-function tokenize(h: Highlighter, lang: string, text: string): Token[][] {
-  return h.codeToTokens(text, { lang: lang as BundledLanguage, theme: THEME }).tokens.map((line) =>
+function tokenize(h: HighlighterCore, lang: string, text: string): Token[][] {
+  return h.codeToTokens(text, { lang, theme: THEME }).tokens.map((line) =>
     line.map((t) => ({ c: t.color, t: t.content })),
   );
 }

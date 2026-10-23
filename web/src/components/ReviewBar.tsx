@@ -1,26 +1,31 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { api, type Check, type Comment, type PR, type Status } from "../lib/api";
+import { api, owns, type Check, type Comment, type PR, type Status } from "../lib/api";
 
 // Merge-readiness in the header: reviewers, CI, blockers, and the review/merge actions.
-export function ReviewBar({ pr, me, comments }: { pr: PR; me: string; comments: Comment[] }) {
+export function ReviewBar({ pr, me, comments }: { pr: PR; me: number; comments: Comment[] }) {
   const status = useQuery({ queryKey: ["status", pr.id], queryFn: () => api.status(pr.id), refetchInterval: (q) => (q.state.data?.checkSummary.pending ? 15_000 : false) });
   const [open, setOpen] = useState<"review" | "checks" | "merge" | null>(null);
-  const pending = comments.filter((c) => c.pending && c.author === me).length;
+  const pending = comments.filter((c) => c.pending && owns(me, c.authorId)).length;
   const st = status.data;
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(null);
+    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(null);
     document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", key);
+    };
   }, [open]);
 
   return (
     <div className="review-bar" ref={ref}>
       {st && <Reviewers st={st} />}
       {st && st.checkSummary.total > 0 && (
-        <button className={`checks-pill ${checkTone(st)}`} onClick={() => setOpen(open === "checks" ? null : "checks")}>
+        <button className={`checks-pill ${checkTone(st)}`} aria-expanded={open === "checks"} onClick={() => setOpen(open === "checks" ? null : "checks")}>
           {checkIcon(st)} {st.checkSummary.passed}/{st.checkSummary.total} checks
           {st.checkSummary.failed > 0 && ` · ${st.checkSummary.failed} failing`}
           {st.checkSummary.pending > 0 && ` · ${st.checkSummary.pending} running`}
@@ -28,13 +33,13 @@ export function ReviewBar({ pr, me, comments }: { pr: PR; me: string; comments: 
       )}
       {st && st.unresolved > 0 && <span className="muted small">{st.unresolved} unresolved</span>}
       {pr.state === "open" && (
-        <button className={pending ? "primary" : ""} onClick={() => setOpen(open === "review" ? null : "review")}>
-          {pr.author === me ? "Comment" : "Review"}
+        <button className={pending ? "primary" : ""} aria-expanded={open === "review"} onClick={() => setOpen(open === "review" ? null : "review")}>
+          {owns(me, pr.authorId) ? "Comment" : "Review"}
           {pending > 0 && <span className="badge">{pending}</span>}
         </button>
       )}
       {pr.state === "open" && pr.githubNumber > 0 && (
-        <button className={st?.canMerge && !st.blockers.length ? "merge-btn" : ""} onClick={() => setOpen(open === "merge" ? null : "merge")}>
+        <button className={st?.canMerge && !st.blockers.length ? "merge-btn" : ""} aria-expanded={open === "merge"} onClick={() => setOpen(open === "merge" ? null : "merge")}>
           {st?.autoMerge?.enabled ? "Auto-merge on ⏱" : "Merge…"}
         </button>
       )}
@@ -50,8 +55,8 @@ function Reviewers({ st }: { st: Status }) {
   if (!st.reviewers.length) return <span className="muted small">No reviews yet</span>;
   return (
     <div className="reviewers">
-      {st.reviewers.map((r) => (
-        <span key={r.user} className={`reviewer rv-${r.state.toLowerCase()} ${r.stale ? "stale" : ""}`} title={`${r.state.replace("_", " ").toLowerCase()}${r.stale ? " on an older push" : ""}`}>
+      {st.reviewers.map((r, i) => (
+        <span key={r.authorId ? `user:${r.authorId}` : `external:${i}`} className={`reviewer rv-${r.state.toLowerCase()} ${r.stale ? "stale" : ""}`} title={`${r.state.replace("_", " ").toLowerCase()}${r.stale ? " on an older push" : ""}`}>
           {r.state === "APPROVED" ? "✓" : r.state === "CHANGES_REQUESTED" ? "✕" : "💬"} {r.user}
         </span>
       ))}
@@ -90,10 +95,10 @@ function ChecksPopover({ checks, error }: { checks: Check[]; error?: string }) {
 const ok = (c: Check) => ["success", "neutral", "skipped"].includes(c.conclusion);
 const rank = (c: Check) => (c.status !== "completed" ? 1 : ok(c) ? 2 : 0);
 
-function ReviewPopover({ pr, me, pending, onDone }: { pr: PR; me: string; pending: number; onDone: () => void }) {
+function ReviewPopover({ pr, me, pending, onDone }: { pr: PR; me: number; pending: number; onDone: () => void }) {
   const qc = useQueryClient();
   const [body, setBody] = useState("");
-  const own = pr.author === me;
+  const own = owns(me, pr.authorId);
   const [event, setEvent] = useState<"COMMENT" | "APPROVE" | "REQUEST_CHANGES">("COMMENT");
   const submit = useMutation({
     mutationFn: () => api.submitReview(pr.id, event, body),
@@ -122,10 +127,10 @@ function ReviewPopover({ pr, me, pending, onDone }: { pr: PR; me: string; pendin
       </label>
       <div className="row-end">
         <span className="muted small spacer">
-          {pending} pending comment{pending === 1 ? "" : "s"} will be posted{pr.githubNumber ? " to GitHub" : ""}
+          {pending} pending comment{pending === 1 ? "" : "s"} will be published{pr.githubNumber ? "; saved in Unbottle at once, then copied to GitHub" : ""}
         </span>
         <button className="primary" disabled={submit.isPending} onClick={() => submit.mutate()}>
-          Submit review
+          {submit.isPending ? "Submitting…" : "Submit review"}
         </button>
       </div>
       {submit.error && <p className="warn small">{submit.error.message}</p>}
@@ -205,7 +210,12 @@ function MergePopover({ pr, st, onDone }: { pr: PR; st: Status; onDone: () => vo
           {st.blockers.length ? "Merge anyway" : "Merge"}
         </button>
       </div>
-      {!st.canMerge && <p className="muted small">GitHub won't accept a merge right now.</p>}
+      {!st.canMerge && <p className="muted small">{st.mergeError ? `GitHub's merge state is unknown right now (${st.mergeError}).` : "GitHub won't accept a merge right now."}</p>}
+      {st.syncPending + st.syncBlocked > 0 && (
+        <p className="muted small">
+          {st.syncPending + st.syncBlocked} review change{st.syncPending + st.syncBlocked === 1 ? " is" : "s are"} saved in Unbottle but not on GitHub yet; GitHub's merge rules don't count {st.syncPending + st.syncBlocked === 1 ? "it" : "them"} until synced.
+        </p>
+      )}
       {merge.error && <p className="warn small">{merge.error.message}</p>}
       {update.error && <p className="warn small">{update.error.message}</p>}
     </div>

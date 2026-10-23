@@ -3,12 +3,16 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gitx"
 )
@@ -19,6 +23,7 @@ type PR struct {
 	Title        string        `json:"title"`
 	Body         string        `json:"body"`
 	Author       string        `json:"author"`
+	AuthorID     int64         `json:"authorId,omitempty"` // stable local account; 0 for unowned imports
 	BaseRef      string        `json:"baseRef"`
 	HeadRef      string        `json:"headRef"`
 	BaseSHA      string        `json:"baseSha"`
@@ -35,6 +40,7 @@ type PR struct {
 	Commits      []gitx.Commit `json:"commits,omitempty"`
 	LastReviewed string        `json:"lastReviewed,omitempty"`
 	Meta         gh.Meta       `json:"meta"`
+	Sync         *PRSync       `json:"sync,omitempty"`
 }
 
 type PRStats struct {
@@ -51,12 +57,12 @@ type Revision struct {
 	SeenAt  string `json:"seenAt"`
 }
 
-const prCols = `p.id, r.name, p.title, p.body, p.author, p.base_ref, p.head_ref, p.base_sha, p.head_sha, p.merge_base, p.state, p.draft, p.github_number, p.github_url, p.created_at, p.updated_at, p.meta`
+const prCols = `p.id, r.name, p.title, p.body, p.author, p.base_ref, p.head_ref, p.base_sha, p.head_sha, p.merge_base, p.state, p.draft, p.github_number, p.github_url, p.created_at, p.updated_at, p.meta, p.author_id`
 
 func scanPR(sc interface{ Scan(...any) error }) (PR, error) {
 	var p PR
 	var meta string
-	err := sc.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &meta)
+	err := sc.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &meta, &p.AuthorID)
 	p.Meta = parseMeta(meta)
 	return p, err
 }
@@ -69,7 +75,7 @@ func (s *Server) loadPR(ctx context.Context, id int64) (PR, Repo, error) {
 	if err != nil {
 		return p, Repo{}, err
 	}
-	repo, err := s.loadRepo(ctx, "name=?", p.Repo)
+	repo, err := s.loadRepo(ctx, "id=(SELECT repo_id FROM prs WHERE id=?)", id)
 	return p, repo, err
 }
 
@@ -130,12 +136,16 @@ func (s *Server) listPRsFor(ctx context.Context, state, repoName string) ([]PR, 
 	if err != nil {
 		return nil, err
 	}
+	caller, _ := auth.FromContext(ctx)
+	if caller == nil {
+		return []PR{}, nil
+	}
 	q := `SELECT ` + prCols + `, p.repo_id,
-		(SELECT COUNT(*) FROM comments c WHERE c.pr_id=p.id),
+		(SELECT COUNT(*) FROM comments c WHERE c.pr_id=p.id AND (c.pending=0 OR c.author_id=?)),
 		(SELECT COUNT(*) FROM media m WHERE m.pr_id=p.id)
 		FROM prs p JOIN repos r ON r.id=p.repo_id`
-	var args []any
-	var where []string
+	args := []any{caller.User.ID, caller.Tenant.ID}
+	where := []string{"r.tenant_id=?"}
 	if state != "" && state != "all" {
 		where = append(where, "p.state=?")
 		args = append(args, state)
@@ -144,9 +154,7 @@ func (s *Server) listPRsFor(ctx context.Context, state, repoName string) ([]PR, 
 		where = append(where, "r.name=?")
 		args = append(args, repoName)
 	}
-	if len(where) > 0 {
-		q += " WHERE " + strings.Join(where, " AND ")
-	}
+	q += " WHERE " + strings.Join(where, " AND ")
 	q += " ORDER BY p.updated_at DESC LIMIT 500"
 	rows, err := s.DB.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -159,11 +167,11 @@ func (s *Server) listPRsFor(ctx context.Context, state, repoName string) ([]PR, 
 		var repoID int64
 		var meta string
 		st := &PRStats{}
-		if err := rows.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &meta, &repoID, &st.Comments, &st.Media); err != nil {
+		if err := rows.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &meta, &p.AuthorID, &repoID, &st.Comments, &st.Media); err != nil {
 			return nil, err
 		}
 		p.Meta = parseMeta(meta)
-		if readable != nil && !readable[repoID] {
+		if !readable[repoID] {
 			continue
 		}
 		p.Stats = st
@@ -202,7 +210,7 @@ func (s *Server) createPRFor(ctx context.Context, in createPRIn) (PR, error) {
 	if in.Repo == "" || in.HeadRef == "" || strings.TrimSpace(in.Title) == "" {
 		return PR{}, errf(400, "repo, title and headRef are required")
 	}
-	repo, err := s.loadRepo(ctx, "name=?", in.Repo)
+	repo, err := s.repoNamed(ctx, in.Repo)
 	if err != nil {
 		return PR{}, errf(404, "repo %q not found", in.Repo)
 	}
@@ -212,20 +220,50 @@ func (s *Server) createPRFor(ctx context.Context, in createPRIn) (PR, error) {
 	if in.BaseRef == "" {
 		in.BaseRef = "main"
 	}
-	if err := s.fetch(ctx, repo); err != nil {
-		return PR{}, err
+	user := userOf(ctx)
+	for _, r := range in.Reviewers {
+		if strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(r), "@"), user) {
+			return PR{}, errf(422, "you can't request your own review")
+		}
+	}
+	if in.Publish && (repo.GitHubOwner == "" || !s.githubConfigured()) {
+		return PR{}, errf(400, "repo %s is not linked to GitHub", repo.Name)
 	}
 	m, err := s.mirror(repo)
 	if err != nil {
 		return PR{}, err
 	}
+	// Fetch to see the newest branches. If the remote can't be reached, the mirror's copy
+	// is good enough when it already has both branches.
+	var ferr error
+	if repo.GitHubOwner != "" && s.ghDown() {
+		ferr = errors.New("GitHub is unreachable")
+	} else {
+		fctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		ferr = s.fetch(fctx, repo)
+		cancel()
+	}
 	for _, ref := range []string{in.BaseRef, in.HeadRef} {
 		if _, err := m.ResolveRef(ctx, ref); err != nil {
+			if ferr != nil {
+				return PR{}, errf(502, "branch %q isn't in Unbottle's copy of %s and fetching failed: %v", ref, repo.Name, ferr)
+			}
 			return PR{}, errf(400, "branch %q not found; push it first", ref)
 		}
 	}
-	res, err := s.DB.ExecContext(ctx, `INSERT INTO prs(repo_id, title, body, author, base_ref, head_ref) VALUES(?,?,?,?,?,?)`,
-		repo.ID, in.Title, in.Body, userOf(ctx), in.BaseRef, in.HeadRef)
+	// Reviewers, assignees and labels are Unbottle state from the start; publishing copies
+	// them to GitHub.
+	meta := gh.Meta{Reviewers: []string{}, TeamReviewers: []string{}, Assignees: []string{}, Labels: []gh.Label{}, Draft: in.Draft, BaseRef: in.BaseRef}
+	users, teams := splitTeams(in.Reviewers)
+	meta.Reviewers = append(meta.Reviewers, users...)
+	meta.TeamReviewers = append(meta.TeamReviewers, teams...)
+	meta.Assignees = append(meta.Assignees, in.Assignees...)
+	for _, l := range in.Labels {
+		meta.Labels = append(meta.Labels, gh.Label{Name: l})
+	}
+	mb, _ := json.Marshal(meta)
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO prs(repo_id, title, body, author, author_id, base_ref, head_ref, draft, meta, sync_key) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		repo.ID, in.Title, in.Body, user, userIDOf(ctx), in.BaseRef, in.HeadRef, in.Draft, string(mb), newSyncKey())
 	if err != nil {
 		return PR{}, err
 	}
@@ -235,10 +273,7 @@ func (s *Server) createPRFor(ctx context.Context, in createPRIn) (PR, error) {
 	}
 	if in.Publish {
 		if err := s.publish(ctx, id, in.Draft); err != nil {
-			return PR{}, errf(502, "PR saved in Unbottle (id %d) but GitHub publish failed: %v", id, err)
-		}
-		if err := s.applyInitialMeta(ctx, id, in.Reviewers, in.Assignees, in.Labels); err != nil {
-			return PR{}, errf(502, "PR opened, but setting reviewers/labels failed: %v", err)
+			return PR{}, err
 		}
 	}
 	p, _, err := s.loadPR(ctx, id)
@@ -270,7 +305,7 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request) error {
 		p.Revisions = append(p.Revisions, rv)
 	}
 	rows.Close()
-	s.DB.QueryRowContext(r.Context(), `SELECT head_sha FROM reviews WHERE pr_id=? AND user=?`, p.ID, s.user(r)).Scan(&p.LastReviewed)
+	s.DB.QueryRowContext(r.Context(), `SELECT head_sha FROM reviews WHERE pr_id=? AND user_id=?`, p.ID, userIDOf(r.Context())).Scan(&p.LastReviewed)
 	if p.MergeBase != "" && p.HeadSHA != "" {
 		if m, err := s.mirror(repo); err == nil {
 			p.Commits, _ = m.Log(r.Context(), p.MergeBase, p.HeadSHA)
@@ -279,9 +314,14 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request) error {
 			p.Stats = &PRStats{Files: len(d.Files), Adds: d.Adds, Dels: d.Dels}
 		}
 	}
+	if st, err := s.prSync(r.Context(), p, repo); err == nil {
+		p.Sync = &st
+	}
 	return ok(w, p)
 }
 
+// updatePR changes the title, description or state in Unbottle; the GitHub PR follows
+// through the sync queue.
 func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) error {
 	p, repo, err := s.prFromPath(r)
 	if err != nil {
@@ -295,7 +335,12 @@ func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &in); err != nil {
 		return err
 	}
+	ctx := r.Context()
+	before := p
 	if in.Title != nil {
+		if strings.TrimSpace(*in.Title) == "" {
+			return errf(400, "title can't be empty")
+		}
 		p.Title = *in.Title
 	}
 	if in.Body != nil {
@@ -308,23 +353,93 @@ func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) error {
 		if p.State == "merged" {
 			return errf(409, "PR is already merged")
 		}
-		if *in.State != p.State {
-			if err := s.setPRState(r.Context(), p, repo, *in.State); err != nil {
-				return errf(502, "GitHub: %v", err)
-			}
-		}
 		p.State = *in.State
 	}
-	if _, err := s.DB.ExecContext(r.Context(), `UPDATE prs SET title=?, body=?, state=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, p.Title, p.Body, p.State, p.ID); err != nil {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	s.syncGitHubBody(r.Context(), p.ID)
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE prs SET title=?, body=?, state=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, p.Title, p.Body, p.State, p.ID); err != nil {
+		return err
+	}
+	queued := false
+	if s.mirrored(ctx, tx, p, repo) {
+		var title *string
+		if p.Title != before.Title {
+			title = &p.Title
+		}
+		if title != nil || p.Body != before.Body {
+			if err := queueText(ctx, tx, p.ID, userOf(ctx), userIDOf(ctx), title, p.Body != before.Body); err != nil {
+				return err
+			}
+			queued = true
+		}
+		if p.State != before.State {
+			if _, err := enqueue(ctx, tx, newJob{Kind: jobPRState, PRID: p.ID, Entity: fmt.Sprintf("pr:%d", p.ID), Actor: userOf(ctx),
+				Payload: statePayload{p.State}, Keys: []jobKey{subj(fmt.Sprintf("pr:%d:state", p.ID))}}); err != nil {
+				return err
+			}
+			queued = true
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if queued {
+		s.afterEnqueue(p.ID)
+	}
 	s.Events.Publish(Event{Type: "pr", PR: p.ID})
-	p, _, err = s.loadPR(r.Context(), p.ID)
+	p, _, err = s.loadPR(ctx, p.ID)
 	if err != nil {
 		return err
 	}
 	return ok(w, p)
+}
+
+// queueText asks for the GitHub PR's title and/or managed description block to be brought up
+// to date. A queued request is extended rather than duplicated: it renders the latest
+// Unbottle state when it runs.
+func queueText(ctx context.Context, tx execer, prID int64, actor string, actorID int64, title *string, body bool) error {
+	entity := fmt.Sprintf("pr:%d", prID)
+	if jid, payload := queuedJob(ctx, tx, jobPRText, entity, actorID); jid > 0 {
+		var pl textPayload
+		json.Unmarshal([]byte(payload), &pl)
+		if title != nil {
+			pl.Title = title
+		}
+		pl.Body = pl.Body || body
+		b, _ := json.Marshal(pl)
+		_, err := tx.ExecContext(ctx, `UPDATE sync_jobs SET payload=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, string(b), jid)
+		return err
+	}
+	_, err := enqueue(ctx, tx, newJob{Kind: jobPRText, PRID: prID, Entity: entity, Actor: actor, ActorID: actorID, Payload: textPayload{Title: title, Body: body},
+		Keys: []jobKey{subj(fmt.Sprintf("pr:%d:text", prID))}})
+	return err
+}
+
+// queueBodySync refreshes the GitHub PR's managed block (walkthrough outline, video link)
+// after Unbottle content changed, acting as actor.
+func (s *Server) queueBodySync(ctx context.Context, prID int64, actor string, actorID int64) {
+	p, repo, err := s.loadPR(ctx, prID)
+	if err != nil || actorID == 0 {
+		return
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	if !s.mirrored(ctx, tx, p, repo) {
+		return
+	}
+	if err := queueText(ctx, tx, prID, actor, actorID, nil, true); err != nil {
+		slog.Warn("queue GitHub description update", "pr", prID, "err", err)
+		return
+	}
+	if tx.Commit() == nil {
+		s.afterEnqueue(prID)
+	}
 }
 
 func (s *Server) refreshPR(w http.ResponseWriter, r *http.Request) error {
@@ -334,7 +449,7 @@ func (s *Server) refreshPR(w http.ResponseWriter, r *http.Request) error {
 	}
 	changed, err := s.refresh(r.Context(), p.ID, true)
 	if err != nil {
-		return err
+		return errf(502, "couldn't fetch the latest pushes (%v); Unbottle still shows head %.7s", err, p.HeadSHA)
 	}
 	return ok(w, map[string]bool{"changed": changed})
 }
@@ -415,59 +530,47 @@ func (s *Server) publishPR(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, p)
 }
 
-// publish opens the GitHub PR (or updates its body). GitHub gets a compact summary plus a
-// link back; the full walkthrough and media stay in Unbottle.
+// publish queues opening the PR on GitHub (or updating its description when it is already
+// there), as the caller. GitHub gets a compact summary plus a link back; the walkthrough and
+// media stay in Unbottle. Repeated requests while publication is pending are no-ops.
 func (s *Server) publish(ctx context.Context, id int64, draft bool) error {
 	p, repo, err := s.loadPR(ctx, id)
 	if err != nil {
 		return err
 	}
-	if !s.hasGH(ctx, repo) {
-		return errf(400, "no GitHub token configured")
-	}
 	if repo.GitHubOwner == "" {
 		return errf(400, "repo %s is not linked to GitHub", repo.Name)
 	}
-	if p.GitHubNumber > 0 {
-		return s.syncGitHubBody(ctx, id)
+	if !s.githubConfigured() {
+		return errf(400, "no GitHub token configured")
 	}
-	body := gh.MergeBody("", s.githubBlock(ctx, p))
-	gp, err := s.ghc(ctx, repo).CreatePR(ctx, repo.GitHubOwner, repo.GitHubRepo, p.Title, body, p.BaseRef, p.HeadRef, draft)
+	user := userOf(ctx)
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if _, err = s.DB.ExecContext(ctx, `UPDATE prs SET github_number=?, github_url=?, draft=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, gp.Number, gp.URL, gp.Draft, id); err != nil {
+	defer tx.Rollback()
+	switch {
+	case p.GitHubNumber > 0:
+		if err := queueText(ctx, tx, id, user, userIDOf(ctx), nil, true); err != nil {
+			return err
+		}
+	case hasOpenJob(ctx, tx, fmt.Sprintf("pr:%d", id), jobPRPublish):
+		return nil
+	default:
+		if _, err := tx.ExecContext(ctx, `UPDATE prs SET draft=?, sync_key=CASE WHEN sync_key='' THEN ? ELSE sync_key END WHERE id=?`, draft, newSyncKey(), id); err != nil {
+			return err
+		}
+		if _, err := enqueue(ctx, tx, newJob{Kind: jobPRPublish, PRID: id, Entity: fmt.Sprintf("pr:%d", id), Actor: user,
+			Payload: publishPayload{Draft: draft}, Keys: []jobKey{subj(fmt.Sprintf("pr:%d", id))}}); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
-	// Comments written before publishing are mirrored now so GitHub has the full discussion.
-	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM comments WHERE pr_id=? AND pending=0 AND github_id=0 ORDER BY id`, id)
-	if err != nil {
-		return err
-	}
-	var ids []int64
-	for rows.Next() {
-		var cid int64
-		rows.Scan(&cid)
-		ids = append(ids, cid)
-	}
-	rows.Close()
-	p.GitHubNumber = gp.Number
-	for _, cid := range ids {
-		s.pushComment(ctx, p, repo, cid)
-	}
+	s.afterEnqueue(id)
 	return nil
-}
-
-func (s *Server) syncGitHubBody(ctx context.Context, id int64) error {
-	p, repo, err := s.loadPR(ctx, id)
-	if err != nil || !s.hasGH(ctx, repo) || p.GitHubNumber == 0 {
-		return err
-	}
-	cur, err := s.ghc(ctx, repo).GetPR(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
-	if err != nil {
-		return err
-	}
-	return s.ghc(ctx, repo).UpdateBody(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, gh.MergeBody(cur.Body, s.githubBlock(ctx, p)))
 }
 
 func (s *Server) githubBlock(ctx context.Context, p PR) string {
@@ -500,7 +603,10 @@ func (s *Server) githubBlock(ctx context.Context, p PR) string {
 		b.WriteString("\n")
 	}
 	fmt.Fprintf(&b, "**[Review in Unbottle →](%s)**\n", link)
-	fmt.Fprintf(&b, "<!-- unbottle:meta {\"id\":%d} -->", p.ID)
+	var key string
+	s.DB.QueryRowContext(ctx, `SELECT sync_key FROM prs WHERE id=?`, p.ID).Scan(&key)
+	marker, _ := json.Marshal(map[string]any{"id": p.ID, "key": key})
+	fmt.Fprintf(&b, "<!-- unbottle:meta %s -->", marker)
 	return b.String()
 }
 
@@ -524,32 +630,3 @@ func firstNonEmpty(a ...string) string {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
-
-func (s *Server) applyInitialMeta(ctx context.Context, id int64, reviewers, assignees, labels []string) error {
-	p, repo, err := s.loadPR(ctx, id)
-	if err != nil {
-		return err
-	}
-	c := s.ghc(ctx, repo)
-	if c == nil || p.GitHubNumber == 0 {
-		return nil
-	}
-	o, n, num := repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber
-	if users, teams := splitTeams(reviewers); len(users)+len(teams) > 0 {
-		if err := c.RequestReviewers(ctx, o, n, num, users, teams); err != nil {
-			return err
-		}
-	}
-	if len(assignees) > 0 {
-		if err := c.AddAssignees(ctx, o, n, num, assignees); err != nil {
-			return err
-		}
-	}
-	if len(labels) > 0 {
-		if err := c.SetLabels(ctx, o, n, num, labels); err != nil {
-			return err
-		}
-	}
-	_, err = s.refreshMeta(ctx, p, repo)
-	return err
-}

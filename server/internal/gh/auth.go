@@ -89,10 +89,17 @@ func (o *OAuth) token(ctx context.Context, form url.Values) (Token, error) {
 		ErrorDescription      string `json:"error_description"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&res); err != nil {
-		return Token{}, fmt.Errorf("token endpoint: %s: %w", resp.Status, err)
+		code := resp.StatusCode
+		if code < 400 {
+			code = http.StatusBadGateway // unreadable answer: treat like an outage, not a refusal
+		}
+		return Token{}, &HTTPError{Status: code, Message: "token endpoint: " + err.Error()}
 	}
 	if res.Error != "" {
-		return Token{}, fmt.Errorf("github oauth: %s: %s", res.Error, res.ErrorDescription)
+		return Token{}, &OAuthError{Code: res.Error, Description: res.ErrorDescription}
+	}
+	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+		return Token{}, &HTTPError{Status: resp.StatusCode, Message: "token endpoint unavailable"}
 	}
 	if res.AccessToken == "" {
 		return Token{}, errors.New("github oauth: no access token returned")

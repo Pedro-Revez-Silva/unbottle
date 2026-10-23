@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -40,6 +41,24 @@ const usage = `Usage:
   unbottle-server                 run the server (configured with UNBOTTLE_* environment variables)
   unbottle-server backup <path>   write a consistent snapshot of $UNBOTTLE_DATA_DIR/unbottle.db to <path>
   unbottle-server healthcheck     exit 0 if the local server answers /healthz (for container health checks)
+  unbottle-server prepare-recovery --confirm-restored-copy
+                                  require fresh provider checks on a stopped restored copy; retain native grants
+  unbottle-server tenants         list tenants and the repositories in each (operator, offline)
+  unbottle-server adopt-repo --repo <name> --to <tenant> --confirm-owner "<statement>" [--from legacy|local]
+                                  move a quarantined legacy (or dev-mode) repository into a tenant (stop the server first)
+  unbottle-server claim-account --github-id <n> --workos-user user_… --confirm-owner "<statement>"
+                                  give a WorkOS user the pre-WorkOS account holding a GitHub account
+  unbottle-server bind-github-repo --repo <name> --tenant <slug> --github-repo-id <n> --confirm-owner "<statement>"
+                                    [--github-owner <o> --github-name <r>]
+                                  record (or correct) which GitHub repository a repository is
+  unbottle-server audit [--tenant <slug>] [--limit N]
+                                  print the audit log, newest first
+  unbottle-server audit export --out <file> (--tenant <slug> | --all) [--since T] [--until T]
+                                  write a private, verified audit archive (never overwrites)
+  unbottle-server audit verify --archive <file>
+                                  verify the archive format, scope, ordering and checksum
+  unbottle-server audit prune --archive <file> (--tenant <slug> | --all) [--retention-days N] [--apply]
+                                  verify archived rows and prune expired entries offline (dry run by default)
 `
 
 func main() {
@@ -51,6 +70,18 @@ func main() {
 			err = backup(context.Background(), os.Args[2:])
 		case "healthcheck":
 			err = healthcheck(env("UNBOTTLE_ADDR", "127.0.0.1:7420"))
+		case "prepare-recovery":
+			err = prepareRecovery(context.Background(), os.Args[2:])
+		case "tenants":
+			err = listTenants(context.Background())
+		case "adopt-repo":
+			err = adoptRepo(context.Background(), os.Args[2:])
+		case "audit":
+			err = printAudit(context.Background(), os.Args[2:])
+		case "claim-account":
+			err = claimAccount(context.Background(), os.Args[2:])
+		case "bind-github-repo":
+			err = bindGitHubRepo(context.Background(), os.Args[2:])
 		case "help", "-h", "-help", "--help":
 			fmt.Print(usage)
 			return
@@ -76,8 +107,17 @@ func run() error {
 
 	dataDir := env("UNBOTTLE_DATA_DIR", "./data")
 	addr := env("UNBOTTLE_ADDR", "127.0.0.1:7420")
+	mode, err := resolveMode(addr)
+	if err != nil {
+		return err
+	}
+	// Hosted data (source mirrors, the database) is readable by the service user only.
+	perm := os.FileMode(0o755)
+	if mode == auth.ModeWorkOS {
+		perm = 0o700
+	}
 	for _, d := range []string{dataDir, filepath.Join(dataDir, "mirrors"), filepath.Join(dataDir, "work")} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+		if err := os.MkdirAll(d, perm); err != nil {
 			return err
 		}
 	}
@@ -95,13 +135,22 @@ func run() error {
 		WebhookSecret: os.Getenv("UNBOTTLE_WEBHOOK_SECRET"),
 		Events:        api.NewHub(),
 	}
+	if srv.AccessGrace, err = accessLease(); err != nil {
+		return err
+	}
+	if srv.PullInterval, err = duration("UNBOTTLE_SYNC_PULL_INTERVAL", api.DefaultPullInterval); err != nil {
+		return err
+	}
+	if srv.PullInterval == 0 {
+		srv.PullInterval = -1 // explicitly disabled: webhooks and manual sync only
+	}
 
-	// Without GitHub sign-in, Unbottle only runs in single-user mode on loopback. On a public
-	// address it serves just /setup and health checks until sign-in is configured.
+	// Without a sign-in mode, Unbottle only runs single-user on loopback. On a public address
+	// it serves just /setup and health checks until sign-in is configured.
 	signIn := os.Getenv("UNBOTTLE_GITHUB_CLIENT_ID") != ""
-	setupOnly := !signIn && !isLoopback(addr)
+	setupOnly := mode == ""
 	if !setupOnly {
-		if err := configureAuth(ctx, srv, database, addr); err != nil {
+		if err := configureAuth(ctx, srv, database, mode, dataDir); err != nil {
 			return err
 		}
 	}
@@ -184,6 +233,14 @@ func run() error {
 		mux.Handle("/", spa(env("UNBOTTLE_WEB_DIR", "./web/dist")))
 	}
 
+	if !setupOnly {
+		// Review actions are saved locally and copied to GitHub by these workers; jobs left
+		// running by a previous process are resumed (and reconciled) first.
+		srv.StartSync(ctx, 3)
+		srv.Auth.StartReconciler(ctx)
+		slog.Info("GitHub sync running", "mode", mode, "access_lease", srv.AccessGrace, "identity_lease", srv.Auth.IdentityLease, "pull_interval", srv.PullInterval)
+	}
+
 	hs := &http.Server{Addr: addr, Handler: logx.Middleware(mux, logPath), ReadHeaderTimeout: 10 * time.Second}
 	drained := make(chan struct{})
 	go func() {
@@ -198,11 +255,26 @@ func run() error {
 		return err
 	}
 	<-drained
+	// In-flight sync jobs are bounded; anything interrupted is resumed on the next start.
+	srv.WaitSync()
 	if srv.Media != nil {
 		// Interrupted jobs stay "processing" and resume on the next start.
 		srv.Media.Wait()
 	}
 	return nil
+}
+
+// duration reads a Go duration (e.g. 168h, 10m) from the environment.
+func duration(k string, def time.Duration) (time.Duration, error) {
+	v := os.Getenv(k)
+	if v == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("%s: want a duration such as 168h or 10m, got %q", k, v)
+	}
+	return d, nil
 }
 
 // backup snapshots the database with VACUUM INTO; it is safe while the server runs.
@@ -242,28 +314,133 @@ func healthcheck(addr string) error {
 	return nil
 }
 
-// configureAuth picks one of three modes:
-//   - GitHub sign-in (UNBOTTLE_GITHUB_CLIENT_ID/SECRET + UNBOTTLE_SECRET): every user acts as
-//     themselves; background work uses the GitHub App (UNBOTTLE_GITHUB_APP_ID + key) or
-//     UNBOTTLE_GITHUB_BOT_TOKEN.
-//   - Single-user dev mode: no sign-in, one token (GITHUB_TOKEN or `gh auth token`).
-//     Only allowed on a loopback address.
-//   - Local-only: no GitHub at all.
-func configureAuth(ctx context.Context, srv *api.Server, database *sql.DB, addr string) error {
+// resolveMode decides how people sign in, failing closed on partial or conflicting
+// configuration. "" means setup-only (nothing configured, public address).
+//   - workos: the secure hosted, multi-tenant mode (WorkOS AuthKit + linked GitHub accounts).
+//   - github-compat: the older GitHub sign-in with one tenant; on a public address it must be
+//     chosen explicitly.
+//   - dev: one local user, loopback only.
+func resolveMode(addr string) (auth.Mode, error) {
+	anyWorkOS := false
+	for _, kv := range os.Environ() {
+		if k, v, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "UNBOTTLE_WORKOS_") && v != "" {
+			anyWorkOS = true
+		}
+	}
+	gitHub := os.Getenv("UNBOTTLE_GITHUB_CLIENT_ID") != ""
+	switch m := auth.Mode(os.Getenv("UNBOTTLE_AUTH_MODE")); m {
+	case auth.ModeWorkOS:
+		return m, nil
+	case auth.ModeGitHub:
+		if anyWorkOS {
+			return "", errors.New("UNBOTTLE_AUTH_MODE=github-compat conflicts with UNBOTTLE_WORKOS_* settings; remove one")
+		}
+		if !gitHub {
+			return "", errors.New("UNBOTTLE_AUTH_MODE=github-compat needs UNBOTTLE_GITHUB_CLIENT_ID and UNBOTTLE_GITHUB_CLIENT_SECRET")
+		}
+		return m, nil
+	case auth.ModeDev:
+		if !isLoopback(addr) {
+			return "", fmt.Errorf("UNBOTTLE_AUTH_MODE=dev only listens on a loopback address, not %s", addr)
+		}
+		if anyWorkOS || gitHub {
+			return "", errors.New("UNBOTTLE_AUTH_MODE=dev conflicts with configured WorkOS or GitHub sign-in")
+		}
+		return m, nil
+	case "":
+		switch {
+		case anyWorkOS:
+			return auth.ModeWorkOS, nil
+		case gitHub && isLoopback(addr):
+			return auth.ModeGitHub, nil
+		case gitHub:
+			return "", errors.New("GitHub-only sign-in is a compatibility mode, not the secure hosted mode: configure WorkOS (UNBOTTLE_AUTH_MODE=workos), " +
+				"or set UNBOTTLE_AUTH_MODE=github-compat to run it on a public address deliberately (see docs/security.md)")
+		case isLoopback(addr):
+			return auth.ModeDev, nil
+		}
+		return "", nil
+	default:
+		return "", fmt.Errorf("UNBOTTLE_AUTH_MODE: want workos, github-compat or dev, got %q", m)
+	}
+}
+
+// secretEnv reads NAME, or the file named by NAME_FILE.
+func secretEnv(name string) (string, error) {
+	v := os.Getenv(name)
+	f := os.Getenv(name + "_FILE")
+	switch {
+	case v != "" && f != "":
+		return "", fmt.Errorf("set %s or %s_FILE, not both", name, name)
+	case f != "":
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return "", fmt.Errorf("%s_FILE: %w", name, err)
+		}
+		return strings.TrimSpace(string(b)), nil
+	}
+	return v, nil
+}
+
+// accessLease is the GitHub outage lease (UNBOTTLE_ACCESS_LEASE, formerly
+// UNBOTTLE_ACCESS_GRACE). 0 disables it: access GitHub can't confirm is refused at once.
+func accessLease() (time.Duration, error) {
+	name := "UNBOTTLE_ACCESS_LEASE"
+	if os.Getenv(name) == "" && os.Getenv("UNBOTTLE_ACCESS_GRACE") != "" {
+		name = "UNBOTTLE_ACCESS_GRACE"
+		slog.Warn("UNBOTTLE_ACCESS_GRACE is deprecated; use UNBOTTLE_ACCESS_LEASE")
+	}
+	d, err := duration(name, api.DefaultAccessGrace)
+	if err != nil {
+		return 0, err
+	}
+	if os.Getenv(name) != "" && d == 0 {
+		return -1, nil
+	}
+	return d, nil
+}
+
+// configureAuth sets up the chosen mode. Background work (fetches, webhooks, discovery)
+// uses the GitHub App (UNBOTTLE_GITHUB_APP_ID + key) or UNBOTTLE_GITHUB_BOT_TOKEN; it
+// never decides what a person may see.
+func configureAuth(ctx context.Context, srv *api.Server, database *sql.DB, mode auth.Mode, dataDir string) error {
 	apiURL := os.Getenv("UNBOTTLE_GITHUB_API_URL")
 	clientID := os.Getenv("UNBOTTLE_GITHUB_CLIENT_ID")
 
-	if clientID == "" {
+	if mode == auth.ModeDev {
 		a, _ := auth.New(database, strings.Repeat("dev", 11))
+		a.Mode = auth.ModeDev
 		srv.Auth = a
-		a.DevUser = auth.User{Login: "local"}
+		login := "local"
+		defer func() {
+			if err := a.EnsureDevUser(ctx, login); err != nil {
+				slog.Error("dev user", "err", err)
+			}
+		}()
 		if token := githubToken(); token != "" {
 			c, err := gh.New(ctx, token, apiURL)
-			if err != nil {
+			loginFile := filepath.Join(dataDir, "github-login")
+			switch {
+			case err == nil:
+				os.WriteFile(loginFile, []byte(c.Login), 0o600)
+			case gh.Classify(err).Retry:
+				// GitHub is unreachable: keep acting as the last known login, so local work
+				// stays attributed to the same person and queues for GitHub.
+				b, rerr := os.ReadFile(loginFile)
+				if rerr != nil || strings.TrimSpace(string(b)) == "" {
+					slog.Warn("GitHub unreachable and no previous login known; running local-only", "err", err)
+					return nil
+				}
+				if c, err = gh.NewWithToken(token, apiURL); err != nil {
+					return err
+				}
+				c.Login = strings.TrimSpace(string(b))
+				slog.Warn("GitHub unreachable at start-up; using the last known login", "github", c.Login, "err", err)
+			default:
 				slog.Warn("GitHub disabled", "err", err)
 				return nil
 			}
-			a.DevUser = auth.User{Login: c.Login}
+			login = c.Login
 			a.DevClient = c
 			srv.Bot = api.BotFromToken(c)
 			slog.Info("single-user dev mode", "github", c.Login)
@@ -277,13 +454,36 @@ func configureAuth(ctx context.Context, srv *api.Server, database *sql.DB, addr 
 	if err != nil {
 		return err
 	}
-	a.OAuth = &gh.OAuth{ClientID: clientID, ClientSecret: os.Getenv("UNBOTTLE_GITHUB_CLIENT_SECRET"), WebURL: os.Getenv("UNBOTTLE_GITHUB_WEB_URL")}
-	if a.OAuth.ClientSecret == "" {
-		return errors.New("UNBOTTLE_GITHUB_CLIENT_SECRET is required with UNBOTTLE_GITHUB_CLIENT_ID")
-	}
+	a.Mode = mode
 	a.APIURL = apiURL
 	a.PublicURL = srv.PublicURL
+	if a.SessionTTL, err = duration("UNBOTTLE_SESSION_TTL", 0); err != nil {
+		return err
+	}
+	if a.TokenTTL, err = duration("UNBOTTLE_API_TOKEN_TTL", auth.DefaultTokenTTL); err != nil {
+		return err
+	}
+	if a.TokenTTL <= 0 {
+		return errors.New("UNBOTTLE_API_TOKEN_TTL must be positive: API tokens always expire")
+	}
+	if clientID != "" {
+		a.OAuth = &gh.OAuth{ClientID: clientID, ClientSecret: os.Getenv("UNBOTTLE_GITHUB_CLIENT_SECRET"), WebURL: os.Getenv("UNBOTTLE_GITHUB_WEB_URL")}
+		if a.OAuth.ClientSecret == "" {
+			return errors.New("UNBOTTLE_GITHUB_CLIENT_SECRET is required with UNBOTTLE_GITHUB_CLIENT_ID")
+		}
+	}
 	srv.Auth = a
+
+	if mode == auth.ModeWorkOS {
+		if err := configureWorkOS(ctx, a); err != nil {
+			return err
+		}
+		if a.OAuth == nil {
+			slog.Warn("UNBOTTLE_GITHUB_CLIENT_ID is not set: people can sign in, but can't link GitHub accounts, so GitHub-backed repositories stay inaccessible")
+		}
+	} else {
+		slog.Warn("running the GitHub sign-in compatibility mode: one tenant, GitHub as identity; use UNBOTTLE_AUTH_MODE=workos for the secure hosted mode")
+	}
 
 	switch {
 	case os.Getenv("UNBOTTLE_GITHUB_APP_ID") != "":
@@ -302,18 +502,84 @@ func configureAuth(ctx context.Context, srv *api.Server, database *sql.DB, addr 
 			return err
 		}
 		srv.Bot = api.BotFromApp(&gh.App{ID: appID, Key: key, APIURL: apiURL}, apiURL)
-		slog.Info("GitHub sign-in enabled; background work uses the GitHub App", "app", appID)
+		slog.Info("background GitHub work uses the GitHub App", "app", appID)
 	case os.Getenv("UNBOTTLE_GITHUB_BOT_TOKEN") != "":
 		c, err := gh.New(ctx, os.Getenv("UNBOTTLE_GITHUB_BOT_TOKEN"), apiURL)
+		if err != nil && gh.Classify(err).Retry {
+			// Don't refuse to start during a GitHub outage; the token is checked on use.
+			slog.Warn("GitHub unreachable at start-up; bot token not verified", "err", err)
+			c, err = gh.NewWithToken(os.Getenv("UNBOTTLE_GITHUB_BOT_TOKEN"), apiURL)
+		}
 		if err != nil {
 			return fmt.Errorf("UNBOTTLE_GITHUB_BOT_TOKEN: %w", err)
 		}
 		srv.Bot = api.BotFromToken(c)
-		slog.Info("GitHub sign-in enabled; background work uses a bot token", "bot", c.Login)
+		slog.Info("background GitHub work uses a bot token", "bot", c.Login)
 	default:
-		slog.Warn("GitHub sign-in enabled without an App or bot token: webhooks and background fetches of private repos will fail")
+		slog.Warn("no GitHub App or bot token: webhooks and background fetches of private repos will fail")
 	}
 	return nil
+}
+
+// configureWorkOS requires a complete WorkOS configuration: there is no fallback to a
+// weaker mode.
+func configureWorkOS(ctx context.Context, a *auth.Service) error {
+	key, err := secretEnv("UNBOTTLE_WORKOS_API_KEY")
+	if err != nil {
+		return err
+	}
+	hook, err := secretEnv("UNBOTTLE_WORKOS_WEBHOOK_SECRET")
+	if err != nil {
+		return err
+	}
+	cfg := auth.WorkOSConfig{APIKey: key, ClientID: os.Getenv("UNBOTTLE_WORKOS_CLIENT_ID"), BaseURL: os.Getenv("UNBOTTLE_WORKOS_BASE_URL"),
+		Issuer: os.Getenv("UNBOTTLE_WORKOS_ISSUER"), WebhookSecret: hook}
+	var missing []string
+	if cfg.APIKey == "" {
+		missing = append(missing, "UNBOTTLE_WORKOS_API_KEY")
+	}
+	if cfg.ClientID == "" {
+		missing = append(missing, "UNBOTTLE_WORKOS_CLIENT_ID")
+	}
+	if os.Getenv("UNBOTTLE_WORKOS_TENANTS") == "" {
+		missing = append(missing, "UNBOTTLE_WORKOS_TENANTS")
+	}
+	if !strings.HasPrefix(a.PublicURL, "https://") && !isLoopbackURL(a.PublicURL) {
+		missing = append(missing, "an https:// UNBOTTLE_PUBLIC_URL")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("WorkOS mode is incomplete; set %s (see docs/security.md)", strings.Join(missing, ", "))
+	}
+	bindings, err := auth.ParseTenantBindings(os.Getenv("UNBOTTLE_WORKOS_TENANTS"))
+	if err != nil {
+		return fmt.Errorf("UNBOTTLE_WORKOS_TENANTS: %w", err)
+	}
+	if a.WorkOS, err = auth.NewWorkOS(cfg); err != nil {
+		return err
+	}
+	if a.IdentityLease, err = duration("UNBOTTLE_IDENTITY_LEASE", auth.DefaultIdentityLease); err != nil {
+		return err
+	}
+	if a.IdentityRecheck, err = duration("UNBOTTLE_IDENTITY_RECHECK", auth.DefaultIdentityRecheck); err != nil {
+		return err
+	}
+	if a.IdentityRecheck <= 0 {
+		return errors.New("UNBOTTLE_IDENTITY_RECHECK must be positive")
+	}
+	a.AllowImpersonation = os.Getenv("UNBOTTLE_WORKOS_ALLOW_IMPERSONATION") == "true"
+	if err := a.ConfigureTenants(ctx, bindings); err != nil {
+		return err
+	}
+	if hook == "" {
+		slog.Warn("UNBOTTLE_WORKOS_WEBHOOK_SECRET is not set: WorkOS changes are picked up by polling only (every identity recheck interval)")
+	}
+	slog.Info("WorkOS sign-in enabled", "tenants", len(bindings), "identity_lease", a.IdentityLease, "identity_recheck", a.IdentityRecheck)
+	return nil
+}
+
+func isLoopbackURL(u string) bool {
+	p, err := url.Parse(u)
+	return err == nil && p.Hostname() != "" && isLoopback(net.JoinHostPort(p.Hostname(), "0"))
 }
 
 func isLoopback(addr string) bool {

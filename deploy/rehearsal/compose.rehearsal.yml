@@ -1,0 +1,63 @@
+# Rehearsal overlay for deploy/compose.yml (the production file is used unchanged):
+#   docker compose -p <project> -f deploy/compose.yml -f deploy/rehearsal/compose.rehearsal.yml --env-file <generated> ...
+# Adds a local-CA TLS proxy (Caddy), points WorkOS and GitHub at the fixtures network, mounts
+# a synthetic git source, and labels everything for cleanup. No WorkOS or GitHub credentials.
+services:
+  unbottle:
+    environment:
+      UNBOTTLE_WORKOS_BASE_URL: ${UNBOTTLE_WORKOS_BASE_URL:-}
+    volumes:
+      - ${REHEARSAL_SECRETS_DIR:?}:/run/secrets/unbottle:ro
+      - fixture-source:/fixture/source:ro
+    networks: [default, fixtures]
+    labels:
+      io.unbottle.rehearsal: ${REHEARSAL_RUN:?}
+
+  minio:
+    labels:
+      io.unbottle.rehearsal: ${REHEARSAL_RUN}
+
+  litestream:
+    labels:
+      io.unbottle.rehearsal: ${REHEARSAL_RUN}
+
+  proxy:
+    image: ${CADDY_IMAGE:-caddy:2.10.2-alpine}
+    command: [caddy, run, --config, /certs/Caddyfile, --adapter, caddyfile]
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    # The caddy binary carries the cap_net_bind_service file capability; exec fails unless
+    # it is in the bounding set. It listens on an unprivileged port and runs as nobody.
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/data:uid=65534,gid=65534,mode=0700", "/config:uid=65534,gid=65534,mode=0700"]
+    environment:
+      SITE_HOST: ${SITE_HOST:?}
+      PROXY_PORT: ${PROXY_PORT:?}
+      XDG_DATA_HOME: /data
+      XDG_CONFIG_HOME: /config
+    ports: ["127.0.0.1:${PROXY_PORT}:${PROXY_PORT}"]
+    volumes:
+      # rehearse.py copies deploy/rehearsal/Caddyfile next to the throwaway certificate
+      # (readable by the proxy's uid; the run's 0700 scratch directory keeps others out).
+      - ${REHEARSAL_CERT_DIR:?}:/certs:ro
+    depends_on: [unbottle]
+    labels:
+      io.unbottle.rehearsal: ${REHEARSAL_RUN}
+
+networks:
+  fixtures:
+    external: true
+    name: ${FX_NETWORK:?}
+
+volumes:
+  fixture-source:
+    external: true
+    name: ${FIXTURE_SOURCE_VOLUME:?}
+  unbottle-data:
+    labels:
+      io.unbottle.rehearsal: ${REHEARSAL_RUN}
+  minio-data:
+    labels:
+      io.unbottle.rehearsal: ${REHEARSAL_RUN}

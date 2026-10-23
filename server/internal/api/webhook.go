@@ -1,13 +1,12 @@
 package api
 
 import (
-	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 )
 
@@ -40,6 +39,7 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) error {
 	var ev struct {
 		Action     string `json:"action"`
 		Repository struct {
+			ID    int64  `json:"id"`
 			Name  string `json:"name"`
 			Owner struct {
 				Login string `json:"login"`
@@ -56,32 +56,45 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) error {
 	if err := json.Unmarshal(body, &ev); err != nil {
 		return errf(400, "invalid payload")
 	}
-	repo, err := s.loadRepo(r.Context(), "github_owner=? COLLATE NOCASE AND github_repo=? COLLATE NOCASE", ev.Repository.Owner.Login, ev.Repository.Name)
+	// Matched by GitHub's immutable repository ID, not the (reusable) owner/name.
+	repo, err := s.loadRepo(r.Context(), "github_repo_id=? AND github_repo_id>0 AND identity_conflict=''", ev.Repository.ID)
 	if err != nil {
 		return ok(w, map[string]string{"status": "ignored: repo not registered"})
 	}
 	kind := r.Header.Get("X-GitHub-Event")
-	// Respond quickly; GitHub times out after 10s and fetches can take longer.
-	go s.handleEvent(context.Background(), repo, kind, ev.PullRequest, ev.Issue)
-	return writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued", "event": kind})
-}
-
-func (s *Server) handleEvent(ctx context.Context, repo Repo, kind string, pr *struct {
-	Number int `json:"number"`
-}, issue *struct {
-	Number      int       `json:"number"`
-	PullRequest *struct{} `json:"pull_request"`
-}) {
-	log := slog.With("repo", repo.Name, "event", kind)
+	ctx := r.Context()
+	// The work is recorded durably and done by the reconciler, so GitHub gets a quick answer
+	// and nothing is lost if Unbottle restarts before handling it.
 	switch kind {
 	case "push":
-		if err := s.fetch(ctx, repo); err != nil {
-			log.Error("fetch", "err", err)
-			return
+		if err := s.noteInbound(ctx, fmt.Sprintf("fetch:%d", repo.ID), repo.ID, 0); err != nil {
+			return err
 		}
+	case "pull_request", "pull_request_review_comment", "issue_comment", "pull_request_review", "pull_request_review_thread":
+		n := 0
+		if ev.PullRequest != nil {
+			n = ev.PullRequest.Number
+		} else if ev.Issue != nil && ev.Issue.PullRequest != nil {
+			n = ev.Issue.Number
+		}
+		if n == 0 {
+			return ok(w, map[string]string{"status": "ignored"})
+		}
+		if kind != "pull_request" {
+			// Discussion on a PR Unbottle doesn't track isn't imported by itself.
+			var id int64
+			if s.DB.QueryRowContext(ctx, `SELECT id FROM prs WHERE repo_id=? AND github_number=?`, repo.ID, n).Scan(&id) != nil {
+				return ok(w, map[string]string{"status": "ignored: PR not tracked"})
+			}
+		}
+		if err := s.noteInbound(ctx, fmt.Sprintf("pr:%d:%d", repo.ID, n), repo.ID, n); err != nil {
+			return err
+		}
+	case "check_run", "check_suite", "status":
+		s.checks.invalidate("")
 		rows, err := s.DB.QueryContext(ctx, `SELECT id FROM prs WHERE repo_id=? AND state='open'`, repo.ID)
 		if err != nil {
-			return
+			return err
 		}
 		var ids []int64
 		for rows.Next() {
@@ -91,67 +104,10 @@ func (s *Server) handleEvent(ctx context.Context, repo Repo, kind string, pr *st
 		}
 		rows.Close()
 		for _, id := range ids {
-			if _, err := s.refresh(ctx, id, false); err != nil {
-				log.Warn("refresh", "pr", id, "err", err)
-			}
-		}
-	case "pull_request":
-		if pr == nil || !s.hasGH(ctx, repo) {
-			return
-		}
-		gp, err := s.ghc(ctx, repo).GetPR(ctx, repo.GitHubOwner, repo.GitHubRepo, pr.Number)
-		if err != nil {
-			log.Error("get PR", "err", err)
-			return
-		}
-		if err := s.fetch(ctx, repo); err != nil {
-			log.Error("fetch", "err", err)
-			return
-		}
-		id, _, err := s.upsertGitHubPR(ctx, repo, gp)
-		if err != nil {
-			log.Error("upsert PR", "err", err)
-			return
-		}
-		s.refresh(ctx, id, false)
-		s.Events.Publish(Event{Type: "pr", PR: id})
-	case "check_run", "check_suite", "status":
-		s.checks.invalidate("")
-		rows, err := s.DB.QueryContext(ctx, `SELECT id FROM prs WHERE repo_id=? AND state='open'`, repo.ID)
-		if err != nil {
-			return
-		}
-		for rows.Next() {
-			var id int64
-			rows.Scan(&id)
 			s.Events.Publish(Event{Type: "status", PR: id})
 		}
-		rows.Close()
-	case "pull_request_review_comment", "issue_comment", "pull_request_review", "pull_request_review_thread":
-		n := 0
-		if pr != nil {
-			n = pr.Number
-		} else if issue != nil && issue.PullRequest != nil {
-			n = issue.Number
-		}
-		if n == 0 {
-			return
-		}
-		var id int64
-		if err := s.DB.QueryRowContext(ctx, `SELECT id FROM prs WHERE repo_id=? AND github_number=?`, repo.ID, n).Scan(&id); err != nil {
-			return
-		}
-		p, _, err := s.loadPR(ctx, id)
-		if err != nil {
-			return
-		}
-		if _, err := s.pullComments(ctx, p, repo); err != nil {
-			log.Error("pull comments", "err", err)
-		}
-		if kind == "pull_request_review" {
-			if _, err := s.pullReviews(ctx, p, repo); err != nil {
-				log.Error("pull reviews", "err", err)
-			}
-		}
+	default:
+		return ok(w, map[string]string{"status": "ignored", "event": kind})
 	}
+	return writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued", "event": kind})
 }

@@ -1,8 +1,10 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	_ "embed"
+	"errors"
 	"fmt"
 
 	_ "modernc.org/sqlite"
@@ -10,6 +12,18 @@ import (
 
 //go:embed schema.sql
 var schema string
+
+//go:embed migrations/010_tenancy.sql
+var migration10 string
+
+//go:embed migrations/011_identity_ordering.sql
+var migration11 string
+
+//go:embed migrations/012_local_identity_authority.sql
+var migration12 string
+
+//go:embed migrations/013_audit_retention.sql
+var migration13 string
 
 // migrations run in order after the baseline schema; user_version records how many
 // have been applied. Append only, never edit an applied entry.
@@ -117,10 +131,91 @@ var migrations = []string{
 	   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 	 );
 	 CREATE INDEX IF NOT EXISTS walkthrough_proposals_pr ON walkthrough_proposals(pr_id);`,
+	// 8: Unbottle owns review state; GitHub is updated asynchronously. Each accepted action
+	// writes a sync job in the same transaction. Jobs sharing a key run in order; subject
+	// keys name what a job changes (for per-entity status and inbound protection).
+	// sync_key is the hidden marker tying a GitHub copy back to its Unbottle object.
+	// repo_access persists positive permission checks so sessions survive GitHub outages.
+	`CREATE TABLE IF NOT EXISTS sync_jobs (
+	   id           INTEGER PRIMARY KEY,
+	   kind         TEXT NOT NULL,
+	   pr_id        INTEGER NOT NULL REFERENCES prs(id) ON DELETE CASCADE,
+	   entity       TEXT NOT NULL DEFAULT '',
+	   actor        TEXT NOT NULL,
+	   payload      TEXT NOT NULL DEFAULT '{}',
+	   state        TEXT NOT NULL DEFAULT 'queued', -- queued | running | done | blocked | cancelled
+	   phase        TEXT NOT NULL DEFAULT '',       -- sent: a create may have reached GitHub
+	   attempts     INTEGER NOT NULL DEFAULT 0,
+	   run_after    INTEGER NOT NULL DEFAULT 0,     -- unix ms
+	   lease_until  INTEGER NOT NULL DEFAULT 0,     -- unix ms
+	   last_error   TEXT NOT NULL DEFAULT '',
+	   block_reason TEXT NOT NULL DEFAULT '',       -- auth | denied | rejected | conflict
+	   created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+	   updated_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+	   done_at      TEXT NOT NULL DEFAULT ''
+	 );
+	 CREATE INDEX IF NOT EXISTS sync_jobs_open ON sync_jobs(state, run_after);
+	 CREATE INDEX IF NOT EXISTS sync_jobs_pr ON sync_jobs(pr_id, state);
+	 CREATE TABLE IF NOT EXISTS sync_job_keys (
+	   job_id  INTEGER NOT NULL REFERENCES sync_jobs(id) ON DELETE CASCADE,
+	   key     TEXT NOT NULL,
+	   subject INTEGER NOT NULL DEFAULT 1,
+	   PRIMARY KEY (job_id, key)
+	 );
+	 CREATE INDEX IF NOT EXISTS sync_job_keys_key ON sync_job_keys(key, job_id);
+	 ALTER TABLE comments ADD COLUMN sync_key TEXT NOT NULL DEFAULT '';
+	 ALTER TABLE comments ADD COLUMN review_id INTEGER NOT NULL DEFAULT 0;
+	 CREATE INDEX IF NOT EXISTS comments_sync_key ON comments(sync_key) WHERE sync_key <> '';
+	 ALTER TABLE pr_reviews ADD COLUMN sync_key TEXT NOT NULL DEFAULT '';
+	 ALTER TABLE prs ADD COLUMN sync_key TEXT NOT NULL DEFAULT '';
+	 CREATE TABLE IF NOT EXISTS pr_sync (
+	   pr_id        INTEGER PRIMARY KEY REFERENCES prs(id) ON DELETE CASCADE,
+	   pulled_at    TEXT NOT NULL DEFAULT '',
+	   attempted_at TEXT NOT NULL DEFAULT '',
+	   error        TEXT NOT NULL DEFAULT ''
+	 );
+	 CREATE TABLE IF NOT EXISTS inbound_tasks (
+	   key        TEXT PRIMARY KEY,               -- fetch:<repo id> | pr:<repo id>:<number>
+	   repo_id    INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+	   number     INTEGER NOT NULL DEFAULT 0,
+	   due_at     INTEGER NOT NULL,               -- unix ms
+	   attempts   INTEGER NOT NULL DEFAULT 0,
+	   last_error TEXT NOT NULL DEFAULT ''
+	 );
+	 CREATE TABLE IF NOT EXISTS repo_access (
+	   user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	   repo        TEXT NOT NULL,                  -- lower-case owner/name
+	   perm        INTEGER NOT NULL,
+	   verified_at INTEGER NOT NULL,               -- unix ms of the last positive check
+	   PRIMARY KEY (user_id, repo)
+	 );`,
+	// 9: periodic discovery of a linked repository's open PRs (webhooks can be missed).
+	// Retry backoff lives in inbound_tasks; this keeps when GitHub was last listed.
+	// sync_jobs.state gains 'held': saved for a linked PR that isn't on GitHub yet, released
+	// in order when it is published.
+	`CREATE TABLE IF NOT EXISTS repo_sync (
+	   repo_id      INTEGER PRIMARY KEY REFERENCES repos(id) ON DELETE CASCADE,
+	   listed_at    TEXT NOT NULL DEFAULT '',
+	   attempted_at TEXT NOT NULL DEFAULT '',
+	   error        TEXT NOT NULL DEFAULT ''
+	 );`,
+	// 10: tenancy and identity; see migrations/010_tenancy.sql.
+	migration10,
+	// 11: unique mirror storage, membership versions, numeric GitHub authorship; see
+	// migrations/011_identity_ordering.sql.
+	migration11,
+	// 12: review state by local user ID, repository grant management and the GitHub
+	// transport actor; see migrations/012_local_identity_authority.sql.
+	migration12,
+	// 13: audit archive identity and prune ledger; see migrations/013_audit_retention.sql.
+	migration13,
 }
 
 func Open(path string) (*sql.DB, error) {
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)", path)
+	// Transactions take the write lock when they begin (_txlock=immediate): a transaction
+	// that reads and then writes can't fail mid-way because another writer (e.g. a sync
+	// worker) committed in between; it waits its turn under busy_timeout instead.
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_txlock=immediate", path)
 	d, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -142,14 +237,40 @@ func migrate(d *sql.DB) error {
 	if err := d.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
 		return err
 	}
+	if v >= len(migrations) {
+		return nil
+	}
+	// A migration that rebuilds a table must not cascade deletes into its children, so
+	// migrations run with foreign key enforcement off on one connection (it can't change
+	// inside a transaction), and foreign_key_check must pass before each commits.
+	ctx := context.Background()
+	conn, err := d.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys=OFF`); err != nil {
+		return err
+	}
+	defer conn.ExecContext(ctx, `PRAGMA foreign_keys=ON`)
 	for i := v; i < len(migrations); i++ {
-		tx, err := d.Begin()
+		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
 		if _, err := tx.Exec(migrations[i]); err != nil {
 			tx.Rollback()
 			return fmt.Errorf("migration %d: %w", i+1, err)
+		}
+		var table, parent string
+		var rowid, fkid sql.NullInt64
+		switch err := tx.QueryRow(`PRAGMA foreign_key_check`).Scan(&table, &rowid, &parent, &fkid); {
+		case err == nil:
+			tx.Rollback()
+			return fmt.Errorf("migration %d: foreign key violation in %s row %d (references %s)", i+1, table, rowid.Int64, parent)
+		case !errors.Is(err, sql.ErrNoRows):
+			tx.Rollback()
+			return fmt.Errorf("migration %d: foreign key check: %w", i+1, err)
 		}
 		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, i+1)); err != nil {
 			tx.Rollback()

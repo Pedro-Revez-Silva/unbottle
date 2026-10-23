@@ -106,7 +106,7 @@ func TestTranscribePipeline(t *testing.T) {
 		id, _ := res.LastInsertId()
 		return id
 	}
-	database.Exec(`INSERT INTO repos(id, name, source) VALUES(1, 'r', '/nonexistent')`)
+	database.Exec(`INSERT INTO repos(id, tenant_id, name, source) VALUES(1, 3, 'r', '/nonexistent')`)
 	database.Exec(`INSERT INTO prs(id, repo_id, title, base_ref, head_ref) VALUES(1, 1, 't', 'main', 'feat')`)
 	withAudio, silent := video("talk.mp4", true), video("silent.mp4", false)
 
@@ -190,7 +190,7 @@ func TestShutdownResumes(t *testing.T) {
 	if err := st.PutFile(ctx, "prs/1/talk.mp4", src, "video/mp4"); err != nil {
 		t.Fatal(err)
 	}
-	database.Exec(`INSERT INTO repos(id, name, source) VALUES(1, 'r', '/nonexistent')`)
+	database.Exec(`INSERT INTO repos(id, tenant_id, name, source) VALUES(1, 3, 'r', '/nonexistent')`)
 	database.Exec(`INSERT INTO prs(id, repo_id, title, base_ref, head_ref) VALUES(1, 1, 't', 'main', 'feat')`)
 	res, err := database.Exec(`INSERT INTO media(pr_id, kind, title, object_key, status) VALUES(1, 'video', 'talk', 'prs/1/talk.mp4', 'processing')`)
 	if err != nil {

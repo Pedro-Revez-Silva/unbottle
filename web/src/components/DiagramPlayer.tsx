@@ -3,10 +3,13 @@ import type { DiagramStep } from "../lib/api";
 import type { Focus } from "./DiffView";
 
 // Mermaid is large; load it only when a diagram is shown.
+// Mermaid 12 defaults every diagram to the ELK layout, a further ~1.5 MB download and a
+// slower layout pass. Default to dagre (Mermaid's classic layout); a diagram can still ask
+// for ELK with %%{init: {"layout": "elk"}}%% or frontmatter, which loads it on demand.
 let mermaidP: Promise<typeof import("mermaid").default> | null = null;
 function loadMermaid() {
   mermaidP ??= import("mermaid").then((m) => {
-    m.default.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict", fontFamily: "inherit" });
+    m.default.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict", fontFamily: "inherit", layout: "dagre" });
     return m.default;
   });
   return mermaidP;

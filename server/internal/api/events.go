@@ -13,30 +13,43 @@ import (
 type Hub struct {
 	mu   sync.Mutex
 	subs map[chan []byte]*sub
-	// User resolves the subscriber identity, so private events (draft comments) reach only their author.
-	User func(*http.Request) string
-	// CanSee reports whether the subscriber may learn about a PR; events for PRs in repos
-	// they can't read are dropped. Nil allows everything.
+	// User resolves the subscriber's stable user key, so private events (draft comments)
+	// reach only their author. Tenant resolves the subscriber's tenant.
+	User   func(*http.Request) string
+	Tenant func(*http.Request) int64
+	// CanSee reports whether the subscriber may learn about a PR; events for PRs they can't
+	// read are dropped. It is evaluated per event, so revoked access stops events at once.
 	CanSee func(r *http.Request) func(prID int64) bool
+	// Alive re-authenticates a long-lived stream; when it fails the stream ends, so a
+	// revoked session or membership can't keep listening.
+	Alive func(*http.Request) bool
+	// Recheck is how often Alive runs (default 30s).
+	Recheck time.Duration
 }
 
 type sub struct {
-	user string
-	see  func(int64) bool
+	user   string
+	tenant int64
+	see    func(int64) bool
 }
 
 func NewHub() *Hub { return &Hub{subs: map[chan []byte]*sub{}} }
 
 type Event struct {
-	Type string `json:"type"` // pr | comments | media | walkthrough | repos
-	PR   int64  `json:"pr,omitempty"`
+	Type   string `json:"type"` // pr | comments | media | walkthrough | repos | sync
+	PR     int64  `json:"pr,omitempty"`
+	Tenant int64  `json:"-"` // for events without a PR: only this tenant's subscribers
 }
 
 func (h *Hub) Publish(e Event) {
 	h.send(e, "")
 }
 
+// PublishTo sends e to one user's streams only (user is a stable user key, see userKey).
 func (h *Hub) PublishTo(user string, e Event) {
+	if user == "" {
+		return
+	}
 	h.send(e, user)
 }
 
@@ -46,6 +59,13 @@ func (h *Hub) send(e Event, user string) {
 	defer h.mu.Unlock()
 	for ch, sb := range h.subs {
 		if user != "" && sb.user != user {
+			continue
+		}
+		if e.Tenant != 0 && sb.tenant != e.Tenant {
+			continue
+		}
+		if e.PR == 0 && e.Tenant == 0 && h.CanSee != nil {
+			// An event that names neither a PR nor a tenant could leak across tenants.
 			continue
 		}
 		if e.PR != 0 && sb.see != nil && !sb.see(e.PR) {
@@ -65,12 +85,15 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	ch := make(chan []byte, 32)
 	sb := &sub{}
 	if h.User != nil {
 		sb.user = h.User(r)
+	}
+	if h.Tenant != nil {
+		sb.tenant = h.Tenant(r)
 	}
 	if h.CanSee != nil {
 		sb.see = h.CanSee(r)
@@ -87,6 +110,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fl.Flush()
 	tick := time.NewTicker(25 * time.Second)
 	defer tick.Stop()
+	every := h.Recheck
+	if every <= 0 {
+		every = 30 * time.Second
+	}
+	recheck := time.NewTicker(every)
+	defer recheck.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
@@ -97,6 +126,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-tick.C:
 			fmt.Fprint(w, ": ping\n\n")
 			fl.Flush()
+		case <-recheck.C:
+			if h.Alive != nil && !h.Alive(r) {
+				fmt.Fprint(w, "event: signed-out\ndata: {}\n\n")
+				fl.Flush()
+				return
+			}
 		}
 	}
 }

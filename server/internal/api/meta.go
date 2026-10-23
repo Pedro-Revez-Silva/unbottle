@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -10,10 +11,13 @@ import (
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 )
 
+// storeMeta saves GitHub's view of a PR's metadata, unless a local change to it is still
+// waiting to reach GitHub (local intent wins until it has synced).
 func (s *Server) storeMeta(ctx context.Context, prID int64, m gh.Meta) {
 	b, _ := json.Marshal(m)
-	if _, err := s.DB.ExecContext(ctx, `UPDATE prs SET meta=?, draft=?, base_ref=CASE WHEN ?<>'' THEN ? ELSE base_ref END WHERE id=?`,
-		string(b), m.Draft, m.BaseRef, m.BaseRef, prID); err != nil {
+	if _, err := s.DB.ExecContext(ctx, `UPDATE prs SET meta=?, draft=?, base_ref=CASE WHEN ?<>'' THEN ? ELSE base_ref END WHERE id=?
+		AND NOT EXISTS (SELECT 1 FROM sync_jobs WHERE pr_id=prs.id AND kind IN (?,?) AND state IN `+openStates+`)`,
+		string(b), m.Draft, m.BaseRef, m.BaseRef, prID, jobPRMeta, jobPRPublish); err != nil {
 		slog.Warn("store PR meta", "pr", prID, "err", err)
 	}
 }
@@ -34,20 +38,6 @@ func parseMeta(raw string) gh.Meta {
 		m.Labels = []gh.Label{}
 	}
 	return m
-}
-
-// refreshMeta pulls reviewers, assignees, labels, draft and base from GitHub.
-func (s *Server) refreshMeta(ctx context.Context, p PR, repo Repo) (gh.Meta, error) {
-	c := s.ghc(ctx, repo)
-	if c == nil || p.GitHubNumber == 0 {
-		return p.Meta, nil
-	}
-	m, err := c.Meta(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
-	if err != nil {
-		return p.Meta, err
-	}
-	s.storeMeta(ctx, p.ID, m)
-	return m, nil
 }
 
 type metaIn struct {
@@ -76,47 +66,19 @@ func (s *Server) updateMeta(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, meta)
 }
 
-// updateMetaFor applies changes on GitHub as the caller, then re-reads GitHub's view so the
-// stored copy reflects what GitHub accepted (e.g. it ignores the author as a reviewer).
+// updateMetaFor changes reviewers, assignees, labels, draft and base in Unbottle and
+// queues the same change on GitHub as the caller. After it syncs, the stored copy is
+// replaced with what GitHub accepted. Rules Unbottle can check itself (e.g. the author
+// can't review their own PR) are enforced here; GitHub's other refusals show as a blocked
+// sync with its reason.
 func (s *Server) updateMetaFor(ctx context.Context, p PR, repo Repo, in metaIn) (gh.Meta, error) {
-	c := s.ghc(ctx, repo)
-	if c == nil || p.GitHubNumber == 0 {
-		return gh.Meta{}, errf(400, "open the PR on GitHub first")
-	}
-	o, n, num := repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber
-	users, teams := splitTeams(in.AddReviewers)
-	if len(users)+len(teams) > 0 {
-		if err := c.RequestReviewers(ctx, o, n, num, users, teams); err != nil {
-			return gh.Meta{}, errf(422, "request reviewers: %v", err)
+	for _, r := range in.AddReviewers {
+		if strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(r), "@"), p.Author) {
+			return gh.Meta{}, errf(422, "request reviewers: review cannot be requested from the pull request author")
 		}
 	}
-	users, teams = splitTeams(in.RemoveReviewers)
-	if len(users)+len(teams) > 0 {
-		if err := c.RemoveReviewers(ctx, o, n, num, users, teams); err != nil {
-			return gh.Meta{}, errf(422, "remove reviewers: %v", err)
-		}
-	}
-	if len(in.AddAssignees) > 0 {
-		if err := c.AddAssignees(ctx, o, n, num, in.AddAssignees); err != nil {
-			return gh.Meta{}, errf(422, "assign: %v", err)
-		}
-	}
-	if len(in.RemoveAssignees) > 0 {
-		if err := c.RemoveAssignees(ctx, o, n, num, in.RemoveAssignees); err != nil {
-			return gh.Meta{}, errf(422, "unassign: %v", err)
-		}
-	}
-	if in.Labels != nil {
-		if err := c.SetLabels(ctx, o, n, num, in.Labels); err != nil {
-			return gh.Meta{}, errf(422, "labels: %v", err)
-		}
-	}
-	if in.Draft != nil && *in.Draft != p.Draft {
-		if err := c.SetDraft(ctx, o, n, num, *in.Draft); err != nil {
-			return gh.Meta{}, errf(422, "draft: %v", err)
-		}
-	}
-	if in.BaseRef != "" && in.BaseRef != p.BaseRef {
+	baseChanged := in.BaseRef != "" && in.BaseRef != p.BaseRef
+	if baseChanged {
 		m, err := s.mirror(repo)
 		if err != nil {
 			return gh.Meta{}, err
@@ -124,21 +86,93 @@ func (s *Server) updateMetaFor(ctx context.Context, p PR, repo Repo, in metaIn) 
 		if _, err := m.ResolveRef(ctx, in.BaseRef); err != nil {
 			return gh.Meta{}, errf(400, "branch %q not found", in.BaseRef)
 		}
-		if err := c.SetBase(ctx, o, n, num, in.BaseRef); err != nil {
-			return gh.Meta{}, errf(422, "change base: %v", err)
+	} else {
+		in.BaseRef = ""
+	}
+	if in.Draft != nil && *in.Draft == p.Draft {
+		in.Draft = nil
+	}
+	m := p.Meta
+	users, teams := splitTeams(in.AddReviewers)
+	m.Reviewers = addFold(m.Reviewers, users...)
+	m.TeamReviewers = addFold(m.TeamReviewers, teams...)
+	users, teams = splitTeams(in.RemoveReviewers)
+	m.Reviewers = removeFold(m.Reviewers, users...)
+	m.TeamReviewers = removeFold(m.TeamReviewers, teams...)
+	m.Assignees = removeFold(addFold(m.Assignees, in.AddAssignees...), in.RemoveAssignees...)
+	if in.Labels != nil {
+		colors := map[string]string{}
+		for _, l := range m.Labels {
+			colors[strings.ToLower(l.Name)] = l.Color
+		}
+		m.Labels = []gh.Label{}
+		for _, l := range in.Labels {
+			m.Labels = append(m.Labels, gh.Label{Name: l, Color: colors[strings.ToLower(l)]})
 		}
 	}
-	meta, err := s.refreshMeta(ctx, p, repo)
+	m.Draft = p.Draft
+	if in.Draft != nil {
+		m.Draft = *in.Draft
+	}
+	m.BaseRef = p.BaseRef
+	if baseChanged {
+		m.BaseRef = in.BaseRef
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return gh.Meta{}, err
 	}
-	if in.BaseRef != "" {
+	defer tx.Rollback()
+	b, _ := json.Marshal(m)
+	if _, err := tx.ExecContext(ctx, `UPDATE prs SET meta=?, draft=?, base_ref=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, string(b), m.Draft, m.BaseRef, p.ID); err != nil {
+		return gh.Meta{}, err
+	}
+	queued := false
+	if s.mirrored(ctx, tx, p, repo) && !in.empty() {
+		if _, err := enqueue(ctx, tx, newJob{Kind: jobPRMeta, PRID: p.ID, Entity: fmt.Sprintf("pr:%d", p.ID), Actor: userOf(ctx), Payload: in,
+			Keys: []jobKey{subj(fmt.Sprintf("pr:%d:meta", p.ID))}}); err != nil {
+			return gh.Meta{}, err
+		}
+		queued = true
+	}
+	if err := tx.Commit(); err != nil {
+		return gh.Meta{}, err
+	}
+	if queued {
+		s.afterEnqueue(p.ID)
+	}
+	if baseChanged {
 		if _, err := s.refresh(ctx, p.ID, false); err != nil {
 			return gh.Meta{}, err
 		}
 	}
 	s.Events.Publish(Event{Type: "pr", PR: p.ID})
-	return meta, nil
+	return m, nil
+}
+
+func (in metaIn) empty() bool {
+	return len(in.AddReviewers)+len(in.RemoveReviewers)+len(in.AddAssignees)+len(in.RemoveAssignees) == 0 &&
+		in.Labels == nil && in.Draft == nil && in.BaseRef == ""
+}
+
+func addFold(xs []string, add ...string) []string {
+	out := append([]string{}, xs...)
+	for _, a := range add {
+		if a != "" && !containsFold(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func removeFold(xs []string, rm ...string) []string {
+	out := []string{}
+	for _, x := range xs {
+		if !containsFold(rm, x) {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 // Team reviewers are written as "org/slug" or "@org/slug", as on GitHub.

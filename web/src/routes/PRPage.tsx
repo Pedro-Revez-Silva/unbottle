@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useMemo, useRef, useState } from "react";
-import { api, type Proposal, type Range, type Section } from "../lib/api";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { ApiError, api, owns, type Proposal, type Range, type Section, type Walkthrough } from "../lib/api";
 import { useHunkLines } from "../lib/hunks";
-import { ago, markdown, short, useKey } from "../lib/util";
+import { ago, short, useKey, useMediaQuery, useStoredFlag } from "../lib/util";
+import { markdown } from "../lib/markdown";
+import { AccountMenu } from "../components/AppBar";
 import { CommentView, DiffView, type DiffViewHandle, type Focus } from "../components/DiffView";
 import { MediaPanel } from "../components/MediaPanel";
 import { WalkthroughEditor, draftFrom, type DraftSection } from "../components/WalkthroughEditor";
@@ -11,6 +13,7 @@ import { ReviewBar } from "../components/ReviewBar";
 import { StackBar } from "../components/StackBar";
 import { CommentProvider, useCommentActions, useCommentCtx } from "../lib/comments";
 import { LabelChip, MetaPanel } from "../components/MetaPanel";
+import { GitHubNotice, PRSyncIndicator, SyncBadge } from "../components/SyncStatus";
 
 export function PRPage({ id, since }: { id: number; since?: string }) {
   const qc = useQueryClient();
@@ -32,19 +35,36 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
 
   const [focus, setFocus] = useState<Focus | null>(null);
   const [activeSection, setActiveSection] = useState<string>("");
+  const [activeFile, setActiveFile] = useState<string | undefined>();
   const [editing, setEditing] = useState<DraftSection[] | null>(null);
   // A proposal being previewed, or the one the current edit started from (dismissed on save).
   const [previewId, setPreviewId] = useState<number | null>(null);
   const [editingFrom, setEditingFrom] = useState<number | null>(null);
   const [tab, setTab] = useState<"media" | "overview" | "conversation">("media");
-  const [optimisticViewed, setOptimisticViewed] = useState<Map<string, boolean>>(() => new Map());
+  // Viewed writes not yet confirmed, newest per hunk. Confirmed writes land in the walkthrough cache.
+  const [pendingViewed, setPendingViewed] = useState<Map<string, { seq: number; v: boolean }>>(() => new Map());
+  const [viewedError, setViewedError] = useState<string | null>(null);
+  const viewedQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const viewedSeq = useRef(0);
   const diffRef = useRef<DiffViewHandle>(null);
+  // The side panel is a column on wide screens (remembered) and a drawer on narrow ones.
+  const narrow = useMediaQuery("(max-width: 1100px)");
+  const [sideWide, setSideWide] = useStoredFlag("unbottle.sidePanel", true);
+  const [sideNarrow, setSideNarrow] = useState(false);
+  const sideOpen = narrow ? sideNarrow : sideWide;
+  const setSideOpen = (v: boolean) => (narrow ? setSideNarrow(v) : setSideWide(v));
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [help, setHelp] = useState(false);
+  const openTab = (t: typeof tab) => {
+    setTab(t);
+    setSideOpen(true);
+  };
 
   const viewed = useMemo(() => {
     const s = new Set(wt.data?.viewed ?? []);
-    optimisticViewed.forEach((v, k) => (v ? s.add(k) : s.delete(k)));
+    pendingViewed.forEach(({ v }, k) => (v ? s.add(k) : s.delete(k)));
     return s;
-  }, [wt.data, optimisticViewed]);
+  }, [wt.data, pendingViewed]);
 
   const previewing = since ? undefined : proposals.data?.find((x) => x.id === previewId);
   // While editing or previewing a proposal, the diff renders the draft so authors see that reading order.
@@ -65,10 +85,39 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editing, previewing, wt.data, manifest.data]);
 
-  const setViewedM = useMutation({
-    mutationFn: ({ ids, v }: { ids: string[]; v: boolean }) => api.setViewed(id, ids, v),
-    onMutate: ({ ids, v }) => setOptimisticViewed((m) => new Map([...m, ...ids.map((i) => [i, v] as const)])),
-  });
+  // Writes go out one at a time, so the server applies them in click order. A write that
+  // fails drops only its own pending entry, so the checkbox falls back to the last state
+  // the server confirmed, or to a newer click still on its way.
+  const setViewed = (ids: string[], v: boolean) => {
+    const seq = ++viewedSeq.current;
+    setViewedError(null);
+    setPendingViewed((m) => new Map([...m, ...ids.map((i) => [i, { seq, v }] as const)]));
+    const settle = () =>
+      setPendingViewed((m) => {
+        const n = new Map(m);
+        ids.forEach((i) => n.get(i)?.seq === seq && n.delete(i));
+        return n;
+      });
+    viewedQueue.current = viewedQueue.current.then(() =>
+      api.setViewed(id, ids, v).then(
+        async () => {
+          // A walkthrough fetch that started before this write would bring back the old state.
+          await qc.cancelQueries({ queryKey: ["walkthrough", id] });
+          qc.setQueriesData<Walkthrough>({ queryKey: ["walkthrough", id] }, (w) => {
+            if (!w) return w;
+            const s = new Set(w.viewed);
+            ids.forEach((i) => (v ? s.add(i) : s.delete(i)));
+            return { ...w, viewed: [...s] };
+          });
+          settle();
+        },
+        (e: Error) => {
+          setViewedError(e.message);
+          settle();
+        },
+      ),
+    );
+  };
   const addComment = useMutation({
     mutationFn: (c: Parameters<typeof api.addComment>[1]) => api.addComment(id, c),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["comments", id] }),
@@ -118,20 +167,47 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
 
   useKey(
     (e) => {
-      if (e.key === "j") diffRef.current?.next("hunk", 1);
+      if (e.key === "Escape") {
+        if (help) setHelp(false);
+        else if (outlineOpen) setOutlineOpen(false);
+        else if (narrow && sideNarrow) setSideNarrow(false);
+        else return;
+      } else if (help) return;
+      else if (e.key === "j") diffRef.current?.next("hunk", 1);
       else if (e.key === "k") diffRef.current?.next("hunk", -1);
       else if (e.key === "n") diffRef.current?.next("section", 1);
       else if (e.key === "p") diffRef.current?.next("section", -1);
+      else if (e.key === "]") diffRef.current?.next("file", 1);
+      else if (e.key === "[") diffRef.current?.next("file", -1);
       else if (e.key === "v") diffRef.current?.toggleViewedCurrent();
+      else if (e.key === "w") diffRef.current?.toggleWrap();
+      else if (e.key === "s") setSideOpen(!sideOpen);
+      else if (e.key === "?") setHelp(true);
       else return;
       e.preventDefault();
     },
-    [],
+    [help, outlineOpen, narrow, sideNarrow, sideOpen],
   );
 
-  if (pr.isLoading) return <div className="loading">Loading…</div>;
-  if (pr.error) return <div className="error">{String(pr.error.message)}</div>;
-  const p = pr.data!;
+  if (pr.isPending) return <PRSkeleton />;
+  if (pr.error)
+    return (
+      <div className="state-card" role="alert">
+        <h1>{pr.error instanceof ApiError && pr.error.status === 404 ? "Pull request not found" : "Couldn't load this pull request"}</h1>
+        <p className="error">{pr.error.message}</p>
+        <div className="row">
+          {!(pr.error instanceof ApiError && pr.error.status === 404) && (
+            <button onClick={() => pr.refetch()} disabled={pr.isFetching}>
+              {pr.isFetching ? "Retrying…" : "Try again"}
+            </button>
+          )}
+          <Link to="/" className="button">
+            Back to inbox
+          </Link>
+        </div>
+      </div>
+    );
+  const p = pr.data;
   const sinceRev = since ? p.revisions?.find((r) => r.headSha === since) : undefined;
   const canSinceLast = p.lastReviewed && p.lastReviewed !== p.headSha && !since;
 
@@ -141,25 +217,47 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
 
   const currentCode = () => {
     const sec = sections.find((s) => s.key === activeSection);
-    return { sectionKey: activeSection || undefined, filePath: sec?.hunks[0]?.file };
+    return { sectionKey: activeSection || undefined, filePath: activeFile ?? sec?.hunks[0]?.file };
   };
 
-  const meLogin = me.data?.user ?? "";
-  const isAuthor = meLogin.toLowerCase() === p.author.toLowerCase();
+  const outlineToggle = (
+    <button className="ghost small outline-toggle" aria-expanded={outlineOpen} onClick={() => setOutlineOpen(!outlineOpen)}>
+      ☰ Walkthrough <span className="muted">{viewedCount}/{allHunks.length}</span>
+    </button>
+  );
+  const sideToggle = (
+    <button
+      className="ghost small"
+      aria-pressed={sideOpen}
+      onClick={() => setSideOpen(!sideOpen)}
+      title={`${sideOpen ? "Hide" : "Show"} media, overview and conversation (s)`}
+    >
+      {sideOpen ? "Hide panel" : `Panel${media.data?.length ? ` · ${media.data.length} media` : ""}`}
+    </button>
+  );
+
+  const myId = me.data?.userId ?? 0;
+  const isAuthor = owns(myId, p.authorId);
   return (
-    <CommentProvider prId={id} me={meLogin} isAuthor={isAuthor} canApply={(isAuthor || !!me.data?.github) && p.state === "open" && !since}>
+    <CommentProvider prId={id} me={myId} isAuthor={isAuthor} canApply={(isAuthor || !!me.data?.github) && p.state === "open" && !since}>
     <BatchBar />
+    {help && <ShortcutsDialog onClose={() => setHelp(false)} />}
     <div className="pr-page">
       <header className="pr-header">
         <div className="pr-title-row">
-          <Link to="/" className="muted">
-            ← PRs
+          <Link to="/" className="back" title="Back to inbox">
+            ← Inbox
           </Link>
-          <h1>{p.title}</h1>
           <span className={`state state-${p.draft && p.state === "open" ? "draft" : p.state}`}>{p.draft && p.state === "open" ? "draft" : p.state}</span>
+          <h1 title={p.title}>{p.title}</h1>
           {p.meta.labels.map((l) => (
             <LabelChip key={l.name} l={l} />
           ))}
+          <span className="spacer" />
+          <button className="ghost small" onClick={() => setHelp(true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
+            ?
+          </button>
+          <AccountMenu />
         </div>
         <div className="pr-meta">
           <span>
@@ -174,42 +272,52 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
               GitHub #{p.githubNumber} ↗
             </a>
           ) : (
-            me.data?.github && (
+            me.data?.github &&
+            !p.sync?.publish && (
               <button className="primary small" onClick={() => publish.mutate()} disabled={publish.isPending}>
                 {publish.isPending ? "Opening…" : "Open on GitHub"}
               </button>
             )
           )}
           {publish.error && <span className="warn">{publish.error.message}</span>}
-          <span className="spacer" />
-          <select
-            value={since ?? ""}
-            onChange={(e) => navigate({ to: "/prs/$id", params: { id: String(id) }, search: e.target.value ? { since: e.target.value } : {} })}
-            title="Compare against an earlier push"
-          >
-            <option value="">All changes</option>
-            {(p.revisions ?? [])
-              .filter((r) => r.headSha !== p.headSha)
-              .reverse()
-              .map((r) => (
-                <option key={r.headSha} value={r.headSha}>
-                  Since {short(r.headSha)} ({ago(r.seenAt)}){r.headSha === p.lastReviewed ? " · your last review" : ""}
-                </option>
-              ))}
-          </select>
-          {canSinceLast && (
-            <button onClick={() => navigate({ to: "/prs/$id", params: { id: String(id) }, search: { since: p.lastReviewed } })}>
-              Changes since your review
+          <PRSyncIndicator pr={p} me={myId} />
+          <span className="pr-actions">
+            {canSinceLast && (
+              <button className="accent-btn" onClick={() => navigate({ to: "/prs/$id", params: { id: String(id) }, search: { since: p.lastReviewed } })}>
+                Changes since your review
+              </button>
+            )}
+            <select
+              value={since ?? ""}
+              aria-label="Compare against an earlier push"
+              onChange={(e) => navigate({ to: "/prs/$id", params: { id: String(id) }, search: e.target.value ? { since: e.target.value } : {} })}
+              title="Compare against an earlier push"
+            >
+              <option value="">All changes</option>
+              {(p.revisions ?? [])
+                .filter((r) => r.headSha !== p.headSha)
+                .reverse()
+                .map((r) => (
+                  <option key={r.headSha} value={r.headSha}>
+                    Since {short(r.headSha)} ({ago(r.seenAt)}){r.headSha === p.lastReviewed ? " · your last review" : ""}
+                  </option>
+                ))}
+            </select>
+            <button onClick={() => refresh.mutate()} disabled={refresh.isPending} title="Fetch the latest pushes">
+              {refresh.isPending ? "Fetching…" : "Refresh"}
             </button>
+            <button onClick={() => reviewed.mutate()} disabled={p.lastReviewed === p.headSha || reviewed.isPending} title="Remember this head as reviewed, for “changes since your review”">
+              {p.lastReviewed === p.headSha ? "Reviewed ✓" : reviewed.isPending ? "Saving…" : "Mark reviewed"}
+            </button>
+          </span>
+          {(refresh.error || reviewed.error) && (
+            <span className="warn small" role="alert">
+              {(refresh.error ?? reviewed.error)!.message}
+            </span>
           )}
-          <button onClick={() => refresh.mutate()} disabled={refresh.isPending} title="Fetch the latest pushes">
-            {refresh.isPending ? "Fetching…" : "Refresh"}
-          </button>
-          <button onClick={() => reviewed.mutate()} disabled={p.lastReviewed === p.headSha} title="Remember this head as reviewed">
-            {p.lastReviewed === p.headSha ? "Reviewed ✓" : "Mark reviewed"}
-          </button>
         </div>
-        <ReviewBar pr={p} me={me.data?.user ?? ""} comments={comments.data ?? []} />
+        <GitHubNotice refreshOn={p.id} />
+        <ReviewBar pr={p} me={myId} comments={comments.data ?? []} />
         <StackBar prId={id} headSha={p.headSha} />
         {sinceRev && (
           <div className="since-banner">
@@ -218,8 +326,17 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
         )}
       </header>
 
-      <div className="pr-body">
-        <nav className="outline">
+      <div className={`pr-body ${sideOpen ? "side-open" : "side-closed"} ${outlineOpen ? "outline-open" : ""}`}>
+        <button
+          className="drawer-backdrop"
+          aria-hidden
+          tabIndex={-1}
+          onClick={() => {
+            setOutlineOpen(false);
+            if (narrow) setSideNarrow(false);
+          }}
+        />
+        <nav className="outline" aria-label="Walkthrough">
           <div className="outline-head">
             <strong>Walkthrough</strong>
             {wt.data?.mode === "auto" && !draft && <span className="tag" title="Ordered automatically: data model → logic → API → UI → tests">auto</span>}
@@ -235,6 +352,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
               <ProposalBanner
                 key={x.id}
                 proposal={x}
+                mine={owns(myId, x.authorId)}
                 previewing={previewing?.id === x.id}
                 busy={acceptProposal.isPending || dismissProposal.isPending}
                 error={(acceptProposal.variables === x.id && acceptProposal.error?.message) || (dismissProposal.variables === x.id && dismissProposal.error?.message) || ""}
@@ -248,9 +366,26 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                 }}
               />
             ))}
-          <div className="progress" title={`${viewedCount}/${allHunks.length} hunks viewed`}>
-            <div style={{ width: `${allHunks.length ? (viewedCount / allHunks.length) * 100 : 0}%` }} />
+          <div className="outline-progress">
+            <div
+              className="progress"
+              role="progressbar"
+              aria-label="Hunks viewed"
+              aria-valuemin={0}
+              aria-valuemax={allHunks.length}
+              aria-valuenow={viewedCount}
+            >
+              <div style={{ width: `${allHunks.length ? (viewedCount / allHunks.length) * 100 : 0}%` }} />
+            </div>
+            <span>
+              {viewedCount}/{allHunks.length} viewed
+            </span>
           </div>
+          {viewedError && (
+            <p className="warn small" role="alert">
+              Couldn't save viewed state: {viewedError}
+            </p>
+          )}
           {editing && manifest.data ? (
             <WalkthroughEditor
               manifest={manifest.data}
@@ -272,9 +407,16 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                   const files = [...new Set(s.hunks.map((h) => h.file))];
                   return (
                     <li key={s.key} className={`${s.key === activeSection ? "active" : ""} ${done === ids.length && ids.length ? "done" : ""}`}>
-                      <button className="outline-section" onClick={() => setFocus({ sectionKey: s.key })}>
-                        <span>{s.title}</span>
-                        <span className="muted small">
+                      <button
+                        className="outline-section"
+                        aria-current={s.key === activeSection ? "location" : undefined}
+                        onClick={() => {
+                          setFocus({ sectionKey: s.key });
+                          setOutlineOpen(false);
+                        }}
+                      >
+                        <span className="title">{s.title}</span>
+                        <span className="count" aria-label={`${done} of ${ids.length} viewed`}>
                           {done}/{ids.length}
                         </span>
                       </button>
@@ -282,7 +424,15 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                         <ul className="outline-files">
                           {files.map((f) => (
                             <li key={f}>
-                              <button className="link" onClick={() => setFocus({ filePath: f })} title={f}>
+                              <button
+                                className={`link ${f === activeFile ? "current" : ""}`}
+                                aria-current={f === activeFile ? "location" : undefined}
+                                onClick={() => {
+                                  setFocus({ filePath: f });
+                                  setOutlineOpen(false);
+                                }}
+                                title={f}
+                              >
                                 {f.split("/").pop()}
                               </button>
                             </li>
@@ -300,19 +450,42 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                 </p>
               )}
               <p className="muted small keys">
-                <kbd>j</kbd>/<kbd>k</kbd> hunk · <kbd>n</kbd>/<kbd>p</kbd> section · <kbd>v</kbd> viewed
+                <kbd>j</kbd>/<kbd>k</kbd> hunk · <kbd>[</kbd>/<kbd>]</kbd> file · <kbd>n</kbd>/<kbd>p</kbd> section · <kbd>v</kbd> viewed ·{" "}
+                <button className="link small" onClick={() => setHelp(true)}>
+                  all shortcuts
+                </button>
               </p>
             </>
           )}
         </nav>
 
         <main className="diff-pane">
-          {manifest.isLoading && <div className="loading">Computing diff…</div>}
-          {manifest.error && <div className="error">{String(manifest.error.message)}</div>}
+          {!(manifest.data && manifest.data.files.length > 0) && (
+            <div className="diff-toolbar">
+              {outlineToggle}
+              <span className="spacer" />
+              {sideToggle}
+            </div>
+          )}
+          {manifest.isLoading && (
+            <div className="diff-status" role="status">
+              <span className="spinner" /> Computing diff…
+            </div>
+          )}
+          {manifest.error && (
+            <div className="diff-status" role="alert">
+              <span className="warn">Couldn't compute the diff: {manifest.error.message}</span>
+              <button onClick={() => manifest.refetch()} disabled={manifest.isFetching}>
+                Try again
+              </button>
+            </div>
+          )}
           {manifest.data && manifest.data.files.length === 0 && <div className="empty">No changes in this range.</div>}
           {manifest.data && manifest.data.files.length > 0 && (
             <DiffView
               ref={diffRef}
+              toolbarStart={outlineToggle}
+              toolbarEnd={sideToggle}
               prId={id}
               headSha={p.headSha}
               baseSha={p.mergeBase}
@@ -321,7 +494,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
               lines={lines}
               requestLines={request}
               viewed={viewed}
-              onViewed={(ids, v) => setViewedM.mutate({ ids, v })}
+              onViewed={setViewed}
               comments={comments.data ?? []}
               onComment={async (c) => {
                 await addComment.mutateAsync(c);
@@ -332,9 +505,12 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
               onResolve={(cid, r) => resolve.mutate({ cid, r })}
               onDeletePending={(cid) => delPending.mutate(cid)}
               annotations={since ? [] : annotations}
-              me={me.data?.user ?? ""}
+              me={myId}
               focus={focus}
-              onActiveSection={setActiveSection}
+              onActiveSection={(key, file) => {
+                setActiveSection(key);
+                setActiveFile(file);
+              }}
               canComment={!since}
               editing={
                 editing
@@ -349,16 +525,19 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           )}
         </main>
 
-        <aside className="side">
+        <aside className="side" aria-label="Media, overview and conversation">
           <div className="tabs">
-            <button className={tab === "media" ? "active" : ""} onClick={() => setTab("media")}>
+            <button className={tab === "media" ? "active" : ""} aria-pressed={tab === "media"} onClick={() => openTab("media")}>
               Media {media.data?.length ? `(${media.data.length})` : ""}
             </button>
-            <button className={tab === "overview" ? "active" : ""} onClick={() => setTab("overview")}>
+            <button className={tab === "overview" ? "active" : ""} aria-pressed={tab === "overview"} onClick={() => openTab("overview")}>
               Overview
             </button>
-            <button className={tab === "conversation" ? "active" : ""} onClick={() => setTab("conversation")}>
+            <button className={tab === "conversation" ? "active" : ""} aria-pressed={tab === "conversation"} onClick={() => openTab("conversation")}>
               Conversation {comments.data?.length ? `(${comments.data.length})` : ""}
+            </button>
+            <button className="close" onClick={() => setSideOpen(false)} title="Close panel (s)" aria-label="Close panel">
+              ×
             </button>
           </div>
           {tab === "media" && (
@@ -399,6 +578,7 @@ function proposalDraft(p: Proposal): DraftSection[] {
 
 function ProposalBanner({
   proposal: x,
+  mine,
   previewing,
   busy,
   error,
@@ -408,6 +588,7 @@ function ProposalBanner({
   onEdit,
 }: {
   proposal: Proposal;
+  mine: boolean;
   previewing: boolean;
   busy: boolean;
   error: string;
@@ -435,8 +616,8 @@ function ProposalBanner({
           Edit
         </button>
         <span className="spacer" />
-        <button className="link danger small" onClick={onDismiss} disabled={busy}>
-          Dismiss
+        <button className="link danger small" onClick={onDismiss} disabled={busy} title={mine ? "Withdraw your proposal" : "Dismiss this proposal (needs write access)"}>
+          {mine ? "Withdraw" : "Dismiss"}
         </button>
       </div>
       {error && <div className="warn small">{error}</div>}
@@ -513,6 +694,7 @@ function Conversation({
   github: boolean;
 }) {
   const qc = useQueryClient();
+  const viewer = useCommentCtx()?.me ?? 0;
   const [body, setBody] = useState("");
   const reviews = useQuery({ queryKey: ["reviews", id], queryFn: () => api.reviews(id) });
   const add = useMutation({
@@ -551,7 +733,8 @@ function Conversation({
       {items.map((it) =>
         it.kind === "review" ? (
           <div key={`r${it.r.id}`} className={`review-item rv-${it.r.state.toLowerCase()}`}>
-            <strong>@{it.r.author}</strong> {reviewVerb(it.r.state)} <span className="muted small">{ago(it.r.submittedAt)} · {short(it.r.commitSha)}</span>
+            <strong>@{it.r.author}</strong> {reviewVerb(it.r.state)} <span className="muted small">{ago(it.r.submittedAt)} · {short(it.r.commitSha)}</span>{" "}
+            <SyncBadge s={it.r.sync} prId={id} mine={owns(viewer, it.r.authorId)} />
             {it.r.body && <div className="md" dangerouslySetInnerHTML={{ __html: markdown(it.r.body) }} />}
           </div>
         ) : (
@@ -601,6 +784,111 @@ function BatchBar() {
         Clear
       </button>
       {apply.error && <span className="warn small">{apply.error.message}</span>}
+    </div>
+  );
+}
+
+function PRSkeleton() {
+  return (
+    <div className="pr-page" aria-busy="true" aria-label="Loading pull request">
+      <header className="pr-header pr-skeleton">
+        <span className="skeleton" style={{ width: "40%", height: 20 }} />
+        <span className="skeleton" style={{ width: "60%" }} />
+      </header>
+      <div className="pr-body side-closed">
+        <div className="outline pr-skeleton">
+          {[70, 55, 80, 45].map((w) => (
+            <span key={w} className="skeleton" style={{ width: `${w}%` }} />
+          ))}
+        </div>
+        <div className="pr-skeleton">
+          {[90, 75, 85, 60, 80, 70, 95, 50].map((w, i) => (
+            <span key={i} className="skeleton" style={{ width: `${w}%` }} />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const SHORTCUTS: [string, [string, string][]][] = [
+  [
+    "Reading",
+    [
+      ["j / k", "Next / previous hunk"],
+      ["] / [", "Next / previous file"],
+      ["n / p", "Next / previous walkthrough section"],
+      ["v", "Mark the current hunk viewed and move on"],
+      ["w", "Wrap long lines"],
+    ],
+  ],
+  [
+    "Layout",
+    [
+      ["s", "Show or hide the media & conversation panel"],
+      ["?", "This list"],
+      ["Esc", "Close dialogs, drawers and the comment box"],
+    ],
+  ],
+  [
+    "Commenting",
+    [
+      ["Line number", "Click (or focus + Enter on the +) to comment"],
+      ["⌘/Ctrl + Enter", "Add the comment to your review"],
+    ],
+  ],
+];
+
+function ShortcutsDialog({ onClose }: { onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    ref.current?.focus();
+    return () => prev?.focus();
+  }, []);
+  // Modal: Tab and Shift+Tab cycle within the dialog instead of reaching the page behind it.
+  const trapTab = (e: KeyboardEvent) => {
+    if (e.key !== "Tab" || !ref.current) return;
+    const items = [...ref.current.querySelectorAll<HTMLElement>('button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex="-1"])')];
+    const first = items[0];
+    const last = items[items.length - 1];
+    const at = document.activeElement;
+    if (!first) e.preventDefault();
+    else if (e.shiftKey ? at === first || at === ref.current : at === last) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+    }
+  };
+  return (
+    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title" tabIndex={-1} ref={ref} onKeyDown={trapTab}>
+        <h2 id="shortcuts-title">
+          Keyboard shortcuts <span className="spacer" />
+          <button className="ghost small" onClick={onClose} aria-label="Close">
+            ×
+          </button>
+        </h2>
+        {SHORTCUTS.map(([group, keys]) => (
+          <section key={group}>
+            <h3 className="shortcut-group">{group}</h3>
+            <dl className="shortcut-list">
+              {keys.map(([k, what]) => (
+                <div key={k} style={{ display: "contents" }}>
+                  <dt>
+                    {k.split(" / ").map((part, i) => (
+                      <span key={part}>
+                        {i > 0 && " / "}
+                        <kbd>{part}</kbd>
+                      </span>
+                    ))}
+                  </dt>
+                  <dd>{what}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        ))}
+      </div>
     </div>
   );
 }

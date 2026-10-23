@@ -5,6 +5,9 @@ deploy
 docs
 **/node_modules
 web/dist
+web/.cache
+web/playwright-report
+web/test-results
 web/tsconfig.tsbuildinfo
 *.db
 *.db-wal

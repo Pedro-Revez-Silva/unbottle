@@ -34,6 +34,15 @@ func main() {
 	mux.HandleFunc("POST /_fake/login", func(w http.ResponseWriter, r *http.Request) {
 		f.SetDefaultLogin(r.URL.Query().Get("as"))
 	})
+	// Sets a user's permission on a repository (admin, push, triage, pull or empty for none).
+	mux.HandleFunc("POST /_fake/permission", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		f.SetPermission(q.Get("repo"), q.Get("login"), q.Get("perm"))
+	})
+	// Simulates a GitHub outage: every API and OAuth request answers 503 until turned off.
+	mux.HandleFunc("POST /_fake/down", func(w http.ResponseWriter, r *http.Request) {
+		f.SetDown(r.URL.Query().Get("on") == "true")
+	})
 	log.Printf("fake GitHub on http://%s/api/v3", *addr)
 	log.Fatal(http.ListenAndServe(*addr, mux))
 }

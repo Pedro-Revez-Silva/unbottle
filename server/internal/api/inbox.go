@@ -1,9 +1,12 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
+
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
 )
 
 // Inbox groups open PRs by what the caller should do next. Everything is computed from
@@ -28,17 +31,23 @@ type Inbox struct {
 }
 
 func (s *Server) inbox(w http.ResponseWriter, r *http.Request) error {
+	// GitHub logins match requested reviewers and assignees (GitHub metadata); authorship
+	// and review state use the stable local user ID.
 	me := strings.ToLower(s.user(r))
+	if id, ok := auth.FromContext(r.Context()); !ok || id.User.GitHubID == 0 {
+		me = ""
+	}
+	uid := userIDOf(r.Context())
 	readable, err := s.readableRepoIDs(r.Context())
 	if err != nil {
 		return err
 	}
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT `+prCols+`, p.repo_id,
-		(SELECT COUNT(*) FROM comments c WHERE c.pr_id=p.id),
+		(SELECT COUNT(*) FROM comments c WHERE c.pr_id=p.id AND (c.pending=0 OR c.author_id=?)),
 		(SELECT COUNT(*) FROM media m WHERE m.pr_id=p.id),
 		(SELECT COUNT(*) FROM comments c WHERE c.pr_id=p.id AND c.parent_id=0 AND c.resolved=0 AND c.pending=0 AND c.file_path<>''),
-		COALESCE((SELECT head_sha FROM reviews v WHERE v.pr_id=p.id AND lower(v.user)=?), '')
-		FROM prs p JOIN repos r ON r.id=p.repo_id WHERE p.state='open' ORDER BY p.updated_at DESC LIMIT 500`, me)
+		COALESCE((SELECT head_sha FROM reviews v WHERE v.pr_id=p.id AND v.user_id=?), '')
+		FROM prs p JOIN repos r ON r.id=p.repo_id WHERE p.state='open' AND r.tenant_id=? ORDER BY p.updated_at DESC LIMIT 500`, uid, uid, tenantOf(r.Context()))
 	if err != nil {
 		return err
 	}
@@ -50,11 +59,11 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) error {
 		var meta, lastSeen string
 		st := &PRStats{}
 		if err := rows.Scan(&it.ID, &it.Repo, &it.Title, &it.Body, &it.Author, &it.BaseRef, &it.HeadRef, &it.BaseSHA, &it.HeadSHA, &it.MergeBase, &it.State, &it.Draft,
-			&it.GitHubNumber, &it.GitHubURL, &it.CreatedAt, &it.UpdatedAt, &meta, &repoID, &st.Comments, &st.Media, &it.Open, &lastSeen); err != nil {
+			&it.GitHubNumber, &it.GitHubURL, &it.CreatedAt, &it.UpdatedAt, &meta, &it.AuthorID, &repoID, &st.Comments, &st.Media, &it.Open, &lastSeen); err != nil {
 			rows.Close()
 			return err
 		}
-		if readable != nil && !readable[repoID] {
+		if !readable[repoID] {
 			continue
 		}
 		it.Meta = parseMeta(meta)
@@ -67,7 +76,8 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) error {
 	rows.Close()
 
 	// Latest verdict per (PR, reviewer); comments don't override a verdict.
-	vrows, err := s.DB.QueryContext(r.Context(), `SELECT v.pr_id, lower(v.author), v.state, v.commit_sha FROM pr_reviews v
+	// Reviewers are told apart by local account, or by GitHub login for unowned imports.
+	vrows, err := s.DB.QueryContext(r.Context(), `SELECT v.pr_id, CASE WHEN v.author_id>0 THEN 'u'||v.author_id ELSE 'gh:'||lower(v.author) END, v.state, v.commit_sha FROM pr_reviews v
 		JOIN prs p ON p.id=v.pr_id WHERE p.state='open' ORDER BY v.submitted_at, v.id`)
 	if err != nil {
 		return err
@@ -100,14 +110,14 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) error {
 			case "CHANGES_REQUESTED":
 				it.Changes++
 			}
-			if who == me {
+			if who == fmt.Sprintf("u%d", uid) {
 				it.MyReview = v.state
 			}
 		}
 		it.Updated = it.LastReviewed != "" && it.LastReviewed != it.HeadSHA
-		mine := strings.EqualFold(it.Author, me)
-		requested := containsFold(it.Meta.Reviewers, me)
-		assigned := containsFold(it.Meta.Assignees, me)
+		mine := uid != 0 && it.AuthorID == uid
+		requested := me != "" && containsFold(it.Meta.Reviewers, me)
+		assigned := me != "" && containsFold(it.Meta.Assignees, me)
 		placed := false
 		switch {
 		case mine:

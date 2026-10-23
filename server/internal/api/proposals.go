@@ -16,6 +16,7 @@ import (
 type Proposal struct {
 	ID        int64       `json:"id"`
 	Author    string      `json:"author"`
+	AuthorID  int64       `json:"authorId,omitempty"` // stable local account; 0 when unknown
 	Rationale string      `json:"rationale,omitempty"`
 	Sections  []sectionIn `json:"sections"`
 	HeadSHA   string      `json:"headSha"`
@@ -95,8 +96,8 @@ func (s *Server) proposeWalkthrough(ctx context.Context, p PR, repo Repo, in pro
 		return proposalResult{}, err
 	}
 	b, _ := json.Marshal(secs)
-	res, err := s.DB.ExecContext(ctx, `INSERT INTO walkthrough_proposals(pr_id, author, rationale, sections, head_sha) VALUES(?,?,?,?,?)`,
-		p.ID, userOf(ctx), strings.TrimSpace(in.Rationale), string(b), p.HeadSHA)
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO walkthrough_proposals(pr_id, author, author_id, rationale, sections, head_sha) VALUES(?,?,?,?,?,?)`,
+		p.ID, userOf(ctx), userIDOf(ctx), strings.TrimSpace(in.Rationale), string(b), p.HeadSHA)
 	if err != nil {
 		return proposalResult{}, err
 	}
@@ -106,7 +107,7 @@ func (s *Server) proposeWalkthrough(ctx context.Context, p PR, repo Repo, in pro
 	return proposalResult{Proposal: pr, Dropped: dropped, Unassigned: unassigned}, err
 }
 
-const proposalCols = `id, author, rationale, sections, head_sha, created_at`
+const proposalCols = `id, author, rationale, sections, head_sha, created_at, author_id`
 
 func (s *Server) scanProposals(ctx context.Context, p PR, where string, args ...any) ([]Proposal, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT `+proposalCols+` FROM walkthrough_proposals WHERE `+where+` ORDER BY id`, args...)
@@ -118,7 +119,7 @@ func (s *Server) scanProposals(ctx context.Context, p PR, where string, args ...
 	for rows.Next() {
 		var x Proposal
 		var secs string
-		if err := rows.Scan(&x.ID, &x.Author, &x.Rationale, &secs, &x.HeadSHA, &x.CreatedAt); err != nil {
+		if err := rows.Scan(&x.ID, &x.Author, &x.Rationale, &secs, &x.HeadSHA, &x.CreatedAt, &x.AuthorID); err != nil {
 			return nil, err
 		}
 		json.Unmarshal([]byte(secs), &x.Sections)
@@ -226,7 +227,7 @@ func (s *Server) dismissProposal(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if x.Author != s.user(r) {
+	if x.AuthorID == 0 || x.AuthorID != userIDOf(r.Context()) {
 		if err := s.canWrite(r.Context(), repo); err != nil {
 			return err
 		}

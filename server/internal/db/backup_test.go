@@ -15,7 +15,7 @@ func TestBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	if _, err := d.Exec(`INSERT INTO repos(name, source) VALUES('r', '/src')`); err != nil {
+	if _, err := d.Exec(`INSERT INTO repos(tenant_id, name, source) VALUES(3, 'r', '/src')`); err != nil {
 		t.Fatal(err)
 	}
 	// Uncheckpointed WAL content must be in the snapshot, and the source stays open.

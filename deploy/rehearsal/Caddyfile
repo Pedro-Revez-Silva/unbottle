@@ -1,0 +1,15 @@
+# TLS termination for the rehearsal with a throwaway local CA (never installed into any
+# trust store). Mirrors the production guidance in docs/self-hosting.md.
+{
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+	storage file_system /data
+}
+
+https://{$SITE_HOST}:{$PROXY_PORT} {
+	tls /certs/site.crt /certs/site.key
+	reverse_proxy unbottle:7420 {
+		flush_interval -1
+	}
+}

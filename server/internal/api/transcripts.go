@@ -55,7 +55,7 @@ func (s *Server) serveCaptions(w http.ResponseWriter, r *http.Request, mid int64
 		return
 	}
 	w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
-	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	io.WriteString(w, media.WebVTT(segs))
 }

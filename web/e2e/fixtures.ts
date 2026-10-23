@@ -1,0 +1,184 @@
+import { test as base, expect, type Page } from "@playwright/test";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+type PR = { id: number; title: string; headSha: string; githubNumber: number };
+type App = {
+  url: string;
+  github: string;
+  head: string;
+  git: (...args: string[]) => string;
+  signIn: (page: Page, login?: string) => Promise<void>;
+  api: (page: Page, method: string, path: string, data?: unknown) => Promise<unknown>;
+  createPR: (page: Page) => Promise<PR>;
+  setGitHubDown: (down: boolean) => Promise<void>;
+};
+
+export async function port() {
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No test port allocated");
+  await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
+  return address.port;
+}
+
+export async function stop(child: ChildProcess) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => child.kill("SIGKILL"), 6_000);
+    child.once("exit", () => { clearTimeout(timer); resolve(); });
+    child.kill("SIGTERM");
+  });
+}
+
+export function start(binary: string, args: string[], env: NodeJS.ProcessEnv, log: string) {
+  const fd = openSync(log, "w");
+  const child = spawn(binary, args, { env, stdio: ["ignore", fd, fd] });
+  closeSync(fd);
+  let failure: Error | undefined;
+  child.on("error", (err) => { failure = err; });
+  return {
+    child,
+    async ready(url: string) {
+      const until = Date.now() + 15_000;
+      while (Date.now() < until) {
+        if (failure || child.exitCode !== null || child.signalCode !== null) break;
+        try {
+          if ((await fetch(url, { signal: AbortSignal.timeout(1_000) })).ok) return;
+        } catch { /* The process may still be starting. */ }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      throw new Error(`Test server did not become ready: ${url}\n${failure ?? ""}\n${readFileSync(log, "utf8")}`);
+    },
+  };
+}
+
+export const test = base.extend<{ app: App }>({
+  app: async ({}, use, info) => {
+    const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    const bin = process.env.UNBOTTLE_E2E_BIN;
+    if (!bin) throw new Error("Run this suite with the Playwright global setup");
+    // Go skips testdata during ./... traversal, even when a failed fixture is retained.
+    const dir = info.outputPath("testdata");
+    const source = resolve(dir, "source");
+    mkdirSync(source, { recursive: true });
+    // Discard inherited app/provider configuration. All GitHub traffic targets this test's fake.
+    const env: NodeJS.ProcessEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !/^(UNBOTTLE_|GITHUB_|GH_|GIT_CONFIG)/.test(key)),
+    );
+    Object.assign(env, {
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_AUTHOR_NAME: "Browser fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+      GIT_COMMITTER_NAME: "Browser fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+    });
+    const git = (...args: string[]) => execFileSync("git", ["-C", source, ...args], { env, encoding: "utf8" }).trim();
+    git("init", "-q", "-b", "main");
+    git("remote", "add", "origin", "https://github.com/fixture/project.git");
+    writeFileSync(resolve(source, "greeting.go"), 'package greeting\n\nfunc Message() string {\n\treturn "Hello"\n}\n');
+    git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-qm", "Initial fixture");
+    git("checkout", "-qb", "feature/greeting");
+    writeFileSync(resolve(source, "greeting.go"), 'package greeting\n\nfunc Message() string {\n\treturn "Hello from Unbottle"\n}\n');
+    writeFileSync(resolve(source, "greeting_test.go"), 'package greeting\n\nimport "testing"\n\nfunc TestMessage(t *testing.T) {\n\tif Message() == "" { t.Fatal("empty greeting") }\n}\n');
+    git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-qm", "Change greeting and add a test");
+    const head = git("rev-parse", "HEAD");
+    const github = `http://127.0.0.1:${await port()}`;
+    const url = `http://127.0.0.1:${await port()}`;
+    Object.assign(env, {
+      GITHUB_TOKEN: "tok-author",
+      UNBOTTLE_GITHUB_API_URL: `${github}/api/v3`,
+      UNBOTTLE_ADDR: url.slice("http://".length), UNBOTTLE_PUBLIC_URL: url,
+      UNBOTTLE_DATA_DIR: resolve(dir, "data"), UNBOTTLE_STORAGE_DIR: resolve(dir, "media"),
+      UNBOTTLE_WEB_DIR: resolve(web, "dist"),
+    });
+    const children: ChildProcess[] = [];
+    const launch = (name: string, args: string[], log: string) => {
+      const server = start(resolve(bin, name), args, env, info.outputPath(log));
+      children.push(server.child);
+      return server;
+    };
+    let succeeded = false;
+    try {
+      const fake = launch("unbottle-fakegh", ["-addr", github.slice(7), "-head", head, "-git-dir", source, "-annotate", "greeting.go:4"], "github.log");
+      await fake.ready(`${github}/api/v3/user`);
+      // Register a local git source in loopback dev mode, then use the same database with
+      // real session/CSRF middleware enabled. Signed-in users cannot add server paths.
+      const bootstrap = launch("unbottle-server", [], "bootstrap.log");
+      await bootstrap.ready(`${url}/readyz`);
+      const seed = await fetch(`${url}/api/repos`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "project", source }),
+      });
+      if (!seed.ok) throw new Error(`Seed repository: ${seed.status} ${await seed.text()}`);
+      await stop(bootstrap.child);
+      // Repositories belong to one tenant: an explicit operator step moves the seeded
+      // repository from the development tenant to the GitHub sign-in tenant.
+      execFileSync(resolve(bin, "unbottle-server"), ["adopt-repo", "--from", "local", "--repo", "project", "--to", "github",
+        "--confirm-owner", "browser test fixture: synthetic repository"], { env, stdio: "ignore" });
+      Object.assign(env, {
+        UNBOTTLE_GITHUB_CLIENT_ID: "browser-fixture", UNBOTTLE_GITHUB_CLIENT_SECRET: "browser-fixture",
+        UNBOTTLE_SECRET: randomBytes(32).toString("hex"),
+        UNBOTTLE_GITHUB_WEB_URL: github, UNBOTTLE_GITHUB_BOT_TOKEN: "tok-bot",
+      });
+      const server = launch("unbottle-server", [], "server.log");
+      await server.ready(`${url}/readyz`);
+      const browserErrors: string[] = [];
+      const watched = new WeakSet<Page>();
+      const app: App = {
+        url, github, head, git,
+        async signIn(page, login = "author") {
+          if (!watched.has(page)) {
+            watched.add(page);
+            page.on("pageerror", (error) => browserErrors.push(error.message));
+          }
+          const response = await fetch(`${github}/_fake/login?as=${encodeURIComponent(login)}`, { method: "POST" });
+          if (!response.ok) throw new Error("Could not choose the fake GitHub user");
+          await page.goto(url);
+          await page.getByRole("link", { name: "Sign in with GitHub" }).click();
+          await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
+          await expect(page.locator(".home-side")).toContainText(`Signed in as @${login}`);
+        },
+        async api(page, method, path, data) {
+          const me = await (await page.request.get(`${url}/api/me`)).json();
+          const response = await page.request.fetch(`${url}${path}`, {
+            method, data, headers: { "X-CSRF-Token": me.csrf },
+          });
+          if (!response.ok()) throw new Error(`${method} ${path}: ${response.status()} ${await response.text()}`);
+          return response.status() === 204 ? undefined : response.json();
+        },
+        async createPR(page) {
+          const created = await app.api(page, "POST", "/api/prs", {
+            repo: "project", title: "A clearer greeting", body: "Review the greeting and its test.",
+            baseRef: "main", headRef: "feature/greeting", publish: true,
+          }) as PR;
+          // The PR is saved in Unbottle at once; opening it on GitHub happens in the background.
+          let pr = created;
+          await expect.poll(async () => {
+            pr = await app.api(page, "GET", `/api/prs/${created.id}`) as PR;
+            return pr.githubNumber;
+          }).toBeGreaterThan(0);
+          return pr;
+        },
+        async setGitHubDown(down) {
+          const response = await fetch(`${github}/_fake/down?on=${down}`, { method: "POST" });
+          if (!response.ok) throw new Error("Could not change the fake GitHub's availability");
+        },
+      };
+      await use(app);
+      if (info.status === info.expectedStatus) expect(browserErrors, "Unexpected browser exceptions").toEqual([]);
+      succeeded = info.status === info.expectedStatus;
+    } finally {
+      for (const child of children.reverse()) await stop(child);
+      if (succeeded) rmSync(dir, { recursive: true, force: true });
+    }
+  },
+});
+
+export { expect };

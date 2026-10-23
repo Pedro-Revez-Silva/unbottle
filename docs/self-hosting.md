@@ -1,6 +1,11 @@
 # Self-hosting Unbottle
 
-This guide takes you from an empty server to Unbottle running behind HTTPS, signed in with GitHub and receiving webhooks. It uses the Docker image and [`deploy/compose.yml`](../deploy/compose.yml), which run:
+This guide configures hosted Unbottle with WorkOS identity, isolated tenant
+workspaces, and GitHub connections behind HTTPS. Company testing remains gated
+on the security acceptance checks and a real provider pilot. See the
+[authorization contract](architecture.md#identity-tenants-and-repository-authorization)
+and [security configuration](security.md). It uses the Docker image and
+[`deploy/compose.yml`](../deploy/compose.yml), which run:
 
 - **unbottle**: the server, web app and `unbottle` CLI, with git and ffmpeg. It listens on port 7420 and keeps its database, git mirrors and scratch space in the `/data` volume. It runs as UID 10001 under `tini`.
 - **minio**: S3-compatible storage for media. Unbottle creates the bucket on first start.
@@ -12,6 +17,8 @@ All settings are environment variables, listed in the [README's configuration ta
 
 - A Linux host with Docker Engine and the Compose plugin (v2.23+, for inline `configs`). 2 CPUs and 2 GB of RAM are enough for a team; video transcoding is what uses CPU.
 - A DNS name for Unbottle (for example `unbottle.example.com`) pointing at the host, with ports 80 and 443 open for the reverse proxy.
+- A separate WorkOS project/environment for Unbottle, an AuthKit application and
+  an organization for each tenant. Begin provider verification in staging.
 - A GitHub account that can create Apps on your organization (organization owner or GitHub App manager). GitHub Enterprise Server works too.
 
 ## 2. Configure and start
@@ -22,20 +29,44 @@ cp deploy/.env.example deploy/.env
 chmod 600 deploy/.env
 ```
 
-Edit `deploy/.env`:
+Complete `deploy/.env` before starting the hosted service:
 
-- `UNBOTTLE_PUBLIC_URL=https://unbottle.example.com` (the URL people will use).
-- `UNBOTTLE_S3_SECRET_KEY=$(openssl rand -hex 24)`. It is also MinIO's root password.
-- `UNBOTTLE_SETUP_TOKEN=$(openssl rand -hex 16)`, so you can reach `/setup` through the proxy in step 3.
+- Set `UNBOTTLE_AUTH_MODE=workos` and
+  `UNBOTTLE_PUBLIC_URL=https://unbottle.example.com`.
+- Set a random `UNBOTTLE_SECRET` of at least 32 characters. Keep it with the
+  recovery secrets; stored provider tokens depend on it.
+- Set `UNBOTTLE_WORKOS_CLIENT_ID` and either `UNBOTTLE_WORKOS_API_KEY` or its
+  `_FILE` alternative. A file under `deploy/secrets` is mounted read-only at
+  `/run/secrets/unbottle`; the mounted directory and files must be readable by
+  service UID 10001. Keep the parent `deploy/` private to the operator. Set the
+  secret directory's owner to UID/GID 10001 and mode 0700, with secret files owned
+  by 10001 and mode 0400 or 0600. Host-operator ownership with mode 0600 alone
+  makes a file unreadable to the container's different UID.
+- Set `UNBOTTLE_WORKOS_TENANTS`, for example `company=org_YOUR_ORGANIZATION_ID`.
+  Use the actual organization from this environment. Removing a binding disables
+  that tenant; changing a slug's organization is not an automatic migration.
+- Configure the GitHub App in [step 3](#3-create-the-github-app), then set its
+  OAuth credentials and installation credentials. They are separate from WorkOS.
+- Set a strong random `UNBOTTLE_S3_SECRET_KEY`, also used as MinIO's root password.
+  Keep object storage and its console private.
 
-Leave the GitHub settings empty for now. Build and start:
+In WorkOS, register the AuthKit redirect URI
+`https://unbottle.example.com/auth/workos/callback` and sign-out URI
+`https://unbottle.example.com/`. Invite users into the approved organization;
+authentication alone grants no repository access. WorkOS applications within
+one environment share users and organizations, so use a separate environment
+or project to isolate this product. See [WorkOS application modeling](https://workos.com/docs/authkit/applications).
+
+Build and start after configuration is complete:
 
 ```sh
 docker compose -f deploy/compose.yml --env-file deploy/.env up -d --build
 curl -s http://127.0.0.1:7420/readyz
 ```
 
-`/readyz` should report `"status":"ok"`. Until GitHub sign-in is configured, Unbottle serves only `/setup`, `/healthz` and `/readyz`; everything else returns 503.
+`/readyz` should report `"status":"ok"`. Missing or partial WorkOS configuration
+must stop startup, with no fallback to development or GitHub-only access. Public
+health endpoints do not establish that an authenticated user can read a repo.
 
 Run the commands in this guide from the repository root. Defining a shell alias saves typing:
 
@@ -67,26 +98,39 @@ Unbottle sets the `Secure` flag on cookies when `UNBOTTLE_PUBLIC_URL` starts wit
 
 ## 3. Create the GitHub App
 
-Open `https://unbottle.example.com/setup?token=<UNBOTTLE_SETUP_TOKEN>`. From the host itself, `http://127.0.0.1:7420/setup` works without the token, for example over `ssh -L 7420:127.0.0.1:7420 host`.
+Create a GitHub App in GitHub's settings with the permissions and events listed
+in the [README](../README.md#signing-in). Use callback URI
+`$UNBOTTLE_PUBLIC_URL/auth/callback` and webhook URI
+`$UNBOTTLE_PUBLIC_URL/webhooks/github`. This callback links a GitHub account to
+an already authenticated WorkOS user; it does not sign around WorkOS.
 
-1. Enter your organization (or leave it empty for a personal account) and an App name, then click **Continue** and **Create the App on GitHub**.
-2. GitHub shows the App's settings: permissions, webhook URL `$UNBOTTLE_PUBLIC_URL/webhooks/github` and callback URL `$UNBOTTLE_PUBLIC_URL/auth/callback`. Confirm with **Create GitHub App**.
-3. GitHub returns you to `/setup/callback`. Unbottle exchanges the one-time code for the App's credentials and shows them **once**. Unbottle does not store them, and they never appear in its logs.
-4. Save the private key as `deploy/secrets/github-app.pem`. The container user must be able to read it:
-   ```sh
-   sudo chown 10001 deploy/secrets/github-app.pem && sudo chmod 400 deploy/secrets/github-app.pem
-   ```
-5. Copy the displayed lines (`UNBOTTLE_GITHUB_APP_ID`, `UNBOTTLE_GITHUB_CLIENT_ID`, `UNBOTTLE_GITHUB_CLIENT_SECRET`, `UNBOTTLE_WEBHOOK_SECRET`, `UNBOTTLE_GITHUB_APP_PRIVATE_KEY_FILE`, `UNBOTTLE_SECRET`) into `deploy/.env`, and remove `UNBOTTLE_SETUP_TOKEN`.
-6. Click **Install the App** and choose the repositories Unbottle should work with.
-7. Apply the configuration: `ubc up -d`. Once sign-in is configured, `/setup` is no longer served.
+Generate a client secret, a webhook secret and a private key. Set
+`UNBOTTLE_GITHUB_CLIENT_ID`, `UNBOTTLE_GITHUB_CLIENT_SECRET`,
+`UNBOTTLE_GITHUB_APP_ID`, `UNBOTTLE_WEBHOOK_SECRET` and
+`UNBOTTLE_GITHUB_APP_PRIVATE_KEY_FILE`. For a key at
+`deploy/secrets/github-app.pem`, use
+`/run/secrets/unbottle/github-app.pem` as the container path:
 
-Open `https://unbottle.example.com`, sign in with GitHub, and add a repository (**Add repo** or `unbottle repo add owner/repo`).
+```sh
+sudo chown 10001 deploy/secrets/github-app.pem
+sudo chmod 400 deploy/secrets/github-app.pem
+sudo chown 10001:10001 deploy/secrets
+sudo chmod 700 deploy/secrets
+```
 
-The setup flow must be completed within an hour of starting it (GitHub's limit), in the same browser.
+Install the App only on the repositories needed for the pilot. Installation
+access lets the service fetch code. GitHub-authority repositories require each
+person to link their own GitHub account; native-authority repositories use explicit
+Unbottle grants. Bot transport never grants access. Open Unbottle, sign in with
+WorkOS, select the approved workspace and connect GitHub before adding a repo.
+
+The older `/setup` GitHub manifest flow remains a bootstrap option on an
+unconfigured setup-only instance, before any WorkOS settings are supplied. It
+answers only loopback clients or a request carrying `UNBOTTLE_SETUP_TOKEN`.
+It is not an alternative login in WorkOS mode. Do not clear a working hosted
+identity configuration to re-enable setup.
 
 **GitHub Enterprise Server:** set `UNBOTTLE_GITHUB_WEB_URL=https://github.example.com` and `UNBOTTLE_GITHUB_API_URL=https://github.example.com/api/v3` before opening `/setup`. The App is then created on your Enterprise instance, and the displayed configuration includes both URLs.
-
-**Doing it by hand:** create an App in GitHub's settings with the permissions and events listed in the [README](../README.md#signing-in), the callback URL `$UNBOTTLE_PUBLIC_URL/auth/callback`, the webhook URL `$UNBOTTLE_PUBLIC_URL/webhooks/github` and a random webhook secret. Then generate a client secret and a private key.
 
 ## 4. Webhooks
 
@@ -94,9 +138,19 @@ Webhooks keep Unbottle in sync with activity on github.com: pushes, reviews, com
 
 To check that they arrive, open the App's settings on GitHub, go to **Advanced → Recent Deliveries**, and look for `200` responses. Unbottle logs each delivery as an `http` line with path `/webhooks/github`. GitHub must be able to reach `UNBOTTLE_PUBLIC_URL`; for an Unbottle instance that is reachable only privately, use a webhook relay or keep using **Pull from GitHub** in the UI.
 
+For WorkOS revocation updates, configure
+`$UNBOTTLE_PUBLIC_URL/webhooks/workos` with its own signing secret and subscribe
+to `organization_membership.created`, `organization_membership.updated`,
+`organization_membership.deleted`, `user.deleted`, `session.revoked` and
+`organization.deleted`. Store the secret in
+`UNBOTTLE_WORKOS_WEBHOOK_SECRET` or `_WEBHOOK_SECRET_FILE`. Provider
+reconciliation is still required because webhooks can be missed. WorkOS requires
+a publicly reachable HTTPS webhook endpoint; a private-only installation needs
+polling or a suitable public ingress. [WorkOS webhook documentation](https://workos.com/docs/events/data-syncing/webhooks)
+
 ## 5. Backups and restore
 
-Unbottle's state is the SQLite database (`/data/unbottle.db`) and the media objects. Git mirrors under `/data/mirrors` are re-fetched from GitHub when missing, and `/data/work` is scratch space.
+Unbottle's state includes SQLite (`/data/unbottle.db`), media objects and source mirrors under `/data/mirrors`. Missing mirrors can be fetched from GitHub only while their pinned commits still exist there; hosted repositories have no upstream backup. `/data/work` is scratch space.
 
 ### Snapshots with `unbottle-server backup`
 
@@ -120,21 +174,33 @@ Litestream replicates every change within about a second, by default to `s3://un
 
 ### Restoring
 
-Stop Unbottle, move the damaged database aside, and restore into the data volume:
+Use the [encrypted backup and recovery procedure](recovery-operations.md). Full
+backups preserve SQLite, pinned source mirrors, media and optional configuration.
+The helper restores only into new labelled volumes; it never overwrites a working
+production volume. Database-only snapshots and Litestream restores recover less.
 
-```sh
-ubc stop unbottle litestream
-ubc run --rm --no-deps --entrypoint sh unbottle -c \
-  'mkdir -p /data/old && mv /data/unbottle.db* /data/old/ 2>/dev/null; true'
-# From Litestream (add -timestamp 2026-10-05T12:00:00Z for a point in time):
-ubc --profile backup run --rm --no-deps litestream \
-  restore -config /etc/litestream.yml /data/unbottle.db
-# Or from a snapshot file:
-#   docker cp backup.db "$(ubc ps -aq unbottle)":/data/unbottle.db
-ubc --profile backup up -d
-```
+Keep the restored copy isolated and stopped. Run
+`unbottle-server prepare-recovery --confirm-restored-copy` against that copy before
+starting it. This clears restored provider freshness and GitHub grants, requiring
+new verification for sessions, API tokens and queued work. Review native grants
+for changes after the backup point before reopening access. Normal restarts do
+not need this command and keep their bounded outage leases.
 
-After a restore, check `/readyz` and sign in. If you restored to an older point, PRs and comments made since then are re-imported from GitHub by webhooks and **Pull from GitHub**; Unbottle-only data (walkthroughs, chapters) from after that point is lost. Clear Litestream's local state when you replace the database (`rm -rf /data/.unbottle.db-litestream` while it is stopped), so replication starts afresh.
+After startup check allowed and revoked users, `/readyz`, known review content,
+pinned source and media. The queue checks marked remote copies before repeating
+creates, and reconciliation recovers available external records. GitHub cannot
+recover unsynced work or local-only data written after the restore point. Use a
+fresh Litestream working directory rather than copying its old local state.
+
+### Source history
+
+Back up `/data/mirrors` as well as SQLite and media. Mirrors contain pinned
+review revisions, including commits that may no longer be fetchable after a
+force push or branch deletion. Re-cloning from GitHub does not guarantee recovery
+of that history. For a consistent filesystem backup, stop Unbottle or use a
+coordinated volume snapshot covering the database and mirrors. Keep the original
+`UNBOTTLE_SECRET` available through your secure operational process to decrypt
+stored integration credentials after restoration.
 
 ### Media
 
@@ -152,8 +218,13 @@ Product decision: **media is kept forever by default.** Deleting a media item in
 
 - **Media:** add a lifecycle rule to the bucket (S3/MinIO `mc ilm rule add --expire-days N local/unbottle`) if you want recordings to expire. Expired media shows as unavailable in the PR.
 - **Database backups:** Litestream's `snapshot.retention` in `deploy/compose.yml` (7 days by default). Prune your own `unbottle-server backup` snapshots as you see fit.
-- **Git mirrors and scratch:** `/data/mirrors` grows with the repositories you add. It can be deleted while Unbottle is stopped; Unbottle re-fetches mirrors as it needs them. Leftover `/data/work/media-*` directories are removed on start.
-- **Sessions and sign-in state** expire on their own (30 days for sessions).
+- **Git mirrors and scratch:** `/data/mirrors` grows with the repositories and
+  pinned review revisions. Preserve it as source history; deleting it can lose
+  revisions absent from the upstream host and prevents outage-time code review.
+  Leftover `/data/work/media-*` directories are removed on start.
+- **Sessions and sign-in state** expire on their own. WorkOS sessions default to
+  seven days and API tokens to ninety days, with earlier revocation and provider
+  revalidation. Compatibility sessions default to thirty days.
 
 ## 6. Upgrading
 
@@ -165,24 +236,138 @@ ubc up -d
 
 Take a `unbottle-server backup` first. Database migrations run automatically on start and are append-only; downgrading after a migration needs a restore from the backup. Shutdown is graceful: in-flight requests get 5 seconds to finish, and video jobs interrupted by the restart stay queued and are redone on start, so nothing is left half-written. Compose allows 30 seconds (`stop_grace_period`).
 
+### First upgrade to tenant authorization
+
+Migration 10 puts every pre-existing repository into the inaccessible `legacy`
+quarantine; migration 11 adds stable repository identity and authorization ordering.
+Old sessions and API tokens do not become WorkOS credentials. This
+is intentional: neither a new sign-in nor an organization binding claims old
+data automatically. Keep the old binary and a consistent pre-upgrade backup
+until the migration has been verified.
+
+Configure the intended tenant bindings, allow the migration to run, then stop
+the application before operator assignment:
+
+```sh
+ubc stop unbottle
+ubc run --rm --no-deps unbottle unbottle-server tenants
+ubc run --rm --no-deps unbottle unbottle-server adopt-repo \
+  --repo example-repo --to company --github-repo-id 123456789 \
+  --confirm-owner 'I verified that this repository belongs to the company tenant'
+ubc up -d unbottle
+```
+
+Replace the example ID with the verified immutable ID of the original repository.
+`gh api repos/OWNER/NAME --jq .id` identifies the current object; also compare
+its retained PRs and head commits to establish that it is the same repository.
+Choose the destination based on verified data ownership. Repeat only for the
+repositories that belong to that tenant. Adoption does not grant members
+repository permission: each user still needs their own verified access. Inspect
+pending work and actor mappings before resuming delivery of old jobs. Read the
+[security migration details](security.md) before using these commands.
+
+If an adopted repository is still unbound, keep the server stopped and use:
+
+```sh
+ubc run --rm --no-deps unbottle unbottle-server bind-github-repo \
+  --repo example-repo --tenant company --github-repo-id 123456789 \
+  --confirm-owner 'Operator verified the original repository ID and retained PR history'
+```
+
+Existing people sign in with WorkOS, link the GitHub account they previously
+used, and confirm **Use my existing account**. That preserves the old local ID,
+drafts and queued actors after proof of both identities. An offline alternative
+is `unbottle-server claim-account --github-id N --workos-user user_ID
+--confirm-owner 'verification statement'`, run with the server stopped. It must
+record who verified both accounts belong to the same person. The full procedure
+and conflict recovery are in [security.md](security.md#moving-accounts-from-github-sign-in-to-workos).
+
 ## 7. Operations
 
-- **Health:** `GET /healthz` is liveness: it returns 200 whenever the process serves HTTP and touches nothing else. `GET /readyz` returns per-check JSON for the database, git, storage (when configured) and ffmpeg (informational), and returns 503 when a required check fails. Both need no authentication. The image's `HEALTHCHECK` runs `unbottle-server healthcheck`.
+- **Health:** `GET /healthz` is liveness. `GET /readyz` returns 503 when a required
+  dependency fails. Both need no authentication and must expose no tenant
+  activity, provider credentials or internal storage errors. Use authenticated
+  sync views and operator logs for detail. The image's `HEALTHCHECK` runs
+  `unbottle-server healthcheck`.
 - **Logs:** compose sets `UNBOTTLE_LOG_FORMAT=json`. Every request gets a `request_id` (also returned as `X-Request-Id`), which appears on the access line and on any error logged during the request. Only paths are logged, never query strings, headers, cookies or tokens, and anything that looks like a GitHub or Unbottle token is redacted from messages. `UNBOTTLE_LOG_LEVEL=debug` adds detail.
 - **CLI in the container:** the image includes `unbottle`, for example `docker run --rm unbottle:latest unbottle pr list` with `UNBOTTLE_URL` and `UNBOTTLE_TOKEN` set.
+- **Audit:** the server's `audit` command reads local security records for an
+  operator with filesystem access. Workspace administrators can download their
+  tenant's archive through `/api/audit/export`. Operator `audit export`, `verify`
+  and `prune` commands support private archives and opt-in retention; pruning
+  defaults to a dry run and requires a complete verified operator archive.
+  See [audit operations](audit-operations.md). Protect exported archives and do
+  not expose the database or operator command as a public endpoint.
+
+### Storage and host boundary
+
+Tenant authorization protects application access. WorkOS does not encrypt Git
+mirrors, SQLite review content, media, or backups. Use encrypted disks and
+encrypted backup storage, restrict host and volume access, and keep S3 buckets,
+MinIO and its console private. Restrict provider keys and `UNBOTTLE_SECRET` to
+the service identity. A host or database administrator can read stored data;
+the application does not provide isolation against that administrator.
+
+Protect each environment's keys and tenant bindings separately. Verify restore
+procedures against synthetic data before importing company repositories, and
+reconcile external identity state after a restore before reopening access.
+
+### GitHub outages and synchronization
+
+Run one Unbottle server process per database. Review records and outgoing jobs
+are committed together in SQLite; a restart resumes interrupted synchronization.
+A GitHub outage is not an Unbottle readiness failure. `/api/sync` and each PR's
+sync panel provide authenticated detail. Do not restart a healthy Unbottle instance
+repeatedly merely because its GitHub queue is waiting.
+
+`UNBOTTLE_ACCESS_LEASE` controls how old a previously verified GitHub repository
+grant can be while GitHub cannot answer (default `24h`; `0` disables fallback).
+The UI warns when access uses stored verification. A definitive denial clears
+the grant. Unknown repository access and new GitHub account links still require
+GitHub. `UNBOTTLE_ACCESS_GRACE` remains a deprecated alias.
+
+WorkOS has an independent identity allowance: `UNBOTTLE_IDENTITY_LEASE` defaults
+to `1h`, with normal checks every `UNBOTTLE_IDENTITY_RECHECK=5m`. Active tenant
+membership and a valid session/token remain necessary during a GitHub outage.
+Signed revocation events apply locally; bounded revalidation covers missed
+events. A revocation known only to an unreachable provider cannot be detected
+immediately. Neither provider's failures extend its last successful check.
+
+`UNBOTTLE_SYNC_PULL_INTERVAL` controls periodic incoming reconciliation (default
+`10m`; `0` disables it). It refreshes known PRs and lists linked repositories to
+discover missed new/reopened PRs. Discovery needs a GitHub App or bot token and
+never borrows another user's credentials. Webhooks remain useful for prompt
+updates and are stored as durable tasks. Incoming failures are visible separately from outgoing work.
+While an outgoing operation remains pending or blocked, its local intent wins
+over the corresponding incoming GitHub field; concurrent edits are not merged.
+
+Transient failures retry with a backoff base capped at fifteen minutes, plus
+jitter or a longer rate-limit retry hint from GitHub. Work does not expire
+because GitHub remains down. Definitive authentication, permission, validation,
+or conflict failures become blocked jobs. Fix the cause and use **Retry now**;
+credential failures can resume after the originating user signs in again. No
+user action silently falls back to the bot. Jobs revalidate the stable actor's
+tenant membership and repository permission before delivery; retry is not an
+authorization bypass. Discarding a job stops delivery and
+may let a subsequent pull replace that local field with GitHub's copy.
+
+Merges, auto-merge, suggestion commits, and branch updates still require live
+GitHub checks. The external copy is not a full Unbottle backup; retain SQLite,
+source history, and media independently.
 
 ## 8. Troubleshooting
 
 | Symptom | Cause and fix |
 |---|---|
-| Every page says "Unbottle is not configured yet" | GitHub sign-in isn't set. Finish [step 3](#3-create-the-github-app), then `ubc up -d`. |
+| Startup refuses missing identity configuration | Complete the WorkOS keys, client ID, tenant bindings and secret. Do not switch company hosting to development mode to bypass the failure. |
+| Existing repositories disappear after upgrade | Check the `legacy` quarantine and perform explicit operator assignment as described above. |
+| Sign-in succeeds but a repository is missing | Verify active membership in the selected approved tenant, the repository's tenant assignment, GitHub account linking, and that person's GitHub permission. Installation/bot access alone is insufficient. |
 | `/setup` returns 403 | You're not on loopback; add `?token=<UNBOTTLE_SETUP_TOKEN>`, and check the variable is set in `deploy/.env`. |
-| `/setup` returns 404 | Sign-in is already configured, so setup is disabled. To start over, clear the `UNBOTTLE_GITHUB_*` values. |
+| `/setup` returns 404 | Identity is configured, so bootstrap setup is disabled. Manage the GitHub App in GitHub; preserve the hosted identity settings. |
 | "This setup link is invalid or has expired" | The callback opened in another browser, more than an hour passed, or Unbottle restarted mid-flow. Start again at `/setup`. |
 | GitHub says the redirect URL or callback doesn't match | `UNBOTTLE_PUBLIC_URL` differs from the URL in your browser. Fix it, restart, and run `/setup` again (or edit the App's URLs on GitHub). |
 | Sign-in loops back to the sign-in page | The cookie is `Secure` but you're browsing over `http://`, or the proxy changes the host. Use the `https://` URL in `UNBOTTLE_PUBLIC_URL`. |
-| `/readyz` shows `storage: fail` | MinIO/S3 is unreachable or the credentials are wrong. Check `ubc logs minio` and the `UNBOTTLE_S3_*` values. Unbottle retries for about 30 seconds on start, then runs with media disabled until it is restarted. |
-| `/readyz` shows `database: fail` | The `/data` volume is full or not writable by UID 10001: `ubc exec unbottle df -h /data`. |
+| Readiness fails | Inspect operator logs for the failing database/storage dependency. Check volume space, UID 10001 access, MinIO and the `UNBOTTLE_S3_*` settings. Public health responses intentionally omit sensitive detail. |
 | Videos stay "Processing" | Check `ubc logs unbottle` for `media processing failed`. ffmpeg must be present (`/readyz` reports it). Jobs resume after a restart. |
 | Webhook deliveries fail with 401 | `UNBOTTLE_WEBHOOK_SECRET` differs from the App's webhook secret. Set the same value in both. |
 | Webhook deliveries fail with 503 | `UNBOTTLE_WEBHOOK_SECRET` is unset, so the endpoint is off. |

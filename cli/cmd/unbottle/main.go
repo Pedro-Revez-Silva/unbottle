@@ -38,7 +38,9 @@ Usage:
   unbottle media add -repo R -branch B|-github-pr N [-commit SHA] [-group G] <file>...   from CI
   unbottle diagram add <id> <steps.json>        add an animated diagram ({"title":..., "steps":[...]})
   unbottle repo add <owner/repo | url | path>
-  unbottle auth login | logout | status         sign in through GitHub in your browser
+  unbottle repo create <name>                    (a repository hosted by Unbottle)
+  unbottle repo push <name> [branch...]          (copy branches into it; default: current)
+  unbottle auth login | logout | status         sign in through your browser (company account or GitHub)
   unbottle mcp                                  MCP server URL and client config for agents
 
 Environment:
@@ -89,6 +91,10 @@ func main() {
 		err = diagramAdd(args)
 	case "repo add":
 		err = repoAdd(args)
+	case "repo create":
+		err = repoCreate(args)
+	case "repo push":
+		err = repoPush(args)
 	case "auth login":
 		err = authLogin(args)
 	case "auth logout":
@@ -175,6 +181,8 @@ func prCreate(args []string) error {
 	fmt.Printf("Created PR %d: %s\n  %s/prs/%d\n", out.ID, out.Title, base, out.ID)
 	if out.GitHubURL != "" {
 		fmt.Printf("  %s\n", out.GitHubURL)
+	} else if !*noGH && r.GitHubOwner != "" {
+		fmt.Println("  Opening it on GitHub in the background (see the PR page for progress).")
 	}
 	fmt.Println("Next: add a walkthrough in the UI, or `unbottle media add` a recording.")
 	return nil
@@ -299,13 +307,14 @@ func prComment(args []string) error {
 		return errors.New("-body is required")
 	}
 	var out struct {
-		ID        int64  `json:"id"`
-		GitHubURL string `json:"githubUrl"`
+		ID        int64      `json:"id"`
+		GitHubURL string     `json:"githubUrl"`
+		Sync      *syncState `json:"sync"`
 	}
 	if err := call("POST", "/api/prs/"+id+"/comments", map[string]any{"body": *body, "filePath": *file, "line": *line, "parentId": *replyTo, "pending": *pending}, &out); err != nil {
 		return err
 	}
-	fmt.Printf("Comment %d posted %s\n", out.ID, out.GitHubURL)
+	fmt.Printf("Comment %d saved%s\n", out.ID, out.Sync.describe(out.GitHubURL))
 	return nil
 }
 
@@ -393,14 +402,35 @@ func prReview(args []string) error {
 		event = "REQUEST_CHANGES"
 	}
 	var out struct {
-		State     string `json:"state"`
-		GitHubURL string `json:"githubUrl"`
+		State     string     `json:"state"`
+		GitHubURL string     `json:"githubUrl"`
+		Sync      *syncState `json:"sync"`
 	}
 	if err := call("POST", "/api/prs/"+id+"/reviews", map[string]string{"event": event, "body": *body}, &out); err != nil {
 		return err
 	}
-	fmt.Printf("Review submitted: %s %s\n", out.State, out.GitHubURL)
+	fmt.Printf("Review submitted: %s%s\n", out.State, out.Sync.describe(out.GitHubURL))
 	return nil
+}
+
+// syncState is how far a saved change has got to GitHub (see the server's SyncState).
+type syncState struct {
+	State string `json:"state"`
+	Error string `json:"error"`
+}
+
+func (s *syncState) describe(url string) string {
+	switch {
+	case url != "":
+		return " " + url
+	case s == nil || s.State == "local":
+		return " in Unbottle"
+	case s.State == "blocked":
+		return " in Unbottle; not copied to GitHub: " + s.Error
+	case s.State == "synced":
+		return " and synced to GitHub"
+	}
+	return " in Unbottle; copying to GitHub in the background"
 }
 
 func prStatus(args []string) error {
@@ -703,6 +733,64 @@ func repoAdd(args []string) error {
 		return err
 	}
 	fmt.Printf("Added %s (%s)\n", out.Name, out.Source)
+	return nil
+}
+
+func repoCreate(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: unbottle repo create <name>")
+	}
+	var out repo
+	if err := call("POST", "/api/repos/native", map[string]string{"name": args[0]}, &out); err != nil {
+		return err
+	}
+	fmt.Printf("Created %s, hosted by Unbottle. Copy branches into it with: unbottle repo push %s main <branch>\n", out.Name, out.Name)
+	return nil
+}
+
+// repoPush copies branches of the current checkout into a repository hosted by Unbottle,
+// as a git bundle (like a forced push of those branches).
+func repoPush(args []string) error {
+	if len(args) < 1 {
+		return errors.New("usage: unbottle repo push <name> [branch...]")
+	}
+	name, branches := args[0], args[1:]
+	if len(branches) == 0 {
+		b, err := git("rev-parse", "--abbrev-ref", "HEAD")
+		if err != nil || b == "HEAD" {
+			return errors.New("not on a branch; name the branches to push")
+		}
+		branches = []string{b}
+	}
+	dir, err := os.MkdirTemp("", "unbottle-bundle-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	file := filepath.Join(dir, "push.bundle")
+	cmd := exec.Command("git", append([]string{"bundle", "create", "--quiet", file}, branches...)...)
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("git bundle create: %w", err)
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	resp, err := do("POST", "/api/repos/"+url.PathEscape(name)+"/bundle", f, "application/octet-stream")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Branches  []string `json:"branches"`
+		Refreshed int      `json:"refreshed"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return err
+	}
+	fmt.Printf("Pushed %s to %s; %d open PR(s) updated\n", strings.Join(out.Branches, ", "), name, out.Refreshed)
 	return nil
 }
 

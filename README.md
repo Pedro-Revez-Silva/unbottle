@@ -1,30 +1,53 @@
 # Unbottle
 
-A PR review platform that sits on top of GitHub. Developers push to GitHub as usual, then open and review PRs in Unbottle. Unbottle creates the GitHub PR, keeps comments in sync, and adds what GitHub lacks:
+A development and review platform for humans and agents. Unbottle is intended to
+be the home for PRs, discussions, and reviews, with GitHub initially providing
+code hosting and an external copy of selected review records. Developers push
+code to GitHub and review it in Unbottle. The direction is independent review,
+then repository administration and hosting; see the [architecture and platform
+stages](docs/architecture.md).
+
+The review experience includes:
 
 - **Walkthroughs**: code is read in a logical order (sections of hunks), not alphabetically. Every changed hunk must appear somewhere, so nothing can hide.
 - **Video and animated diagrams**: video chapters and diagram steps link to code, so the diff follows along as they play.
-- **Big diffs**: Unbottle computes diffs itself from a git mirror. Nothing is truncated, and the virtualized viewer stays smooth at 100k+ lines.
+- **Big diffs**: Unbottle computes diffs itself from a git mirror. Nothing is truncated, and the virtualized viewer loads hunk bodies as they are needed.
 - **Moved code**: blocks moved between or within files show as moves (purple, linked to the other side), not as deletions and additions. Exact moves are dimmed so real changes stand out.
 - **Review across force-pushes**: every head is pinned, so you can view "changes since your last review" even after history rewrites.
+- **Durable review work**: comments, reviews, viewed state, and PR edits save in
+  Unbottle together with a persistent synchronization job. GitHub receives the
+  changes in the background; an outage does not turn a successful local save
+  into lost review work. The UI and API expose pending and blocked delivery.
 - **Review and merge**: approve or request changes with batched pending comments, threaded replies, and resolution synced with GitHub. CI checks show in the header, and failing-check annotations appear on the exact diff lines. Merges pin the head you reviewed.
 - **Inbox**: PRs grouped by what you should do next: reviews requested from you, your PRs and what each is waiting on, and PRs that changed since you reviewed them.
-- **The whole GitHub PR page**: reviewers (users and teams), assignees, labels, draft/ready, base branch, auto-merge, viewed files, comment edits and deletions, all synced both ways with GitHub. Reviewers can write `suggestion` blocks, and the author commits one or several as a single commit.
+- **GitHub PR integration**: reviewers (users and teams), assignees, labels, draft/ready, base branch, auto-merge, viewed files, comment edits and deletions. Reviewers can write `suggestion` blocks, and the author commits one or several as a single commit.
 - **Stacked PRs**: a PR based on another PR's branch shows the whole stack, and warns when a lower layer changed and a layer needs a rebase.
-- **Sign in with GitHub**: everyone acts on GitHub as themselves, and only sees repositories they can read on GitHub.
+- **WorkOS identity and tenant authorization**: each workspace maps to an
+  approved WorkOS organization. GitHub authority requires membership and the
+  user's own linked GitHub permission; native authority requires an explicit
+  local grant. Stored GitHub permissions support
+  bounded outage access. See the [security contract](docs/architecture.md#identity-tenants-and-repository-authorization).
+- **Native repository permissions and bot copies**: repository administrators
+  manage grants and can explicitly choose bot delivery for GitHub copies.
+  Authorized WorkOS members can review without linking GitHub; native repositories
+  accept branch content as Git bundles. See [repository permissions](docs/repository-permissions.md).
 - **Media from CI**: CI uploads screenshots and recordings with an API token, tied to the commit they were made for and grouped per run. Before/after image comparisons are shown with a slider. Videos can be transcribed: captions, a clickable transcript, and search over what was said.
 - **Agent-friendly**: an MCP server at `/mcp` gives agents a PR's full context in walkthrough order (with hunk IDs, review state, failing checks and video transcripts), plus comments, reviews, metadata and suggestions, and lets them propose walkthroughs for the author to accept. `unbottle pr context <id>` prints the same context. See [Agents](#agents).
 
-Status: trial-ready prototype. See [docs/trial-goals.md](docs/trial-goals.md) for what the trial covers.
+Status: trial prototype. See [trial goals](docs/trial-goals.md) for feature scope,
+[testing](docs/testing.md) for the automated coverage and local commands, and the
+[backlog](docs/backlog.md) for the remaining work before a live pilot.
+The WorkOS security layer has synthetic regression coverage. Company testing
+still requires a real WorkOS/GitHub pilot; the existing GitHub-only demo does
+not establish that readiness. See [security setup and migration](docs/security.md).
 
 ## Self-hosting
 
 A single image contains the server, the web app, the `unbottle` CLI, git and ffmpeg. [`deploy/compose.yml`](deploy/compose.yml) runs it with MinIO, plus an optional Litestream sidecar for continuous SQLite backups:
 
 ```sh
-cp deploy/.env.example deploy/.env       # set UNBOTTLE_PUBLIC_URL and UNBOTTLE_S3_SECRET_KEY
+cp deploy/.env.example deploy/.env       # configure WorkOS, tenant bindings, GitHub and storage
 docker compose -f deploy/compose.yml --env-file deploy/.env up -d --build
-# then open $UNBOTTLE_PUBLIC_URL/setup?token=$UNBOTTLE_SETUP_TOKEN to create the GitHub App
 ```
 
 [docs/self-hosting.md](docs/self-hosting.md) covers the reverse proxy (Caddy with automatic TLS), webhooks, upgrades, backups and restore, and troubleshooting. `GET /healthz` (liveness) and `GET /readyz` (database, git and storage checks; 503 when a required check fails) need no authentication. `unbottle-server backup <path>` writes a consistent snapshot of the database while Unbottle runs.
@@ -57,17 +80,109 @@ UNBOTTLE_S3_ENDPOINT=127.0.0.1:9000 UNBOTTLE_S3_ACCESS_KEY=unbottle UNBOTTLE_S3_
 
 For frontend development, run `bun run dev` in `web/` (it proxies `/api` and `/media` to the server).
 
+## Tests and CI
+
+`go test ./...` runs the backend suite. In `web/`, run `bun install --frozen-lockfile`,
+`bun run test:unit` for the browser identity boundary, `bunx playwright install chromium`,
+then `bun run test:e2e` to build the frontend
+and exercise the core review flows in Chromium. Each browser test starts isolated
+Unbottle and fake GitHub servers with synthetic data; it needs no GitHub credentials
+or existing development server. See [testing](docs/testing.md) for prerequisites,
+coverage, debugging and retained failure evidence.
+
+The [CI workflow](.github/workflows/ci.yml) runs Go tests/builds and the frontend
+build/browser suite on pull requests and pushes to `main`.
+
+### Reviewing during a GitHub outage
+
+The Unbottle server must remain reachable. Already fetched code, PR records,
+discussion, and review progress are stored on its side. Existing sessions and
+API tokens keep working during a transient GitHub failure; initial sign-in and
+access to a repository never verified for that user still require GitHub.
+
+Comments, replies, edits, deletions, thread resolution, reviews, viewed state,
+and PR text and review metadata save locally. Their outgoing work is committed
+in the same transaction and survives a restart. Workers deliver it as the
+originating user, preserving dependencies and checking for earlier successful
+copies before retrying an ambiguous create. Transient failures retry with
+backoff; definitive refusals become visible blocked jobs. Signing in again
+resumes jobs blocked on that user's credentials.
+
+The PR's sync indicator distinguishes saved work from its GitHub copy and shows
+pending jobs, errors, retry actions, and incoming freshness. REST clients use
+`GET /api/prs/{id}/sync` or `GET /api/sync`; agents can use `get_sync_status`.
+`POST /api/sync/jobs/{jid}/retry` retries a job. An actor can manage their own
+jobs; managing another user's job needs repository write access.
+
+Previously verified GitHub repository access is available for up to 24 hours
+since its last successful check by default (`UNBOTTLE_ACCESS_LEASE`). The UI
+warns when access relies on stored verification. A definitive denial does not
+use that fallback. WorkOS identity and membership have a separate one-hour
+outage lease (`UNBOTTLE_IDENTITY_LEASE`), with normal revalidation every five
+minutes. Set either lease to `0` to fail closed when that provider cannot
+revalidate. Failures never extend the last successful verification time.
+
+Webhooks record durable incoming work. Periodic reconciliation also refreshes
+known GitHub PRs and lists linked repositories to discover new or reopened PRs
+whose webhook was missed, by default every ten minutes. Repository discovery
+requires a GitHub App or bot token. While a local operation is
+pending or blocked, its intent takes precedence over incoming GitHub data;
+concurrent external edits are not merged automatically. Discarding a sync job
+stops delivery and lets later incoming data replace the affected local field.
+
+Merging, auto-merge, suggestion commits, and branch updates still require live
+GitHub checks. A locally saved review may not yet satisfy GitHub's merge rules;
+the merge panel shows synchronization lag separately from merge readiness.
+
+GitHub holds only selected mirrored records. Back up the Unbottle database,
+source history, and media to preserve private drafts, walkthroughs, media, and
+pending work. See [self-hosting](docs/self-hosting.md) and the
+[architecture](docs/architecture.md).
+
+Existing deployments need an explicit tenant migration. Old repositories are
+quarantined, their immutable GitHub IDs must be bound, and existing people claim
+their accounts after proving both WorkOS and GitHub identities. Review history,
+private drafts and queued actors retain their local IDs. See
+[the upgrade procedure](docs/self-hosting.md#first-upgrade-to-tenant-authorization).
+
+Workspace administrators can download tenant audit archives, and operators can
+export, verify and explicitly prune archived entries. Retention is disabled by
+default; runtime audit records remain append-only. See
+[audit operations](docs/audit-operations.md).
+
 ### Signing in
 
-Unbottle has three modes:
+`UNBOTTLE_AUTH_MODE` selects the identity boundary:
 
-- **GitHub sign-in (team use).** Each person signs in with GitHub, and Unbottle acts on GitHub as them, with their permissions. Create a GitHub App (recommended) or an OAuth App with the callback URL `$UNBOTTLE_PUBLIC_URL/auth/callback`, then set `UNBOTTLE_GITHUB_CLIENT_ID`, `UNBOTTLE_GITHUB_CLIENT_SECRET` and a random `UNBOTTLE_SECRET` (32+ characters; it encrypts stored GitHub tokens). Background work (fetching, webhooks, importing PRs) uses the App's installation tokens (`UNBOTTLE_GITHUB_APP_ID` plus `UNBOTTLE_GITHUB_APP_PRIVATE_KEY_FILE`) or a service account's `UNBOTTLE_GITHUB_BOT_TOKEN`.
-- **Single-user dev mode.** Without a client ID, Unbottle uses `GITHUB_TOKEN` (or `gh auth token`) for everything and needs no sign-in. Only on a loopback address: on any other address, an unconfigured Unbottle serves nothing but `/setup` and the health checks.
-- **Local only.** No GitHub at all; review local repositories.
+- **`workos` — hosted tenant mode.** WorkOS AuthKit identifies the user, and an
+  explicit organization allowlist binds tenants. GitHub OAuth links a code-host
+  account after sign-in; it is not a second route around WorkOS. A WorkOS account
+  can exist without GitHub. GitHub authority requires that user's verified GitHub
+  access; native authority uses local grants. Partial WorkOS configuration fails startup.
+- **`github-compat` — compatibility mode.** The older GitHub sign-in flow uses
+  one separate workspace. Select it explicitly for a non-loopback listener;
+  it is not the WorkOS tenant deployment for company testing.
+- **`dev` — local single-user mode.** Loopback only, with loopback Host and Origin
+  checks. It can use `GITHUB_TOKEN` (or `gh auth token`) or review local repositories
+  without GitHub. It is not a hosted authorization model.
 
-The CLI signs in with `unbottle auth login`, which opens the browser and receives an Unbottle API token on a one-shot loopback port. CI uses a token created under **Settings → API tokens** (`UNBOTTLE_TOKEN=unbottle_…`).
+WorkOS uses `$UNBOTTLE_PUBLIC_URL/auth/workos/callback`. The GitHub App/OAuth App
+uses `$UNBOTTLE_PUBLIC_URL/auth/callback`. Set a random `UNBOTTLE_SECRET` of at
+least 32 characters to encrypt stored provider tokens. Background repository
+reads use App installation credentials or `UNBOTTLE_GITHUB_BOT_TOKEN`; that
+service access never grants a user permission to see repository contents.
 
-The easiest way to create the App is **`/setup`**: while sign-in isn't configured, it registers a correctly configured GitHub App through GitHub's [manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest) (on github.com or GitHub Enterprise) and shows the values for your `.env`. It answers only loopback clients, or requests carrying `?token=$UNBOTTLE_SETUP_TOKEN`. See [docs/self-hosting.md](docs/self-hosting.md#3-create-the-github-app).
+The CLI signs in with `unbottle auth login`, which opens the browser and receives
+an Unbottle API token on a one-shot loopback port. CI uses a token created under
+**Settings → API tokens** (`UNBOTTLE_TOKEN=unbottle_…`). Tokens belong to one
+user and tenant, expire, and remain subject to membership and repository checks.
+
+An unconfigured bootstrap instance can create the GitHub App through **`/setup`**
+and GitHub's [manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest).
+It answers only loopback clients or requests carrying `UNBOTTLE_SETUP_TOKEN`.
+For WorkOS hosting, configure the providers before starting; do not remove a
+working identity configuration to re-enable setup. See
+[self-hosting](docs/self-hosting.md#3-create-the-github-app).
 
 GitHub App permissions: Pull requests (read/write), Contents (read/write, to apply suggestions and update branches), Issues (read, for conversation-comment webhooks), Checks (read), Commit statuses (read), Metadata (read), Members (read, for team reviewers). Subscribe the App's webhook to Push, Pull request, Pull request review, Pull request review comment, Pull request review thread, Issue comment, Check run and Status.
 
@@ -79,14 +194,30 @@ GitHub App permissions: Pull requests (read/write), Contents (read/write, to app
 | `UNBOTTLE_DATA_DIR` | `./data` | SQLite DB, git mirrors, scratch space |
 | `UNBOTTLE_PUBLIC_URL` | `http://$UNBOTTLE_ADDR` | Links written into GitHub PR bodies |
 | `UNBOTTLE_WEB_DIR` | `./web/dist` | Built frontend |
-| `UNBOTTLE_SECRET` | – | Required with sign-in; encrypts stored GitHub tokens |
-| `UNBOTTLE_GITHUB_CLIENT_ID` / `_CLIENT_SECRET` | – | Enables GitHub sign-in |
+| `UNBOTTLE_AUTH_MODE` | inferred locally; Compose uses `workos` | `workos`, `github-compat`, or loopback-only `dev`; partial WorkOS configuration never downgrades |
+| `UNBOTTLE_SECRET` | – | Required with authentication; encrypts stored provider tokens |
+| `UNBOTTLE_WORKOS_API_KEY` / `_API_KEY_FILE` | – | WorkOS server API key, inline or mounted from a private file |
+| `UNBOTTLE_WORKOS_CLIENT_ID` | – | AuthKit application in the dedicated environment |
+| `UNBOTTLE_WORKOS_TENANTS` | – | Approved `slug=org_ID` bindings, comma separated; required in WorkOS mode |
+| `UNBOTTLE_WORKOS_WEBHOOK_SECRET` / `_WEBHOOK_SECRET_FILE` | – | Verify `/webhooks/workos` revocation events; polling remains available without webhooks |
+| `UNBOTTLE_WORKOS_ISSUER` | SDK default | Trusted issuer for a custom AuthKit domain |
+| `UNBOTTLE_WORKOS_BASE_URL` | WorkOS API | Protocol-fixture override; not needed for deployment |
+| `UNBOTTLE_WORKOS_ALLOW_IMPERSONATION` | `false` | Refuse WorkOS impersonated sessions unless explicitly enabled |
+| `UNBOTTLE_AUDIT_RETENTION_DAYS` | `0` | Keep audit entries forever by default; offline verified-archive pruning can opt into at least 30 days |
+| `UNBOTTLE_GITHUB_CLIENT_ID` / `_CLIENT_SECRET` | – | Explicit account linking in WorkOS mode; sign-in in compatibility mode |
 | `UNBOTTLE_GITHUB_APP_ID` / `_APP_PRIVATE_KEY_FILE` | – | GitHub App for background work (`UNBOTTLE_GITHUB_APP_PRIVATE_KEY` takes the PEM inline instead of a file) |
 | `UNBOTTLE_GITHUB_BOT_TOKEN` | – | Alternative to the App for background work |
 | `UNBOTTLE_GITHUB_WEB_URL` | `https://github.com` | GitHub Enterprise web URL (OAuth endpoints) |
 | `GITHUB_TOKEN` | `gh auth token` | Dev mode only; without it Unbottle runs local-only |
 | `UNBOTTLE_GITHUB_API_URL` | github.com | GitHub Enterprise (or the fake below) REST base URL |
 | `UNBOTTLE_WEBHOOK_SECRET` | – | Enables `POST /webhooks/github` (subscribe to push, pull_request, reviews, comments, check_run, status) |
+| `UNBOTTLE_ACCESS_LEASE` | `24h` | Maximum GitHub repository grant age during an outage; `0` disables fallback |
+| `UNBOTTLE_ACCESS_GRACE` | – | Deprecated alias for the repository access lease; prefer `_ACCESS_LEASE` |
+| `UNBOTTLE_IDENTITY_LEASE` | `1h` | Maximum WorkOS session/membership verification age during an outage; `0` disables fallback |
+| `UNBOTTLE_IDENTITY_RECHECK` | `5m` | Normal WorkOS revalidation interval |
+| `UNBOTTLE_SESSION_TTL` | `168h` WorkOS, `720h` compatibility | Absolute local session lifetime (Go duration) |
+| `UNBOTTLE_API_TOKEN_TTL` | `2160h` | Maximum lifetime of tenant-bound API tokens (Go duration) |
+| `UNBOTTLE_SYNC_PULL_INTERVAL` | `10m` | Refresh known PRs and discover missed new/reopened PRs in linked repositories; discovery needs an App or bot token. `0` disables periodic reads while retaining webhooks and manual pulls |
 | `UNBOTTLE_S3_ENDPOINT` / `_ACCESS_KEY` / `_SECRET_KEY` / `_BUCKET` / `_REGION` / `_SSL` | – / – / – / `unbottle` / `us-east-1` / `false` | Media storage |
 | `UNBOTTLE_STORAGE_DIR` | – | Store media on the local filesystem instead of S3 (used when `UNBOTTLE_S3_ENDPOINT` is unset) |
 | `UNBOTTLE_SETUP_TOKEN` | – | Unlocks `/setup` (GitHub App creation) for non-loopback clients while sign-in is unconfigured |
@@ -168,12 +299,14 @@ Tools:
 | `get_pr_context(pr, since?, include_generated?)` | The markdown context (same as `unbottle pr context`). Each hunk is fenced as ` ```diff id=<hunk id>` |
 | `get_diff_hunks(pr, ids)` | Full hunks with old/new line numbers, for line comments |
 | `list_comments(pr)`, `add_comment(pr, body, file?, line?, side?, reply_to?, pending?)` | Read and write comments, replies and pending review comments |
-| `submit_review(pr, event, body)` | Approve, request changes or comment, posting pending comments as one GitHub review |
+| `submit_review(pr, event, body)` | Save a verdict and publish draft comments in Unbottle; copy the review to GitHub in the background |
 | `get_status(pr)` | Reviews, checks, auto-merge, blockers |
+| `get_sync_status(pr)` | Pending and blocked delivery plus incoming freshness for a PR |
+| `retry_sync(job)` | Retry an authorized queued or blocked synchronization job |
 | `propose_walkthrough(pr, sections, rationale?)` | Suggest a reading order (see below) |
 | `add_diagram(pr, title, steps)`, `set_chapters(media_id, chapters)` | Media, as in the UI (write access) |
-| `create_pr(repo, title, body, base, head, publish, draft, reviewers?, assignees?, labels?)` | Open a PR from a pushed branch |
-| `update_pr_meta(pr, add_reviewers?, remove_reviewers?, add_assignees?, remove_assignees?, labels?, draft?, base?)` | Reviewers, assignees, labels, draft and base branch, on GitHub (write access) |
+| `create_pr(repo, title, body, base, head, publish, draft, reviewers?, assignees?, labels?)` | Save a PR from available Git refs and optionally queue GitHub publication; `githubNumber` is initially zero until published |
+| `update_pr_meta(pr, add_reviewers?, remove_reviewers?, add_assignees?, remove_assignees?, labels?, draft?, base?)` | Save reviewers, assignees, labels, draft and base branch locally, then synchronize (write access) |
 | `apply_suggestions(pr, items, message?)` | Commit ```` ```suggestion ```` blocks from comments as one commit (write access) |
 
 ### Walkthrough proposals
@@ -195,13 +328,45 @@ In the walkthrough panel, each proposal shows as a banner ("@bot proposed a walk
 - **Hunk IDs** are content hashes (file + changed lines), so viewed state and walkthrough assignments survive pushes that leave a hunk unchanged. When a push rewrites an assigned hunk, the file's new hunks take its place in the same section.
 - **Media:** uploads stream straight to S3 (or a local directory). Videos are transcoded to H.264 MP4 with a poster frame and GIF preview, and are served through the API with Range support. HTML is served with a CSP sandbox and rendered in a sandboxed iframe. Media is flagged stale when the files it references change after the commit it was made for.
 - **Transcripts:** when `UNBOTTLE_TRANSCRIBE_CMD` is set, the processor extracts 16 kHz mono audio after transcoding, runs the command, and parses the VTT, SRT or whisper JSON it writes into timed segments. The segments are indexed with SQLite FTS5 and served as a WebVTT caption track.
-- **Reviews:** comments marked pending stay private until the reviewer submits a verdict. They are then posted as one GitHub review; any GitHub can't place on its diff are posted separately with a link. Replies use GitHub's reply endpoint, and resolving a thread calls GitHub's GraphQL `resolveReviewThread`. Checks are cached for 20 seconds and refreshed by `check_run`/`status` webhooks.
-- **GitHub:** Unbottle writes a managed block (summary, walkthrough outline, video preview, link back) into the PR body. Anything written outside that block is preserved. Comments are mirrored to GitHub as line comments when GitHub can place them; otherwise they're posted as conversation comments linking to the exact spot in Unbottle. Webhooks and "Pull from GitHub" import comments made on github.com.
+- **Reviews:** pending comments stay private until the reviewer submits a verdict.
+  The verdict, reviewed revision, comments, and outgoing work are saved locally.
+  GitHub synchronization uses the original actor and stable operation markers;
+  retries and restarts reconcile existing copies before creating new ones.
+  Replies and thread resolution preserve their dependencies in the queue.
+- **GitHub:** a managed PR-body block contains the summary, walkthrough outline,
+  media preview, and link back; text outside it is preserved. Webhooks persist
+  incoming tasks, and periodic reads recover missed updates. Incoming pulls
+  preserve unsynced local work and only infer comment deletion from a complete
+  listing. See [reviewing during an outage](#reviewing-during-a-github-outage).
 
-## Known gaps (PoC)
+## Current limits
 
-- No reviewer requests, labels or assignees yet.
-- Comments edited on github.com aren't re-synced; only new ones are imported.
-- No auto-merge or merge queue.
-- The media worker uses an in-process queue backed by SQLite rows, not a general job system.
-- No HLS adaptive streaming yet. MP4 with faststart covers typical recording lengths.
+- Automated integration tests use synthetic provider fixtures. A dedicated real
+  WorkOS environment, GitHub App installation, offboarding and webhook delivery,
+  and deployment/restore rehearsal still need a live pilot.
+- Run a single Unbottle server process against each database. Sync recovery and
+  worker coordination currently assume one process.
+- GitHub still hosts code and performs merges and suggestion commits. Independent
+  repository roles and administration, clone/push hosting, and additional
+  versioning backends are future [platform stages](docs/architecture.md).
+- Existing markerless comments that failed delivery before the durable queue was
+  introduced are blocked for explicit review; automatically posting them could
+  duplicate an earlier remote success.
+- Review work on unpublished linked PRs is held locally until publication, then
+  released in its original order. Older reviews saved before durable submission
+  snapshots existed cannot recover those snapshots automatically; their existing
+  comments use the legacy publication catch-up.
+- GitHub placement errors that the integration recognizes use anchored comment
+  copies. Unrecognized validation errors remain blocked for inspection. The
+  classifier still needs validation against live GitHub responses.
+- Browser coverage is a baseline for the core review flows; it does not cover every
+  trial acceptance criterion, browser or viewport. See the [coverage list](docs/testing.md).
+- MCP tools support diagrams and video chapters; recording/image uploads use the
+  CLI or REST API. There is no MCP file-upload tool yet.
+- The media worker uses two in-process workers backed by SQLite rows. Interrupted
+  jobs resume after restart; failed jobs are marked failed without automatic retry.
+- Video transcription requires an external speech-to-text command and model.
+- There is no merge-queue integration or HLS adaptive streaming. Videos use MP4
+  with faststart. These and performance work are tracked in the [backlog](docs/backlog.md).
+
+Operational backups, fresh-volume restore and access revalidation are documented in [recovery operations](docs/recovery-operations.md). Complete the [live pilot checklist](docs/pilot-checklist.md) before company testing.

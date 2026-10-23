@@ -2,16 +2,19 @@ package api
 
 import (
 	"context"
-	"log/slog"
-
-	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
+	"encoding/json"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/diff"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/walkthrough"
 )
 
@@ -22,7 +25,15 @@ func (s *Server) diffFor(ctx context.Context, repo Repo, from, to string) (*diff
 	if err != nil {
 		return nil, err
 	}
-	return s.Cache.Get(ctx, repo.Name+":"+from, to, func(ctx context.Context) (*diff.Diff, error) {
+	// Keyed by the repository's immutable ID (which belongs to one tenant), never its
+	// name: names are only unique within a tenant.
+	return s.Cache.Get(ctx, repoCacheKey(repo)+":"+from, to, func(ctx context.Context) (*diff.Diff, error) {
+		// Caller-supplied revisions must exist in this repository's own mirror.
+		for _, sha := range []string{from, to} {
+			if !m.HasCommit(ctx, sha) {
+				return nil, errf(404, "revision %s isn't in this repository", short(sha))
+			}
+		}
 		pr, pw := io.Pipe()
 		errc := make(chan error, 1)
 		go func() {
@@ -138,7 +149,6 @@ func (s *Server) getHunks(w http.ResponseWriter, r *http.Request) error {
 			out[id] = h.Lines
 		}
 	}
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	return ok(w, out)
 }
 
@@ -229,9 +239,9 @@ func (s *Server) getWalkthrough(w http.ResponseWriter, r *http.Request) error {
 	}
 	resp := walkthroughResp{Walkthrough: walkthrough.Build(d, a), Viewed: []string{}}
 	if from == p.MergeBase && to == p.HeadSHA {
-		s.pullViewed(r.Context(), p, repo, d, s.user(r))
+		s.pullViewedLater(r.Context(), p, repo, d)
 	}
-	rows, err := s.DB.QueryContext(r.Context(), `SELECT hunk_id FROM viewed WHERE pr_id=? AND user=?`, p.ID, s.user(r))
+	rows, err := s.DB.QueryContext(r.Context(), `SELECT hunk_id FROM viewed WHERE pr_id=? AND user_id=?`, p.ID, userIDOf(r.Context()))
 	if err != nil {
 		return err
 	}
@@ -349,11 +359,15 @@ func (s *Server) replaceWalkthrough(ctx context.Context, p PR, repo Repo, sectio
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.syncGitHubBody(ctx, p.ID)
+	s.queueBodySync(ctx, p.ID, userOf(ctx), userIDOf(ctx))
 	s.Events.Publish(Event{Type: "walkthrough", PR: p.ID})
 	return nil
 }
 
+// setViewed saves the caller's viewed state per hunk, keyed by their stable local user ID.
+// Files that became fully (un)viewed are queued for GitHub's per-file viewed state, as the
+// user, in the same transaction. Viewed state is personal on GitHub, so a repository whose
+// GitHub copies are sent by the bot keeps it in Unbottle only.
 func (s *Server) setViewed(w http.ResponseWriter, r *http.Request) error {
 	p, repo, err := s.prFromPath(r)
 	if err != nil {
@@ -366,44 +380,96 @@ func (s *Server) setViewed(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	u := s.user(r)
-	before := s.fullyViewedFiles(r.Context(), p, repo, u)
-	tx, err := s.DB.BeginTx(r.Context(), nil)
+	ctx := r.Context()
+	u := userIDOf(ctx)
+	if u == 0 {
+		return errf(403, "viewed state needs a signed-in user")
+	}
+	var d *diff.Diff
+	if p.HeadSHA != "" {
+		d, _ = s.diffFor(ctx, repo, p.MergeBase, p.HeadSHA)
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	before := fullyViewedFiles(ctx, tx, d, p.ID, u)
 	for _, h := range in.Hunks {
 		var err error
 		if in.Viewed {
-			_, err = tx.ExecContext(r.Context(), `INSERT OR IGNORE INTO viewed(pr_id, user, hunk_id) VALUES(?,?,?)`, p.ID, u, h)
+			_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO viewed(pr_id, user_id, hunk_id) VALUES(?,?,?)`, p.ID, u, h)
 		} else {
-			_, err = tx.ExecContext(r.Context(), `DELETE FROM viewed WHERE pr_id=? AND user=? AND hunk_id=?`, p.ID, u, h)
+			_, err = tx.ExecContext(ctx, `DELETE FROM viewed WHERE pr_id=? AND user_id=? AND hunk_id=?`, p.ID, u, h)
 		}
 		if err != nil {
 			return err
 		}
 	}
+	after := fullyViewedFiles(ctx, tx, d, p.ID, u)
+	changes := map[string]bool{}
+	if before != nil && after != nil {
+		for f := range after {
+			if !before[f] {
+				changes[f] = true
+			}
+		}
+		for f := range before {
+			if !after[f] {
+				changes[f] = false
+			}
+		}
+	}
+	queued := false
+	if len(changes) > 0 && s.linked(repo) && repo.Transport != transportBot {
+		if err := queueViewed(ctx, tx, p.ID, u, changes); err != nil {
+			return err
+		}
+		queued = true
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.pushViewed(r.Context(), p, repo, before, s.fullyViewedFiles(r.Context(), p, repo, u))
+	if queued {
+		s.afterEnqueue(p.ID)
+	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
+// queueViewed merges per-file viewed changes into the user's queued job for the PR (the
+// latest state per file is what matters), or queues a new one.
+func queueViewed(ctx context.Context, tx execer, prID, uid int64, changes map[string]bool) error {
+	entity := viewedEntity(prID, uid)
+	if jid, payload := queuedJob(ctx, tx, jobViewed, entity, uid); jid > 0 {
+		var pl viewedPayload
+		json.Unmarshal([]byte(payload), &pl)
+		if pl.Files == nil {
+			pl.Files = map[string]bool{}
+		}
+		for f, v := range changes {
+			pl.Files[f] = v
+		}
+		b, _ := json.Marshal(pl)
+		_, err := tx.ExecContext(ctx, `UPDATE sync_jobs SET payload=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, string(b), jid)
+		return err
+	}
+	_, err := enqueue(ctx, tx, newJob{Kind: jobViewed, PRID: prID, Entity: entity, Actor: userOf(ctx), ActorID: uid, Payload: viewedPayload{Files: changes},
+		Keys: []jobKey{subj(entity)}})
+	return err
+}
+
+// viewedEntity names one user's viewed state on a PR in the sync queue.
+func viewedEntity(prID, uid int64) string { return fmt.Sprintf("viewed:%d:u%d", prID, uid) }
+
 // fullyViewedFiles returns files of the full PR diff whose every hunk the user has viewed.
 // Returns nil when it can't be computed (no head yet).
-func (s *Server) fullyViewedFiles(ctx context.Context, p PR, repo Repo, user string) map[string]bool {
-	if p.HeadSHA == "" {
-		return nil
-	}
-	d, err := s.diffFor(ctx, repo, p.MergeBase, p.HeadSHA)
-	if err != nil {
+func fullyViewedFiles(ctx context.Context, q execer, d *diff.Diff, prID, uid int64) map[string]bool {
+	if d == nil {
 		return nil
 	}
 	seen := map[string]bool{}
-	rows, err := s.DB.QueryContext(ctx, `SELECT hunk_id FROM viewed WHERE pr_id=? AND user=?`, p.ID, user)
+	rows, err := q.QueryContext(ctx, `SELECT hunk_id FROM viewed WHERE pr_id=? AND user_id=?`, prID, uid)
 	if err != nil {
 		return nil
 	}
@@ -432,56 +498,70 @@ func (s *Server) fullyViewedFiles(ctx context.Context, p PR, repo Repo, user str
 	return out
 }
 
-// pushViewed mirrors file-level viewed changes to GitHub as the user. Best effort: a
-// failure leaves Unbottle's state intact and is retried implicitly on the next change.
-func (s *Server) pushViewed(ctx context.Context, p PR, repo Repo, before, after map[string]bool) {
-	if before == nil || after == nil || p.GitHubNumber == 0 {
-		return
-	}
+// pullViewedLater copies files viewed on github.com into Unbottle in the background, at
+// most once a minute per user and PR, so opening a PR never waits on GitHub. Results
+// arrive as a walkthrough event.
+func (s *Server) pullViewedLater(ctx context.Context, p PR, repo Repo, d *diff.Diff) {
 	id, ok := auth.FromContext(ctx)
-	if !ok || id.GH == nil {
+	if !ok || id.User.ID == 0 || id.GH == nil || id.GHStale || p.GitHubNumber == 0 || repo.GitHubOwner == "" || repo.Transport == transportBot || s.ghDown() {
 		return
 	}
-	for f := range after {
-		if !before[f] {
-			if err := id.GH.SetFileViewed(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, f, true); err != nil {
-				slog.Warn("mark viewed on GitHub", "pr", p.ID, "file", f, "err", err)
-			}
-		}
+	uid := id.User.ID
+	k := viewedEntity(p.ID, uid)
+	if last, ok := s.viewedPulls.Load(k); ok && time.Since(last.(time.Time)) < time.Minute {
+		return
 	}
-	for f := range before {
-		if !after[f] {
-			if err := id.GH.SetFileViewed(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, f, false); err != nil {
-				slog.Warn("unmark viewed on GitHub", "pr", p.ID, "file", f, "err", err)
-			}
+	s.viewedPulls.Store(k, time.Now())
+	client := id.GH
+	key := userKeyOf(id.User.ID)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if n := s.pullViewed(ctx, client, p, repo, d, uid); n > 0 {
+			s.Events.PublishTo(key, Event{Type: "walkthrough", PR: p.ID})
 		}
-	}
+	}()
 }
 
-// pullViewed copies files viewed on github.com into Unbottle's per-hunk state. Only additive:
-// GitHub forgets viewed state when a file changes, while Unbottle keeps unchanged hunks viewed.
-func (s *Server) pullViewed(ctx context.Context, p PR, repo Repo, d *diff.Diff, user string) {
-	id, ok := auth.FromContext(ctx)
-	if !ok || id.GH == nil || p.GitHubNumber == 0 {
-		return
+// pullViewed adds files viewed on github.com to Unbottle's per-hunk state. Only additive:
+// GitHub forgets viewed state when a file changes, while Unbottle keeps unchanged hunks
+// viewed. Skipped while the user's own viewed changes are still syncing, so an unview made
+// in Unbottle isn't undone by GitHub's older state.
+func (s *Server) pullViewed(ctx context.Context, client *gh.Client, p PR, repo Repo, d *diff.Diff, uid int64) int {
+	entity := viewedEntity(p.ID, uid)
+	if hasOpenJob(ctx, s.DB, entity, jobViewed) {
+		return 0
 	}
-	files, err := id.GH.ViewedFiles(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
+	files, err := client.ViewedFiles(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
 	if err != nil {
 		slog.Debug("read viewed files from GitHub", "pr", p.ID, "err", err)
-		return
+		return 0
 	}
+	n := 0
 	for path := range files {
 		f := d.File(path)
 		if f == nil {
 			continue
 		}
-		if len(f.Hunks) == 0 {
-			s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO viewed(pr_id, user, hunk_id) VALUES(?,?,?)`, p.ID, user, "file:"+path)
+		ids := []string{"file:" + path}
+		if len(f.Hunks) > 0 {
+			ids = ids[:0]
+			for _, h := range f.Hunks {
+				ids = append(ids, h.ID)
+			}
 		}
-		for _, h := range f.Hunks {
-			s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO viewed(pr_id, user, hunk_id) VALUES(?,?,?)`, p.ID, user, h.ID)
+		for _, h := range ids {
+			// Re-check per row: a local change queued meanwhile wins.
+			res, err := s.DB.ExecContext(ctx, `INSERT INTO viewed(pr_id, user_id, hunk_id) SELECT ?,?,? WHERE NOT `+fmt.Sprintf(dirtySQL, "?")+`
+				ON CONFLICT DO NOTHING`, p.ID, uid, h, entity)
+			if err == nil {
+				if k, _ := res.RowsAffected(); k > 0 {
+					n++
+				}
+			}
 		}
 	}
+	return n
 }
 
 func (s *Server) markReviewed(w http.ResponseWriter, r *http.Request) error {
@@ -489,10 +569,18 @@ func (s *Server) markReviewed(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.ExecContext(r.Context(), `INSERT INTO reviews(pr_id, user, head_sha) VALUES(?,?,?)
-		ON CONFLICT(pr_id, user) DO UPDATE SET head_sha=excluded.head_sha, at=strftime('%Y-%m-%dT%H:%M:%SZ','now')`, p.ID, s.user(r), p.HeadSHA)
-	if err != nil {
+	if err := markReviewedBy(r.Context(), s.DB, p.ID, userIDOf(r.Context()), p.HeadSHA); err != nil {
 		return err
 	}
 	return ok(w, map[string]string{"headSha": p.HeadSHA})
+}
+
+// markReviewedBy records head as the last head uid reviewed ("changes since your review").
+func markReviewedBy(ctx context.Context, q execer, prID, uid int64, head string) error {
+	if uid == 0 {
+		return nil
+	}
+	_, err := q.ExecContext(ctx, `INSERT INTO reviews(pr_id, user_id, head_sha) VALUES(?,?,?)
+		ON CONFLICT(pr_id, user_id) DO UPDATE SET head_sha=excluded.head_sha, at=strftime('%Y-%m-%dT%H:%M:%SZ','now')`, prID, uid, head)
+	return err
 }

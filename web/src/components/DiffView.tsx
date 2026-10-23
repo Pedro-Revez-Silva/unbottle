@@ -1,9 +1,11 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { api, type Annotation, type Comment, type DiffManifest, type FileDiff, type Hunk, type Line, type MoveRef, type Section } from "../lib/api";
+import { forwardRef, memo, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
+import { api, owns, type Annotation, type Comment, type DiffManifest, type FileDiff, type Hunk, type Line, type MoveRef, type Section } from "../lib/api";
 import { useHighlight, type Token } from "../lib/highlight";
-import { ago, markdown } from "../lib/util";
+import { ago, useEvent, useStoredFlag } from "../lib/util";
+import { markdown } from "../lib/markdown";
 import { useCommentActions, useCommentCtx } from "../lib/comments";
+import { SyncBadge } from "./SyncStatus";
 
 // side "LEFT" makes line an old-file line number (a deleted line), as for comments.
 export type Focus = { sectionKey?: string; filePath?: string; line?: number; side?: "LEFT" | "RIGHT"; hunkId?: string };
@@ -21,8 +23,9 @@ type Row =
 
 export type DiffViewHandle = {
   focus: (f: Focus) => void;
-  next: (kind: "hunk" | "section", dir: 1 | -1) => void;
+  next: (kind: "hunk" | "section" | "file", dir: 1 | -1) => void;
   toggleViewedCurrent: () => void;
+  toggleWrap: () => void;
 };
 
 type Props = {
@@ -41,14 +44,23 @@ type Props = {
   onResolve: (id: number, resolved: boolean) => void;
   onDeletePending: (id: number) => void;
   annotations: Annotation[];
-  me: string;
+  me: number;
   focus: Focus | null;
-  onActiveSection: (key: string) => void;
+  onActiveSection: (key: string, filePath?: string) => void;
   editing?: { sectionOptions: { key: string; title: string }[]; assign: (hunkId: string, sectionKey: string) => void };
   canComment: boolean;
+  toolbarStart?: ReactNode;
+  toolbarEnd?: ReactNode;
 };
 
+// Fixed row heights, mirrored in styles.css (.line, .file-row, .hunk-row). Rows with these
+// heights are positioned from the estimate alone, without a ResizeObserver per row.
 const LINE_H = 20;
+const FILE_H = 34;
+const HUNK_H = 26;
+
+type FileRowT = Extract<Row, { t: "file" }>;
+type HunkRowT = Extract<Row, { t: "hunk" }>;
 
 export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, ref) {
   const parentRef = useRef<HTMLDivElement>(null);
@@ -59,6 +71,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   const [highlightLine, setHighlightLine] = useState<{ file: string; line: number; left?: boolean } | null>(null);
   const [showViewed, setShowViewed] = useState(false);
   const [dimMoved, setDimMoved] = useState(true);
+  const [wrap, setWrap] = useStoredFlag("unbottle.wrapLines", false);
 
   const files = useMemo(() => new Map(p.manifest.files.map((f) => [f.path, f])), [p.manifest]);
   const hunks = useMemo(() => {
@@ -168,6 +181,8 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     estimateSize: (i) => {
       const r = rows[i];
       if (r.t === "line" || r.t === "ctx") return LINE_H;
+      if (r.t === "file") return FILE_H;
+      if (r.t === "hunk") return HUNK_H;
       if (r.t === "section") return r.section.body ? 110 : 64;
       if (r.t === "thread") return 90 + r.comments.length * 70;
       if (r.t === "annotation") return 30 + r.anns.length * 40;
@@ -178,48 +193,72 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     overscan: 30,
   });
 
+  // Wrapped lines have measured heights; drop them when going back to fixed-height lines.
+  useEffect(() => {
+    v.measure();
+  }, [wrap, v]);
+
   const items = v.getVirtualItems();
+  const firstIndex = items[0]?.index ?? 0;
+  const lastIndex = items[items.length - 1]?.index ?? -1;
+  const offset = v.scrollOffset ?? 0;
+  // The first row actually on screen (items include overscan above the viewport).
+  const topIndex = (items.find((it) => it.end > offset + 1) ?? items[0])?.index ?? 0;
 
   // Load bodies for visible hunks plus the next few, so fast scrolling rarely shows placeholders.
+  const { lines: loaded, requestLines } = p;
   useEffect(() => {
-    if (!items.length) return;
+    if (lastIndex < 0) return;
     const want = new Set<string>();
-    const last = Math.min(rows.length - 1, items[items.length - 1].index + 400);
-    for (let i = items[0].index; i <= last; i++) {
+    const last = Math.min(rows.length - 1, lastIndex + 400);
+    for (let i = firstIndex; i <= last; i++) {
       const r = rows[i];
-      if ((r.t === "line" || r.t === "hunk") && !p.lines.has(r.hunk.id)) want.add(r.hunk.id);
+      if ((r.t === "line" || r.t === "hunk") && !loaded.has(r.hunk.id)) want.add(r.hunk.id);
     }
-    if (want.size) p.requestLines([...want]);
-  });
+    if (want.size) requestLines([...want]);
+  }, [firstIndex, lastIndex, rows, loaded, requestLines]);
 
-  const activeSection = useMemo(() => {
-    const top = items.find((it) => it.end > v.scrollOffset! + 1) ?? items[0];
-    if (!top) return undefined;
-    for (let i = top.index; i >= 0; i--) {
+  // Where the reader is: the section and the file row that the top of the viewport belongs to.
+  const { activeSection, fileIndex } = useMemo(() => {
+    let section: string | undefined;
+    let fileIndex = -1;
+    for (let i = Math.min(topIndex, rows.length - 1); i >= 0; i--) {
       const r = rows[i];
-      if (r.t === "section") return r.section.key;
-      if ("sectionKey" in r) return r.sectionKey;
+      if (r.t === "section") {
+        section = r.section.key;
+        break;
+      }
+      if (r.t === "file") {
+        fileIndex = i;
+        section = r.sectionKey;
+        break;
+      }
     }
-    return undefined;
-  }, [items, rows, v.scrollOffset]);
+    return { activeSection: section, fileIndex };
+  }, [topIndex, rows]);
+  const fileRow = fileIndex >= 0 ? (rows[fileIndex] as FileRowT) : undefined;
   useEffect(() => {
-    if (activeSection) p.onActiveSection(activeSection);
+    if (activeSection) p.onActiveSection(activeSection, fileRow?.file.path);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSection]);
+  }, [activeSection, fileRow?.file.path]);
 
+  // Keyboard navigation reads the live scroll position: a key pressed right after a jump
+  // must not act on the offset from the previous render.
+  const indexAt = (y: number) => v.getVirtualItemForOffset(y)?.index ?? 0;
+  const liveOffset = () => parentRef.current?.scrollTop ?? offset;
   const currentHunkIndex = () => {
-    const off = v.scrollOffset ?? 0;
-    let best = -1;
-    for (const it of items) {
-      const r = rows[it.index];
-      if (r.t === "hunk" && it.start <= off + 80) best = it.index;
-    }
-    if (best >= 0) return best;
-    for (let i = items[0]?.index ?? 0; i >= 0; i--) if (rows[i].t === "hunk") return i;
+    for (let i = indexAt(liveOffset() + 80); i >= 0; i--) if (rows[i]?.t === "hunk") return i;
     return -1;
   };
 
-  const scrollToIndex = (i: number) => v.scrollToIndex(i, { align: "start", behavior: "auto" });
+  // Rows inside a file land below the sticky file header rather than under it.
+  const scrollToIndex = (i: number) => {
+    const r = rows[i];
+    const under = r && r.t !== "file" && r.t !== "section";
+    const at = v.getOffsetForIndex(i, "start");
+    if (!at) return;
+    v.scrollToOffset(Math.max(0, at[0] - (under ? FILE_H : 0)));
+  };
 
   const doFocus = (f: Focus) => {
     let idx = -1;
@@ -237,7 +276,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
           const [start, n] = left ? [r.hunk.oldStart, r.hunk.oldLines] : [r.hunk.newStart, r.hunk.newLines];
           return f.line! >= start - 3 && f.line! <= start + n + 3;
         });
-        const h = idx >= 0 ? (rows[idx] as Extract<Row, { t: "hunk" }>).hunk : undefined;
+        const h = idx >= 0 ? (rows[idx] as HunkRowT).hunk : undefined;
         if (h) p.requestLines([h.id]);
       }
       setHighlightLine({ file: f.filePath, line: f.line, left });
@@ -245,12 +284,13 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     if (idx < 0 && f.hunkId) idx = rows.findIndex((r) => r.t === "hunk" && r.hunk.id === f.hunkId);
     if (idx < 0 && f.filePath) idx = rows.findIndex((r) => r.t === "file" && r.file.path === f.filePath);
     if (idx < 0 && f.sectionKey) idx = rows.findIndex((r) => r.t === "section" && r.section.key === f.sectionKey);
-    if (idx >= 0) v.scrollToIndex(idx, { align: f.line ? "center" : "start" });
+    if (idx >= 0) {
+      if (f.line) v.scrollToIndex(idx, { align: "center" });
+      else scrollToIndex(idx);
+    }
   };
 
-  const focusRef = useRef(doFocus);
-  focusRef.current = doFocus;
-  const jump = useCallback((f: Focus) => focusRef.current(f), []);
+  const jump = useEvent(doFocus);
 
   useEffect(() => {
     if (p.focus) doFocus(p.focus);
@@ -260,11 +300,9 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   useImperativeHandle(ref, () => ({
     focus: doFocus,
     next: (kind, dir) => {
-      const cur = currentHunkIndex();
-      const start = kind === "hunk" ? cur : items[0]?.index ?? 0;
-      const want = kind === "hunk" ? "hunk" : "section";
+      const start = kind === "hunk" ? currentHunkIndex() : indexAt(liveOffset() + 1);
       for (let i = start + dir; i >= 0 && i < rows.length; i += dir) {
-        if (rows[i].t === want) {
+        if (rows[i].t === kind) {
           scrollToIndex(i);
           return;
         }
@@ -273,7 +311,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     toggleViewedCurrent: () => {
       const i = currentHunkIndex();
       if (i < 0) return;
-      const r = rows[i] as Extract<Row, { t: "hunk" }>;
+      const r = rows[i] as HunkRowT;
       p.onViewed([r.hunk.id], !r.viewed);
       if (!r.viewed) {
         for (let j = i + 1; j < rows.length; j++) {
@@ -284,115 +322,120 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
         }
       }
     },
+    toggleWrap: () => setWrap(!wrap),
   }));
 
-  const expandUp = async (file: FileDiff, h: Hunk) => {
+  // Stable handlers for the memoized rows; they read the latest state when called.
+  const onViewed = useEvent((ids: string[], val: boolean) => p.onViewed(ids, val));
+  const commentAt = useEvent((hunkId: string, line: number, side: "LEFT" | "RIGHT") => setComposer({ hunkId, line, side }));
+  const expandUp = useEvent(async (r: HunkRowT) => {
+    const { file, hunk: h } = r;
     const cur = extraCtx.get(h.id);
     const end = (cur ? cur.start : h.newStart) - 1;
     if (end < 1) return;
     const start = Math.max(1, end - 19);
     const res = await api.context(p.prId, p.headSha, file.path, start, end);
     setExtraCtx((m) => new Map(m).set(h.id, { start: res.start || start, lines: [...res.lines, ...(cur?.lines ?? [])] }));
-  };
-
-  const toggleFile = (r: Extract<Row, { t: "file" }>) => {
+  });
+  const toggleFile = useEvent((r: FileRowT) => {
     const fk = r.key.slice(2);
-    if (r.file.generated) {
-      setExpandedGenerated((s) => {
-        const n = new Set(s);
-        n.has(fk) ? n.delete(fk) : n.add(fk);
-        return n;
-      });
-      return;
-    }
-    setCollapsedFiles((s) => {
+    const flip = (s: Set<string>) => {
       const n = new Set(s);
-      n.has(fk) ? n.delete(fk) : n.add(fk);
+      if (n.has(fk)) n.delete(fk);
+      else n.add(fk);
       return n;
-    });
-  };
+    };
+    if (r.file.generated) setExpandedGenerated(flip);
+    else setCollapsedFiles(flip);
+  });
+
+  const variable = (r: Row) => wrap || (r.t !== "line" && r.t !== "ctx" && r.t !== "file" && r.t !== "hunk");
+  // Collapsing from the sticky header also brings the file's own row back into view.
+  const toggleStickyFile = useEvent((r: FileRowT) => {
+    toggleFile(r);
+    requestAnimationFrame(() => scrollToIndex(fileIndex));
+  });
 
   return (
-    <div className={`diff-scroll ${dimMoved ? "dim-moved" : ""}`} ref={parentRef}>
+    <>
       <div className="diff-toolbar">
-        <span>
-          {p.manifest.files.length} files · <span className="add">+{p.manifest.adds}</span> <span className="del">−{p.manifest.dels}</span> ·{" "}
-          {p.manifest.lines.toLocaleString()} lines
+        {p.toolbarStart}
+        <span className="diff-stats">
+          {p.manifest.files.length} files · <span className="add">+{p.manifest.adds.toLocaleString()}</span> <span className="del">−{p.manifest.dels.toLocaleString()}</span>
+          <span className="lines"> · {p.manifest.lines.toLocaleString()} lines</span>
         </span>
-        <label className="check">
-          <input type="checkbox" checked={showViewed} onChange={(e) => setShowViewed(e.target.checked)} /> Show viewed
-        </label>
-        <label className="check" title="De-emphasise code moved without changes, so real changes stand out">
-          <input type="checkbox" checked={dimMoved} onChange={(e) => setDimMoved(e.target.checked)} /> Dim moved code
-        </label>
+        <span className="spacer" />
+        <span className="diff-toggles">
+          <label className="check">
+            <input type="checkbox" checked={showViewed} onChange={(e) => setShowViewed(e.target.checked)} /> Show viewed
+          </label>
+          <label className="check" title="De-emphasise code moved without changes, so real changes stand out">
+            <input type="checkbox" checked={dimMoved} onChange={(e) => setDimMoved(e.target.checked)} /> Dim moved code
+          </label>
+          <label className="check" title="Wrap long lines instead of cutting them off (w)">
+            <input type="checkbox" checked={wrap} onChange={(e) => setWrap(e.target.checked)} /> Wrap lines
+          </label>
+        </span>
+        {p.toolbarEnd}
       </div>
-      <div style={{ height: v.getTotalSize(), position: "relative" }}>
-        {items.map((it) => {
-          const r = rows[it.index];
-          return (
-            <div key={it.key} data-index={it.index} ref={v.measureElement} className="vrow" style={{ transform: `translateY(${it.start}px)` }}>
-              {r.t === "section" && <SectionRow r={r} />}
-              {r.t === "file" && (
-                <FileRow
-                  r={r}
-                  viewed={r.hunkIds.length > 0 && r.hunkIds.every((id) => p.viewed.has(id))}
-                  onToggle={() => toggleFile(r)}
-                  onViewed={(val) => p.onViewed(r.hunkIds, val)}
-                />
-              )}
-              {r.t === "binary" && <div className="binary">{r.file.binary ? "Binary file" : r.file.status === "renamed" ? "Renamed without changes" : "No textual changes"}</div>}
-              {r.t === "hunk" && (
-                <HunkRow
-                  r={r}
-                  onViewed={() => p.onViewed([r.hunk.id], !r.viewed)}
-                  onExpand={() => expandUp(r.file, r.hunk)}
-                  editing={p.editing}
-                />
-              )}
-              {r.t === "ctx" && <CtxLine r={r} />}
-              {r.t === "line" && (
-                <LineRow
-                  hunkId={r.hunk.id}
-                  path={r.file.path}
-                  i={r.i}
-                  lines={p.lines.get(r.hunk.id)}
-                  moves={r.hunk.moves}
-                  highlighted={highlightLine}
-                  onJump={jump}
-                  onComment={
-                    p.canComment
-                      ? (line, side) => setComposer({ hunkId: r.hunk.id, line, side })
-                      : undefined
-                  }
-                />
-              )}
-              {r.t === "thread" && (
-                <Thread comments={r.comments} me={p.me} onResolve={p.onResolve} onReply={p.canComment ? p.onReply : undefined} onDeletePending={p.onDeletePending} />
-              )}
-              {r.t === "annotation" && <Annotations anns={r.anns} />}
-              {r.t === "composer" && (
-                <Composer
-                  review
-                  suggestFrom={r.side === "RIGHT" ? p.lines.get(r.hunk.id)?.find((l) => l.n === r.line && l.k !== "-")?.t : undefined}
-                  onCancel={() => setComposer(null)}
-                  onSubmit={async (body, pending) => {
-                    await p.onComment({ body, filePath: r.file.path, line: r.line, side: r.side, hunkId: r.hunk.id, pending });
-                    setComposer(null);
-                  }}
-                />
-              )}
-            </div>
-          );
-        })}
+      <div className="diff-viewport">
+      {fileRow && fileIndex < topIndex && (
+        <div className="sticky-file">
+          <FileRow r={fileRow} viewed={fileRow.hunkIds.length > 0 && fileRow.hunkIds.every((id) => p.viewed.has(id))} onToggle={toggleStickyFile} onViewed={onViewed} />
+        </div>
+      )}
+      <div className={`diff-scroll ${dimMoved ? "dim-moved" : ""} ${wrap ? "wrap-lines" : ""}`} ref={parentRef}>
+        <div style={{ height: v.getTotalSize(), position: "relative" }}>
+          {items.map((it) => {
+            const r = rows[it.index];
+            return (
+              <div key={it.key} data-index={it.index} ref={variable(r) ? v.measureElement : undefined} className="vrow" style={{ transform: `translateY(${it.start}px)` }}>
+                {r.t === "section" && <SectionRow r={r} />}
+                {r.t === "file" && <FileRow r={r} viewed={r.hunkIds.length > 0 && r.hunkIds.every((id) => p.viewed.has(id))} onToggle={toggleFile} onViewed={onViewed} />}
+                {r.t === "binary" && <div className="binary">{r.file.binary ? "Binary file" : r.file.status === "renamed" ? "Renamed without changes" : "No textual changes"}</div>}
+                {r.t === "hunk" && <HunkRow r={r} onViewed={onViewed} onExpand={expandUp} editing={p.editing} />}
+                {r.t === "ctx" && <CtxLine r={r} />}
+                {r.t === "line" && (
+                  <LineRow
+                    hunkId={r.hunk.id}
+                    path={r.file.path}
+                    i={r.i}
+                    lines={p.lines.get(r.hunk.id)}
+                    moves={r.hunk.moves}
+                    highlighted={highlightLine}
+                    onJump={jump}
+                    onComment={p.canComment ? commentAt : undefined}
+                  />
+                )}
+                {r.t === "thread" && (
+                  <Thread comments={r.comments} me={p.me} onResolve={p.onResolve} onReply={p.canComment ? p.onReply : undefined} onDeletePending={p.onDeletePending} />
+                )}
+                {r.t === "annotation" && <Annotations anns={r.anns} />}
+                {r.t === "composer" && (
+                  <Composer
+                    review
+                    suggestFrom={r.side === "RIGHT" ? p.lines.get(r.hunk.id)?.find((l) => l.n === r.line && l.k !== "-")?.t : undefined}
+                    onCancel={() => setComposer(null)}
+                    onSubmit={async (body, pending) => {
+                      await p.onComment({ body, filePath: r.file.path, line: r.line, side: r.side, hunkId: r.hunk.id, pending });
+                      setComposer(null);
+                    }}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
       </div>
-    </div>
+      </div>
+    </>
   );
 });
 
-function SectionRow({ r }: { r: Extract<Row, { t: "section" }> }) {
+const SectionRow = memo(function SectionRow({ r }: { r: Extract<Row, { t: "section" }> }) {
   const total = r.section.hunks.length;
   return (
-    <div className={`section-row ${r.section.auto ? "auto" : ""}`} id={`section-${r.section.key}`}>
+    <div className={`section-row ${r.section.auto ? "auto" : ""} ${total && r.viewed === total ? "done" : ""}`} id={`section-${r.section.key}`}>
       <div className="section-title">
         <span className="section-num">{r.index + 1}</span>
         <h2>{r.section.title}</h2>
@@ -403,15 +446,37 @@ function SectionRow({ r }: { r: Extract<Row, { t: "section" }> }) {
       {r.section.body && <div className="section-body md" dangerouslySetInnerHTML={{ __html: markdown(r.section.body) }} />}
     </div>
   );
-}
+});
 
-function FileRow({ r, viewed, onToggle, onViewed }: { r: Extract<Row, { t: "file" }>; viewed: boolean; onToggle: () => void; onViewed: (v: boolean) => void }) {
+const FileRow = memo(function FileRow({
+  r,
+  viewed,
+  onToggle,
+  onViewed,
+}: {
+  r: FileRowT;
+  viewed: boolean;
+  onToggle: (r: FileRowT) => void;
+  onViewed: (ids: string[], v: boolean) => void;
+}) {
   const f = r.file;
   return (
-    <div className="file-row" onClick={onToggle}>
-      <span className="chev">{r.collapsed ? "▸" : "▾"}</span>
-      <span className={`status status-${f.status}`}>{f.status[0].toUpperCase()}</span>
-      <span className="path">
+    <div className={`file-row ${viewed ? "viewed" : ""}`} onClick={() => onToggle(r)}>
+      <button
+        className="chev"
+        aria-expanded={!r.collapsed}
+        aria-label={`${r.collapsed ? "Expand" : "Collapse"} ${f.path}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggle(r);
+        }}
+      >
+        {r.collapsed ? "▸" : "▾"}
+      </button>
+      <span className={`file-status status-${f.status}`} title={f.status}>
+        {f.status[0].toUpperCase()}
+      </span>
+      <span className="path" title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}>
         {f.oldPath && <span className="muted">{f.oldPath} → </span>}
         {f.path}
         {r.part > 1 && <span className="muted"> (continued)</span>}
@@ -420,27 +485,27 @@ function FileRow({ r, viewed, onToggle, onViewed }: { r: Extract<Row, { t: "file
       <span className="add">+{f.adds}</span>
       <span className="del">−{f.dels}</span>
       <label className="check" onClick={(e) => e.stopPropagation()}>
-        <input type="checkbox" checked={viewed} onChange={(e) => onViewed(e.target.checked)} /> Viewed
+        <input type="checkbox" checked={viewed} onChange={(e) => onViewed(r.hunkIds, e.target.checked)} /> Viewed
       </label>
     </div>
   );
-}
+});
 
-function HunkRow({
+const HunkRow = memo(function HunkRow({
   r,
   onViewed,
   onExpand,
   editing,
 }: {
-  r: Extract<Row, { t: "hunk" }>;
-  onViewed: () => void;
-  onExpand: () => void;
+  r: HunkRowT;
+  onViewed: (ids: string[], v: boolean) => void;
+  onExpand: (r: HunkRowT) => void;
   editing?: Props["editing"];
 }) {
   const h = r.hunk;
   return (
     <div className={`hunk-row ${r.viewed ? "viewed" : ""}`}>
-      <button className="link" title="Show 20 more lines above" onClick={onExpand}>
+      <button className="link" title="Show 20 more lines above" aria-label="Show 20 more lines above" onClick={() => onExpand(r)}>
         ↥
       </button>
       <code>
@@ -457,11 +522,11 @@ function HunkRow({
         </select>
       )}
       <label className="check">
-        <input type="checkbox" checked={r.viewed} onChange={onViewed} /> {r.collapsed ? `Viewed · ${h.count} lines hidden` : "Viewed"}
+        <input type="checkbox" checked={r.viewed} onChange={() => onViewed([h.id], !r.viewed)} /> {r.collapsed ? `Viewed · ${h.count} lines hidden` : "Viewed"}
       </label>
     </div>
   );
-}
+});
 
 function CtxLine({ r }: { r: Extract<Row, { t: "ctx" }> }) {
   return (
@@ -490,7 +555,7 @@ const LineRow = memo(function LineRow({
   lines?: Line[];
   moves?: MoveRef[];
   highlighted: { file: string; line: number; left?: boolean } | null;
-  onComment?: (line: number, side: "LEFT" | "RIGHT") => void;
+  onComment?: (hunkId: string, line: number, side: "LEFT" | "RIGHT") => void;
   onJump: (f: Focus) => void;
 }) {
   const tokens = useHighlight(hunkId, path, lines);
@@ -505,12 +570,23 @@ const LineRow = memo(function LineRow({
   const moveCls = mv ? ` moved moved-${mv.dir} ${mv.exact ? "exact" : ""}` : "";
   return (
     <div className={`line ${cls}${moveCls} ${hl ? "focus" : ""}`}>
-      <span className="ln" onClick={() => onComment?.(num, side)}>
+      <span className="ln" onClick={() => onComment?.(hunkId, num, side)}>
         {l.o ?? ""}
       </span>
-      <span className="ln" onClick={() => onComment?.(num, side)}>
+      <span className="ln" onClick={() => onComment?.(hunkId, num, side)}>
         {l.n ?? ""}
-        {onComment && <span className="add-comment">+</span>}
+        {onComment && (
+          <button
+            className="add-comment"
+            aria-label={`Comment on ${side === "LEFT" ? "deleted " : ""}line ${num}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onComment(hunkId, num, side);
+            }}
+          >
+            +
+          </button>
+        )}
       </span>
       <span className="sign" title={mv ? (mv.dir === "to" ? "Moved away" : "Moved here") : undefined}>
         {mv ? (mv.dir === "to" ? "»" : "«") : l.k}
@@ -557,7 +633,7 @@ function Thread({
   onDeletePending,
 }: {
   comments: Comment[];
-  me: string;
+  me: number;
   onResolve: (id: number, r: boolean) => void;
   onReply?: (parentId: number, body: string) => Promise<void>;
   onDeletePending: (id: number) => void;
@@ -634,15 +710,14 @@ export function CommentView({
   onDeletePending,
 }: {
   c: Comment;
-  me?: string;
+  me?: number;
   onResolve?: (id: number, r: boolean) => void;
   onDeletePending?: (id: number) => void;
 }) {
   const ctx = useCommentCtx();
   const { edit, del, apply } = useCommentActions();
   const [editing, setEditing] = useState<string | null>(null);
-  const viewer = me ?? ctx?.me ?? "";
-  const mine = !!viewer && c.author.toLowerCase() === viewer.toLowerCase();
+  const mine = owns(me ?? ctx?.me ?? 0, c.authorId);
   if (c.deleted)
     return (
       <div className="comment deleted" id={`comment-${c.id}`}>
@@ -661,11 +736,12 @@ export function CommentView({
             GitHub ↗
           </a>
         )}
-        {c.syncError && (
+        {c.syncError && !c.sync?.job && (
           <span className="warn" title={c.syncError}>
             not synced
           </span>
         )}
+        {ctx && <SyncBadge s={c.sync} prId={ctx.prId} mine={mine} />}
         <span className="spacer" />
         {mine && editing === null && (
           <button className="link" onClick={() => setEditing(c.body)}>
@@ -679,7 +755,7 @@ export function CommentView({
         ) : (
           mine &&
           !c.pending && (
-            <button className="link danger" onClick={() => confirm("Delete this comment here and on GitHub?") && del.mutate(c.id)}>
+            <button className="link danger" onClick={() => confirm(c.githubId || c.sync ? "Delete this comment here and on GitHub?" : "Delete this comment?") && del.mutate(c.id)}>
               Delete
             </button>
           )

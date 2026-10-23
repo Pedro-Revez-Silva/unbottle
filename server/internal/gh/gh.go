@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,7 +24,13 @@ type Client struct {
 	Login      string
 }
 
-func newRaw(token string) *github.Client { return github.NewClient(nil).WithAuthToken(token) }
+// requestTimeout bounds every GitHub call, so an unresponsive GitHub can't hold a request
+// or a sync worker indefinitely.
+const requestTimeout = 30 * time.Second
+
+func newRaw(token string) *github.Client {
+	return github.NewClient(&http.Client{Timeout: requestTimeout}).WithAuthToken(token)
+}
 
 // New connects with token and resolves the user it belongs to. apiURL selects
 // GitHub Enterprise (e.g. https://ghe.example.com/api/v3/) or a test fake.
@@ -44,17 +51,19 @@ func New(ctx context.Context, token, apiURL string) (*Client, error) {
 func (c *Client) Token() string { return c.token }
 
 type PR struct {
-	Number  int
-	URL     string
-	Title   string
-	Body    string
-	Author  string
-	BaseRef string
-	HeadRef string
-	HeadSHA string
-	State   string
-	Draft   bool
-	Meta    Meta
+	Number int
+	URL    string
+	Title  string
+	Body   string
+	Author string
+	// AuthorID is the author's numeric GitHub account ID: stable across login renames.
+	AuthorID int64
+	BaseRef  string
+	HeadRef  string
+	HeadSHA  string
+	State    string
+	Draft    bool
+	Meta     Meta
 }
 
 func toPR(p *github.PullRequest) PR {
@@ -64,7 +73,7 @@ func toPR(p *github.PullRequest) PR {
 	}
 	return PR{
 		Number: p.GetNumber(), URL: p.GetHTMLURL(), Title: p.GetTitle(), Body: p.GetBody(),
-		Author: p.GetUser().GetLogin(), BaseRef: p.GetBase().GetRef(), HeadRef: p.GetHead().GetRef(),
+		Author: p.GetUser().GetLogin(), AuthorID: p.GetUser().GetID(), BaseRef: p.GetBase().GetRef(), HeadRef: p.GetHead().GetRef(),
 		HeadSHA: p.GetHead().GetSHA(), State: state, Draft: p.GetDraft(), Meta: metaOf(p),
 	}
 }
@@ -81,6 +90,12 @@ func (c *Client) CreatePR(ctx context.Context, owner, repo, title, body, base, h
 
 func (c *Client) UpdateBody(ctx context.Context, owner, repo string, number int, body string) error {
 	_, _, err := c.c.PullRequests.Edit(ctx, owner, repo, number, &github.PullRequest{Body: &body})
+	return err
+}
+
+// EditPR changes the title and/or body; nil leaves a field as it is.
+func (c *Client) EditPR(ctx context.Context, owner, repo string, number int, title, body *string) error {
+	_, _, err := c.c.PullRequests.Edit(ctx, owner, repo, number, &github.PullRequest{Title: title, Body: body})
 	return err
 }
 
@@ -114,6 +129,7 @@ type Comment struct {
 	ID        int64
 	URL       string
 	Author    string
+	AuthorID  int64 // numeric GitHub account ID
 	Body      string
 	Path      string
 	Line      int
@@ -161,7 +177,7 @@ func (c *Client) ListComments(ctx context.Context, owner, repo string, number in
 				line = rc.GetOriginalLine() // outdated comments lose their current line
 			}
 			out = append(out, Comment{
-				ID: rc.GetID(), URL: rc.GetHTMLURL(), Author: rc.GetUser().GetLogin(), Body: rc.GetBody(),
+				ID: rc.GetID(), URL: rc.GetHTMLURL(), Author: rc.GetUser().GetLogin(), AuthorID: rc.GetUser().GetID(), Body: rc.GetBody(),
 				Path: rc.GetPath(), Line: line, Side: rc.GetSide(), Commit: rc.GetCommitID(),
 				InReplyTo: rc.GetInReplyTo(), Kind: "review", ReviewID: rc.GetPullRequestReviewID(), Created: rc.GetCreatedAt().Time, Updated: rc.GetUpdatedAt().Time,
 			})
@@ -178,7 +194,7 @@ func (c *Client) ListComments(ctx context.Context, owner, repo string, number in
 			return nil, err
 		}
 		for _, ic := range ics {
-			out = append(out, Comment{ID: ic.GetID(), URL: ic.GetHTMLURL(), Author: ic.GetUser().GetLogin(), Body: ic.GetBody(), Kind: "issue", Created: ic.GetCreatedAt().Time, Updated: ic.GetUpdatedAt().Time})
+			out = append(out, Comment{ID: ic.GetID(), URL: ic.GetHTMLURL(), Author: ic.GetUser().GetLogin(), AuthorID: ic.GetUser().GetID(), Body: ic.GetBody(), Kind: "issue", Created: ic.GetCreatedAt().Time, Updated: ic.GetUpdatedAt().Time})
 		}
 		if resp.NextPage == 0 {
 			break
@@ -226,6 +242,7 @@ type Review struct {
 	ID          int64
 	URL         string
 	Author      string
+	AuthorID    int64  // numeric GitHub account ID
 	State       string // APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED | PENDING
 	Body        string
 	Commit      string
@@ -259,7 +276,7 @@ func (c *Client) SubmitReview(ctx context.Context, owner, repo string, number in
 
 func toReview(r *github.PullRequestReview) Review {
 	return Review{
-		ID: r.GetID(), URL: r.GetHTMLURL(), Author: r.GetUser().GetLogin(), State: r.GetState(),
+		ID: r.GetID(), URL: r.GetHTMLURL(), Author: r.GetUser().GetLogin(), AuthorID: r.GetUser().GetID(), State: r.GetState(),
 		Body: r.GetBody(), Commit: r.GetCommitID(), SubmittedAt: r.GetSubmittedAt().Time,
 	}
 }
@@ -291,7 +308,7 @@ func (c *Client) ListReviewComments(ctx context.Context, owner, repo string, num
 	}
 	var out []Comment
 	for _, rc := range cs {
-		out = append(out, Comment{ID: rc.GetID(), URL: rc.GetHTMLURL(), Author: rc.GetUser().GetLogin(), Body: rc.GetBody(),
+		out = append(out, Comment{ID: rc.GetID(), URL: rc.GetHTMLURL(), Author: rc.GetUser().GetLogin(), AuthorID: rc.GetUser().GetID(), Body: rc.GetBody(),
 			Path: rc.GetPath(), Line: rc.GetLine(), Side: rc.GetSide(), Commit: rc.GetCommitID(), Kind: "review", ReviewID: reviewID})
 	}
 	return out, nil
@@ -381,17 +398,24 @@ func (c *Client) graphql(ctx context.Context, query string, vars map[string]any,
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("graphql: %s: %s", resp.Status, strings.TrimSpace(string(b)))
+		he := &HTTPError{Status: resp.StatusCode, Message: strings.TrimSpace(string(b))}
+		if n, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil {
+			he.RetryAfter = time.Duration(n) * time.Second
+		}
+		if resp.StatusCode == 403 && resp.Header.Get("X-RateLimit-Remaining") == "0" {
+			he.Message = "rate limit exceeded: " + he.Message
+		}
+		return he
 	}
 	var res struct {
 		Data   json.RawMessage
-		Errors []struct{ Message string }
+		Errors []struct{ Type, Message string }
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
 		return fmt.Errorf("graphql: %s: %w", resp.Status, err)
 	}
 	if len(res.Errors) > 0 {
-		return fmt.Errorf("graphql: %s", res.Errors[0].Message)
+		return &GraphQLError{Type: res.Errors[0].Type, Message: res.Errors[0].Message}
 	}
 	if out != nil {
 		return json.Unmarshal(res.Data, out)
@@ -516,20 +540,36 @@ func (c *Client) SetState(ctx context.Context, owner, repo string, number int, s
 // RepoPermission returns the authenticated user's highest permission on a repository
 // (admin, maintain, write, triage, read). A 404 means the user can't see it.
 func (c *Client) RepoPermission(ctx context.Context, owner, repo string) (string, error) {
+	m, err := c.Repo(ctx, owner, repo)
+	return m.Permission, err
+}
+
+// RepoMeta is what GitHub says is at owner/repo for this client: the repository's
+// immutable ID, its current full name (differs after a rename GitHub redirects) and the
+// client's permission on it.
+type RepoMeta struct {
+	ID         int64
+	FullName   string
+	Permission string
+}
+
+func (c *Client) Repo(ctx context.Context, owner, repo string) (RepoMeta, error) {
 	r, _, err := c.c.Repositories.Get(ctx, owner, repo)
 	if err != nil {
-		return "", err
+		return RepoMeta{}, err
 	}
+	m := RepoMeta{ID: r.GetID(), FullName: r.GetFullName()}
 	p := r.GetPermissions()
 	for _, level := range []string{"admin", "maintain", "push", "triage", "pull"} {
 		if p[level] {
-			return level, nil
+			m.Permission = level
+			return m, nil
 		}
 	}
-	if r.GetPrivate() {
-		return "", nil
+	if !r.GetPrivate() {
+		m.Permission = "pull"
 	}
-	return "pull", nil
+	return m, nil
 }
 
 // Meta is the people-and-labels side of a PR that Unbottle mirrors locally.

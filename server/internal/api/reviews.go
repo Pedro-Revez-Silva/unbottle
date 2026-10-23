@@ -15,15 +15,21 @@ import (
 type Review struct {
 	ID          int64  `json:"id"`
 	Author      string `json:"author"`
-	State       string `json:"state"` // APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED
+	AuthorID    int64  `json:"authorId,omitempty"` // stable local account; 0 for unowned imports
+	State       string `json:"state"`              // APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED
 	Body        string `json:"body,omitempty"`
 	CommitSHA   string `json:"commitSha"`
 	GitHubURL   string `json:"githubUrl,omitempty"`
 	SubmittedAt string `json:"submittedAt"`
+	// Sync is how far the review has got to GitHub; nil for reviews that only exist locally
+	// because the PR isn't mirrored.
+	Sync           *SyncState `json:"sync,omitempty"`
+	githubID       int64
+	githubAuthorID int64
 }
 
 func (s *Server) reviews(ctx context.Context, prID int64) ([]Review, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, author, state, body, commit_sha, github_url, submitted_at FROM pr_reviews WHERE pr_id=? ORDER BY submitted_at, id`, prID)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, author, state, body, commit_sha, github_url, submitted_at, github_id, author_id, author_github_id FROM pr_reviews WHERE pr_id=? ORDER BY submitted_at, id`, prID)
 	if err != nil {
 		return nil, err
 	}
@@ -31,12 +37,37 @@ func (s *Server) reviews(ctx context.Context, prID int64) ([]Review, error) {
 	out := []Review{}
 	for rows.Next() {
 		var r Review
-		if err := rows.Scan(&r.ID, &r.Author, &r.State, &r.Body, &r.CommitSHA, &r.GitHubURL, &r.SubmittedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Author, &r.State, &r.Body, &r.CommitSHA, &r.GitHubURL, &r.SubmittedAt, &r.githubID, &r.AuthorID, &r.githubAuthorID); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func (s *Server) attachReviewSync(ctx context.Context, prID int64, rs []Review) error {
+	if len(rs) == 0 {
+		return nil
+	}
+	_, repo, err := s.loadPR(ctx, prID)
+	if err != nil {
+		return err
+	}
+	states, err := s.entityStates(ctx, prID)
+	if err != nil {
+		return err
+	}
+	for i := range rs {
+		switch st := states[fmt.Sprintf("review:%d", rs[i].ID)]; {
+		case st != nil:
+			rs[i].Sync = st
+		case rs[i].githubID > 0:
+			rs[i].Sync = &SyncState{State: "synced"}
+		case repo.GitHubOwner != "" && s.githubConfigured():
+			rs[i].Sync = &SyncState{State: "local"}
+		}
+	}
+	return nil
 }
 
 func (s *Server) listReviews(w http.ResponseWriter, r *http.Request) error {
@@ -48,11 +79,15 @@ func (s *Server) listReviews(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if err := s.attachReviewSync(r.Context(), p.ID, rs); err != nil {
+		return err
+	}
 	return ok(w, rs)
 }
 
-// submitReview publishes the reviewer's pending comments together with a verdict, as one
-// GitHub review. Comments GitHub can't place on its diff are posted separately with a link.
+// submitReview records the reviewer's verdict and publishes their pending comments with it.
+// Both are saved in Unbottle at once; GitHub receives them as one review through the sync
+// queue. Comments GitHub can't place on its diff are posted separately with a link.
 func (s *Server) submitReview(w http.ResponseWriter, r *http.Request) error {
 	p, repo, err := s.prFromPath(r)
 	if err != nil {
@@ -81,10 +116,24 @@ func (s *Server) submitReviewFor(ctx context.Context, p PR, repo Repo, event, bo
 		return Review{}, errf(400, "explain what needs to change")
 	}
 	user := userOf(ctx)
-	if user == p.Author && event != "COMMENT" {
+	uid := userIDOf(ctx)
+	if uid == 0 {
+		return Review{}, errf(401, "not signed in")
+	}
+	var authorID int64
+	s.DB.QueryRowContext(ctx, `SELECT author_id FROM prs WHERE id=?`, p.ID).Scan(&authorID)
+	if event != "COMMENT" && (authorID == uid || authorID == 0 && user != "" && strings.EqualFold(user, p.Author)) {
 		return Review{}, errf(400, "you can't approve or request changes on your own PR")
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+commentCols+` FROM comments WHERE pr_id=? AND author=? AND pending=1 ORDER BY id`, p.ID, user)
+	// Placement on GitHub's diff is decided now, from the reviewed commit, so the job
+	// carries a complete snapshot of what was submitted.
+	inDiff, _ := s.githubPlaceable(ctx, repo, p)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Review{}, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT `+commentCols+` FROM comments WHERE pr_id=? AND author_id=? AND pending=1 ORDER BY id`, p.ID, uid)
 	if err != nil {
 		return Review{}, err
 	}
@@ -101,82 +150,68 @@ func (s *Server) submitReviewFor(ctx context.Context, p PR, repo Repo, event, bo
 	if event == "COMMENT" && strings.TrimSpace(body) == "" && len(pending) == 0 {
 		return Review{}, errf(400, "nothing to submit")
 	}
-
-	rv := Review{Author: user, State: state, Body: body, CommitSHA: p.HeadSHA}
-	if s.hasGH(ctx, repo) && p.GitHubNumber > 0 {
-		if err := s.submitToGitHub(ctx, p, repo, event, body, pending, &rv); err != nil {
-			return Review{}, errf(502, "GitHub rejected the review: %v", err)
-		}
-	}
-	tx, err := s.DB.BeginTx(ctx, nil)
+	res, err := tx.ExecContext(ctx, `INSERT INTO pr_reviews(pr_id, author, author_id, state, body, commit_sha, sync_key) VALUES(?,?,?,?,?,?,?)`,
+		p.ID, user, uid, state, body, p.HeadSHA, newSyncKey())
 	if err != nil {
 		return Review{}, err
 	}
-	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `INSERT INTO pr_reviews(pr_id, author, state, body, commit_sha, github_id, github_url) VALUES(?,?,?,?,?,?,?)`,
-		p.ID, user, state, body, p.HeadSHA, rv.ID, rv.GitHubURL)
-	if err != nil {
-		return Review{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE comments SET pending=0, commit_sha=? WHERE pr_id=? AND author=? AND pending=1 AND github_id=0`, p.HeadSHA, p.ID, user); err != nil {
+	rid, _ := res.LastInsertId()
+	if _, err := tx.ExecContext(ctx, `UPDATE comments SET pending=0, commit_sha=?, review_id=? WHERE pr_id=? AND author_id=? AND pending=1 AND github_id=0`, p.HeadSHA, rid, p.ID, uid); err != nil {
 		return Review{}, err
 	}
 	// A verdict also records the head as reviewed, powering "changes since your review".
-	if _, err := tx.ExecContext(ctx, `INSERT INTO reviews(pr_id, user, head_sha) VALUES(?,?,?)
-		ON CONFLICT(pr_id, user) DO UPDATE SET head_sha=excluded.head_sha, at=strftime('%Y-%m-%dT%H:%M:%SZ','now')`, p.ID, user, p.HeadSHA); err != nil {
+	if err := markReviewedBy(ctx, tx, p.ID, uid, p.HeadSHA); err != nil {
 		return Review{}, err
+	}
+	// On a linked PR that isn't on GitHub yet the review is held and sent, as submitted,
+	// when the PR is published.
+	queued := s.linked(repo)
+	if queued {
+		rkey := fmt.Sprintf("review:%d", rid)
+		pl := reviewPayload{Event: event, Body: body, Commit: p.HeadSHA, Comments: []reviewComment{}}
+		// A reviewer's verdicts reach GitHub in the order given: the latest one counts there.
+		keys := []jobKey{subj(rkey), dep(fmt.Sprintf("reviewer:%d:u%d", p.ID, uid))}
+		var fallback []Comment
+		for _, c := range pending {
+			if inDiff(c.FilePath, c.Line, c.Side) {
+				pl.Comments = append(pl.Comments, reviewComment{ID: c.ID, Key: c.syncKey, Path: c.FilePath, Line: c.Line, Side: c.Side, Body: c.Body})
+				keys = append(keys, subj(fmt.Sprintf("comment:%d", c.ID)))
+			} else {
+				fallback = append(fallback, c)
+			}
+		}
+		if _, err := enqueue(ctx, tx, newJob{Kind: jobReviewSubmit, PRID: p.ID, Entity: rkey, Actor: user, Payload: pl, Keys: keys}); err != nil {
+			return Review{}, err
+		}
+		for _, c := range fallback {
+			ck := fmt.Sprintf("comment:%d", c.ID)
+			if _, err := enqueue(ctx, tx, newJob{Kind: jobCommentCreate, PRID: p.ID, Entity: ck, Actor: user,
+				Payload: commentCreatePayload{Mode: "anchored", Body: c.Body}, Keys: []jobKey{subj(ck), dep(rkey)}}); err != nil {
+				return Review{}, err
+			}
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Review{}, err
 	}
-	rv.ID, _ = res.LastInsertId()
+	if queued {
+		s.afterEnqueue(p.ID)
+	}
 	s.Events.Publish(Event{Type: "comments", PR: p.ID})
 	s.Events.Publish(Event{Type: "pr", PR: p.ID})
-	return rv, nil
-}
-
-func (s *Server) submitToGitHub(ctx context.Context, p PR, repo Repo, event, body string, pending []Comment, rv *Review) error {
-	var drafts []gh.DraftComment
-	var fallback []Comment
-	// GitHub only accepts comments on lines inside its own diff of the current head.
-	inDiff, _ := s.githubPlaceable(ctx, repo, p)
-	for _, c := range pending {
-		if inDiff(c.FilePath, c.Line, c.Side) {
-			drafts = append(drafts, gh.DraftComment{Path: c.FilePath, Line: c.Line, Side: c.Side, Body: c.Body})
-		} else {
-			fallback = append(fallback, c)
-		}
-	}
-	res, err := s.ghc(ctx, repo).SubmitReview(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, p.HeadSHA, event, body, drafts)
+	rs, err := s.reviews(ctx, p.ID)
 	if err != nil {
-		return err
+		return Review{}, err
 	}
-	rv.ID, rv.GitHubURL = res.ID, res.URL
-	if len(drafts) > 0 {
-		// Map the created GitHub comments back to ours so replies and resolution sync.
-		created, err := s.ghc(ctx, repo).ListReviewComments(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, res.ID)
-		if err == nil {
-			used := map[int64]bool{}
-			for _, c := range pending {
-				for _, g := range created {
-					if !used[g.ID] && g.Path == c.FilePath && g.Line == c.Line && g.Body == c.Body {
-						used[g.ID] = true
-						s.DB.ExecContext(ctx, `UPDATE comments SET github_id=?, github_url=?, github_kind='review', pending=0 WHERE id=?`, g.ID, g.URL, c.ID)
-						break
-					}
-				}
-			}
+	if err := s.attachReviewSync(ctx, p.ID, rs); err != nil {
+		return Review{}, err
+	}
+	for _, rv := range rs {
+		if rv.ID == rid {
+			return rv, nil
 		}
 	}
-	for _, c := range fallback {
-		gc, err := s.ghc(ctx, repo).IssueComment(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, s.anchoredBody(p.ID, c))
-		if err != nil {
-			s.DB.ExecContext(ctx, `UPDATE comments SET sync_error=?, pending=0 WHERE id=?`, err.Error(), c.ID)
-			continue
-		}
-		s.DB.ExecContext(ctx, `UPDATE comments SET github_id=?, github_url=?, github_kind='issue', pending=0 WHERE id=?`, gc.ID, gc.URL, c.ID)
-	}
-	return nil
+	return Review{}, errf(500, "review not saved")
 }
 
 // githubPlaceable reports whether GitHub's PR diff contains a line. GitHub diffs the merge
@@ -202,34 +237,6 @@ func (s *Server) githubPlaceable(ctx context.Context, repo Repo, p PR) (func(pat
 	}, nil
 }
 
-func (s *Server) pullReviews(ctx context.Context, p PR, repo Repo) (int, error) {
-	if !s.hasGH(ctx, repo) || p.GitHubNumber == 0 {
-		return 0, nil
-	}
-	rs, err := s.ghc(ctx, repo).ListReviews(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, rv := range rs {
-		if rv.State == "PENDING" {
-			continue
-		}
-		at := rv.SubmittedAt.UTC().Format("2006-01-02T15:04:05Z")
-		res, err := s.DB.ExecContext(ctx, `INSERT INTO pr_reviews(pr_id, author, state, body, commit_sha, github_id, github_url, submitted_at) VALUES(?,?,?,?,?,?,?,?)
-			ON CONFLICT(github_id) WHERE github_id > 0 DO UPDATE SET state=excluded.state, body=excluded.body`,
-			p.ID, rv.Author, rv.State, rv.Body, rv.Commit, rv.ID, rv.URL, at)
-		if err != nil {
-			return n, err
-		}
-		if k, _ := res.RowsAffected(); k > 0 {
-			n++
-		}
-	}
-	s.Events.Publish(Event{Type: "pr", PR: p.ID})
-	return n, nil
-}
-
 // Status is the merge-readiness picture shown in the PR header.
 type Status struct {
 	Reviewers []ReviewerState `json:"reviewers"`
@@ -249,10 +256,17 @@ type Status struct {
 	Blockers   []string      `json:"blockers"`
 	Unresolved int           `json:"unresolved"`
 	HeadSHA    string        `json:"headSha"`
+	// MergeErr explains why GitHub's merge state is unknown (e.g. GitHub unreachable).
+	MergeErr string `json:"mergeError,omitempty"`
+	// Review changes saved in Unbottle but not yet on GitHub. GitHub's merge rules (and
+	// branch protection) only see them once synced; they don't block merging here.
+	SyncPending int `json:"syncPending"`
+	SyncBlocked int `json:"syncBlocked"`
 }
 
 type ReviewerState struct {
 	User      string `json:"user"`
+	AuthorID  int64  `json:"authorId,omitempty"`
 	State     string `json:"state"`
 	CommitSHA string `json:"commitSha"`
 	Stale     bool   `json:"stale"` // reviewed an older head
@@ -308,18 +322,24 @@ func (s *Server) status(ctx context.Context, p PR, repo Repo) (Status, error) {
 	latest := map[string]Review{}
 	var order []string
 	for _, r := range rs {
-		prev, seen := latest[r.Author]
+		key := fmt.Sprintf("review:%d", r.ID)
+		if r.AuthorID > 0 {
+			key = fmt.Sprintf("user:%d", r.AuthorID)
+		} else if r.githubAuthorID > 0 {
+			key = fmt.Sprintf("github:%d", r.githubAuthorID)
+		}
+		prev, seen := latest[key]
 		if !seen {
-			order = append(order, r.Author)
+			order = append(order, key)
 		}
 		if r.State == "COMMENTED" && seen && prev.State != "COMMENTED" {
 			continue
 		}
-		latest[r.Author] = r
+		latest[key] = r
 	}
 	for _, u := range order {
 		r := latest[u]
-		st.Reviewers = append(st.Reviewers, ReviewerState{User: u, State: r.State, CommitSHA: r.CommitSHA, Stale: r.CommitSHA != p.HeadSHA})
+		st.Reviewers = append(st.Reviewers, ReviewerState{User: r.Author, AuthorID: r.AuthorID, State: r.State, CommitSHA: r.CommitSHA, Stale: r.CommitSHA != p.HeadSHA})
 		switch r.State {
 		case "APPROVED":
 			st.Approvals++
@@ -328,23 +348,41 @@ func (s *Server) status(ctx context.Context, p PR, repo Repo) (Status, error) {
 		}
 	}
 	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM comments WHERE pr_id=? AND parent_id=0 AND resolved=0 AND pending=0 AND file_path<>''`, p.ID).Scan(&st.Unresolved)
+	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE state IN ('queued','running')), COUNT(*) FILTER (WHERE state='blocked') FROM sync_jobs WHERE pr_id=?`, p.ID).
+		Scan(&st.SyncPending, &st.SyncBlocked)
 
+	// Checks and merge state are live GitHub facts. They are fetched with a short bound and
+	// skipped while GitHub is known to be down, so the status (and the page) never hangs.
 	if s.hasGH(ctx, repo) && repo.GitHubOwner != "" && p.HeadSHA != "" {
-		cs, err := s.checks.get(repo.Name+"@"+p.HeadSHA, 20*time.Second, func() ([]gh.Check, error) {
-			return s.ghc(ctx, repo).Checks(ctx, repo.GitHubOwner, repo.GitHubRepo, p.HeadSHA)
-		})
-		if err != nil {
-			st.ChecksErr = err.Error()
-		} else if cs != nil {
-			st.Checks = cs
-		}
-		if p.GitHubNumber > 0 && p.State == "open" {
-			if mi, err := s.ghc(ctx, repo).MergeInfo(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber); err == nil {
-				st.Merge = &mi
+		if s.ghDown() {
+			st.ChecksErr = "GitHub is unreachable; checks unknown"
+			if p.GitHubNumber > 0 && p.State == "open" {
+				st.MergeErr = "GitHub is unreachable; merge state unknown"
 			}
-			if am, err := s.ghc(ctx, repo).AutoMergeState(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber); err == nil {
-				st.AutoMerge = &am
+		} else {
+			gctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			cs, err := s.checks.get(repoCacheKey(repo)+"@"+p.HeadSHA, 20*time.Second, func() ([]gh.Check, error) {
+				return s.ghc(gctx, repo).Checks(gctx, repo.GitHubOwner, repo.GitHubRepo, p.HeadSHA)
+			})
+			if err != nil {
+				st.ChecksErr = err.Error()
+				if gh.Classify(err).Retry && ctx.Err() == nil {
+					s.ghFailed(err)
+				}
+			} else if cs != nil {
+				st.Checks = cs
 			}
+			if p.GitHubNumber > 0 && p.State == "open" {
+				if mi, err := s.ghc(gctx, repo).MergeInfo(gctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber); err == nil {
+					st.Merge = &mi
+				} else {
+					st.MergeErr = err.Error()
+				}
+				if am, err := s.ghc(gctx, repo).AutoMergeState(gctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber); err == nil {
+					st.AutoMerge = &am
+				}
+			}
+			cancel()
 		}
 	}
 	for _, c := range st.Checks {
@@ -364,6 +402,8 @@ func (s *Server) status(ctx context.Context, p PR, repo Repo) (Status, error) {
 		st.Blockers = append(st.Blockers, "PR is "+p.State)
 	case p.GitHubNumber == 0:
 		st.Blockers = append(st.Blockers, "not opened on GitHub yet")
+	case st.Merge == nil && st.MergeErr != "":
+		st.Blockers = append(st.Blockers, "merge state unavailable: "+st.MergeErr)
 	}
 	if st.Changes > 0 {
 		st.Blockers = append(st.Blockers, fmt.Sprintf("%d reviewer(s) requested changes", st.Changes))
@@ -455,14 +495,6 @@ func (s *Server) updateBranch(w http.ResponseWriter, r *http.Request) error {
 		return errf(409, "%v", err)
 	}
 	return ok(w, map[string]string{"status": "updating"})
-}
-
-// setPRState closes or reopens, mirroring to GitHub.
-func (s *Server) setPRState(ctx context.Context, p PR, repo Repo, state string) error {
-	if s.hasGH(ctx, repo) && p.GitHubNumber > 0 && (state == "open" || state == "closed") {
-		return s.ghc(ctx, repo).SetState(ctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber, state)
-	}
-	return nil
 }
 
 // setAutoMerge enables (with a method) or disables GitHub auto-merge as the caller.

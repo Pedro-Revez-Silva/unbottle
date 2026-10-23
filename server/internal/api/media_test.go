@@ -124,13 +124,14 @@ func TestCIMedia(t *testing.T) {
 	owner := client{t, ts.URL, signIn(t, ts, "owner")}
 	reader := client{t, ts.URL, signIn(t, ts, "reader")}
 	outsider := client{t, ts.URL, signIn(t, ts, "outsider")}
-	if _, err := srv.DB.Exec(`INSERT INTO repos(name, source, github_owner, github_repo) VALUES('r', ?, 'o', 'r')`, src); err != nil {
+	if _, err := srv.DB.Exec(`INSERT INTO repos(tenant_id, name, source, github_owner, github_repo, github_repo_id) VALUES(2, 'r', ?, 'o', 'r', ?)`, src, ghfake.RepoID("o/r")); err != nil {
 		t.Fatal(err)
 	}
 	var pr PR
 	if code := owner.do("POST", "/api/prs", map[string]any{"repo": "r", "title": "Feat", "baseRef": "main", "headRef": "feat", "publish": true}, &pr); code != 201 {
 		t.Fatalf("create PR: %d", code)
 	}
+	drainAll(t, srv) // published on GitHub as #1
 	base := fmt.Sprintf("/api/prs/%d", pr.ID)
 	img := func(name string, data []byte) part { return part{"file", name, "image/png", data} }
 
@@ -294,7 +295,7 @@ func TestCIMedia(t *testing.T) {
 func TestTranscriptBudget(t *testing.T) {
 	tmp := t.TempDir()
 	_, srv := newAuthServer(t, tmp, ghfake.New(""))
-	srv.DB.Exec(`INSERT INTO repos(id, name, source) VALUES(1, 'r', '/x')`)
+	srv.DB.Exec(`INSERT INTO repos(id, tenant_id, name, source) VALUES(1, 2, 'r', '/x')`)
 	srv.DB.Exec(`INSERT INTO prs(id, repo_id, title, base_ref, head_ref) VALUES(1, 1, 't', 'main', 'feat')`)
 	srv.DB.Exec(`INSERT INTO media(id, pr_id, kind, title) VALUES(1, 1, 'video', 'long')`)
 	var segs []media.Segment
