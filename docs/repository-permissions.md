@@ -33,9 +33,10 @@ Access requires all of the following:
    - `local`: a `local` grant for the caller. No GitHub account is needed.
 
 Reads need `read`. Changes need `write`. GitHub-style review actions need only `read`:
-comments, reviews, viewed state, media and walkthrough proposals. Access settings need
-`admin`. Development mode still treats its single local user as an administrator of
-everything.
+comments, reviews, viewed state, media and walkthrough proposals. Resolving a thread needs
+`write` unless the caller started the thread or authored the PR. This is refused before
+anything changes in Unbottle, whatever the transport. Access settings need `admin`.
+Development mode still treats its single local user as an administrator of everything.
 
 Local grants are read from the database on every check. They are not cached, so a
 revocation applies to the next request, to live events and to queued work.
@@ -109,7 +110,11 @@ When a change is saved, its queued job records its transport and the destination
 immutable GitHub repository ID.
 
 - Changing the transport or relinking a GitHub account doesn't redirect work already saved.
-- An edit, deletion or resolution of an existing GitHub copy uses the credentials that own that copy (`github_via`). An edit to a bot copy goes through the bot even after switching back to user transport.
+- A change to an existing GitHub copy uses the credentials that own that copy (`github_via`), whatever the repository's transport is now:
+  - a PR's title, description, state, reviewers and labels follow the PR's copy;
+  - a comment's edit, deletion and resolution follow the comment's copy.
+
+  A PR the bot opened is still edited and closed by the bot after switching back to user transport, so its author needs no GitHub account. PR changes held while a publication was withdrawn take the owner of the copy that the next publication creates.
 - If an operator rebinds the repository to another GitHub repository, earlier jobs are blocked (`denied`) instead of being sent there. Jobs from before this version record the binding in effect at upgrade.
 
 ### Checks immediately before the bot sends

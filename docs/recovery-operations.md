@@ -148,6 +148,22 @@ image and the new image with `--baseline-image` and `--final-image`, an age bina
 with `--age`, and disk-backed `--scratch` plus `--evidence` directories. Its
 labelled projects and volumes are disposable and isolated. Evidence includes
 schema upgrade, full and database-only restore results and cleanup status.
+The rehearsal uses the default five-minute identity recheck. A separate disposable
+control starts without recovery preparation while WorkOS is unavailable and must
+accept a still-fresh cached session. The prepared restore must refuse the same
+session with 503, then refuse the revoked member after WorkOS returns. The actual
+restored deployment is always prepared before its first start.
+GitHub permission is also revoked after backup and must be refused after every
+restore. Litestream recovery selects the pre-revocation backup point explicitly,
+rather than the newest replica, so it exercises lost post-backup changes.
+
+Add `--native-grant-proof` when the baseline already supports native repositories.
+It creates a hosted repository, imports both branches and grants a reader access
+before backup, then revokes that grant on the original. Each restored database
+must demonstrate that the old grant returns and that an admin replaying the
+revocation removes access. The full restore also checks the native branches and
+diff. A current-image rehearsal can cover this separately from an older-image
+migration rehearsal; the report records whether distinct images were used.
 This is not evidence of live WorkOS/GitHub configuration or a production cutover.
 
 The Docker/age safety tests run in CI. Audit downloads and archive-verified

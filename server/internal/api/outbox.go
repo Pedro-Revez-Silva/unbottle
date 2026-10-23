@@ -118,9 +118,12 @@ const (
 )
 
 // jobTransport decides, when a change is saved, whose credentials will send it. A change
-// to an existing GitHub copy (edit, delete, resolve) uses the credentials that own that
-// copy, or that its pending creation will use; anything new uses the repository's current
-// transport.
+// to an existing GitHub copy uses the credentials that own that copy, or that its pending
+// creation will use, whatever the repository's transport is now: a PR's title, state and
+// metadata follow the PR's copy (prs.github_via; PR changes held for publication are
+// re-pointed when it is published, see published), a comment's edit, deletion and
+// resolution follow the comment's copy. Anything new uses the repository's current
+// transport. Dispatch still re-checks the actor, the destination and the permission.
 func jobTransport(ctx context.Context, tx execer, j newJob) string {
 	if j.Transport != "" {
 		return j.Transport

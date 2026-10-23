@@ -697,6 +697,17 @@ func (s *Server) published(ctx context.Context, tx *sql.Tx, prID int64, repo Rep
 		WHERE pr_id=? AND kind=? AND state IN ('queued','blocked')`, prID, jobPRPublish); err != nil {
 		return false, err
 	}
+	// Changes to the PR itself held until now go through whoever owns the new copy
+	// (github_via is set by the publication or adoption before this runs): a bot-opened
+	// PR is edited by the bot, a PR opened by a person through their own account.
+	var owner string
+	tx.QueryRowContext(ctx, `SELECT github_via FROM prs WHERE id=?`, prID).Scan(&owner)
+	if owner != transportBot {
+		owner = transportUser
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE sync_jobs SET transport=? WHERE pr_id=? AND state='held' AND kind IN (?,?,?)`, owner, prID, jobPRText, jobPRState, jobPRMeta); err != nil {
+		return false, err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE sync_jobs SET state='queued', run_after=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE pr_id=? AND state='held'`, nowMS(), prID); err != nil {
 		return false, err
 	}

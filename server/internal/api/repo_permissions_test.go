@@ -700,3 +700,72 @@ func TestOwnershipIsExportedByAccountID(t *testing.T) {
 		t.Fatalf("sync jobs don't carry their actor's ID: %+v", st.Jobs)
 	}
 }
+
+// Follow-ups to the independent review's F1/F2 (readiness_regression_test.go keeps its
+// exact scenarios): PR changes held for a later publication take the transport of the copy
+// that publication creates; the destination recorded with a PR change still gates it; and
+// another member's draft stays invisible to a reader trying to resolve it.
+func TestPRChangesFollowTheCopyOwnerAndKeepGates(t *testing.T) {
+	e := newWorkOSEnv(t)
+	e.gh.SetPermission("o/app", "alice", "admin")
+	_, alice := e.person("user_alice", orgAcme, "alice")
+	_, carol := e.person("user_carol", orgAcme, "")
+	carolID := e.uid("user_carol")
+	toLocal(t, alice)
+	alice.do("PUT", fmt.Sprintf("/api/repos/app/access/grants/%d", carolID), map[string]string{"permission": "write"}, nil)
+
+	// User transport: Carol (no GitHub) asks to publish and retitles; both wait on her
+	// missing credentials. She keeps the publication in Unbottle, which holds the retitle.
+	var p PR
+	if code := carol.do("POST", "/api/prs", map[string]any{"repo": "app", "title": "first title", "headRef": "feat", "publish": true}, &p); code != 201 {
+		t.Fatalf("PR: %d", code)
+	}
+	carol.do("PATCH", fmt.Sprintf("/api/prs/%d", p.ID), map[string]any{"title": "held title"}, nil)
+	drainBlocked(t, e.srv)
+	var publishJob int64
+	e.srv.DB.QueryRow(`SELECT id FROM sync_jobs WHERE pr_id=? AND kind='pr.publish' AND state='blocked'`, p.ID).Scan(&publishJob)
+	if code := carol.do("POST", fmt.Sprintf("/api/sync/jobs/%d/discard", publishJob), nil, nil); code != 204 {
+		t.Fatalf("discard publication (job %d): %d", publishJob, code)
+	}
+	var state, transport string
+	e.srv.DB.QueryRow(`SELECT state, transport FROM sync_jobs WHERE pr_id=? AND kind='pr.text'`, p.ID).Scan(&state, &transport)
+	if state != "held" || transport != "user" {
+		t.Fatalf("retitle not held as saved: %s %s", state, transport)
+	}
+	// Bot transport, published again: the bot owns the copy, so the held retitle goes
+	// through the bot instead of waiting for credentials Carol doesn't have.
+	alice.do("PUT", "/api/repos/app/access/transport", map[string]string{"transport": "bot", "confirm": "app"}, nil)
+	if code := carol.do("POST", fmt.Sprintf("/api/prs/%d/publish", p.ID), nil, nil); code >= 300 {
+		t.Fatalf("publish: %d", code)
+	}
+	drainBlocked(t, e.srv)
+	carol.do("GET", fmt.Sprintf("/api/prs/%d", p.ID), nil, &p)
+	e.srv.DB.QueryRow(`SELECT state, transport FROM sync_jobs WHERE pr_id=? AND kind='pr.text'`, p.ID).Scan(&state, &transport)
+	if p.GitHubNumber == 0 || state != "done" || transport != "bot" || fmt.Sprint(e.gh.PR(p.GitHubNumber)["title"]) != "held title" {
+		t.Fatalf("held retitle after bot publication: #%d %s %s %v", p.GitHubNumber, state, transport, e.gh.PR(p.GitHubNumber)["title"])
+	}
+
+	// The destination recorded with a change still gates it, through the bot too.
+	carol.do("PATCH", fmt.Sprintf("/api/prs/%d", p.ID), map[string]any{"title": "after rebinding"}, nil)
+	e.srv.DB.Exec(`UPDATE repos SET github_repo_id=github_repo_id+1 WHERE id=?`, e.acme.ID)
+	drainBlocked(t, e.srv)
+	var reason string
+	e.srv.DB.QueryRow(`SELECT state, block_reason FROM sync_jobs WHERE pr_id=? AND kind='pr.text' ORDER BY id DESC LIMIT 1`, p.ID).Scan(&state, &reason)
+	if state != "blocked" || reason != "denied" || fmt.Sprint(e.gh.PR(p.GitHubNumber)["title"]) != "held title" {
+		t.Fatalf("PR change sent to a rebound repository: %s %s", state, reason)
+	}
+	e.srv.DB.Exec(`UPDATE repos SET github_repo_id=github_repo_id-1 WHERE id=?`, e.acme.ID)
+
+	// A reader resolving someone else's draft learns nothing: it doesn't exist for them.
+	var draft Comment
+	alice.do("POST", fmt.Sprintf("/api/prs/%d/comments", p.ID), map[string]any{"body": "alice's draft", "filePath": "a.go", "line": 3, "side": "RIGHT", "pending": true}, &draft)
+	alice.do("PUT", fmt.Sprintf("/api/repos/app/access/grants/%d", carolID), map[string]string{"permission": "read"}, nil)
+	if code := carol.do("PATCH", fmt.Sprintf("/api/comments/%d", draft.ID), map[string]any{"resolved": true}, nil); code != 404 {
+		t.Fatalf("another member's draft revealed to a reader: %d", code)
+	}
+	var resolved bool
+	e.srv.DB.QueryRow(`SELECT resolved FROM comments WHERE id=?`, draft.ID).Scan(&resolved)
+	if resolved {
+		t.Fatal("another member's draft changed")
+	}
+}

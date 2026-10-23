@@ -160,12 +160,12 @@ class Rehearsal:
         self.secrets = set()
         self.results = []
         self.final = a.final_image or a.baseline_image
-        self.projects = {k: f"{self.run}{k}" for k in ("a", "r", "l", "s")}
+        self.projects = {k: f"{self.run}{k}" for k in ("a", "r", "l", "s", "c")}
         self.fx = f"{self.run}fx"
         self.fx_net = f"{self.run}fx_net"
         self.source_vol = f"{self.run}_fixture-source"
         self.fixtures_image = f"unbottle-rehearsal-fixtures:{self.run}"
-        self.ports = {k: free_port() for k in ("proxy", "workos", "github", "a", "r", "l", "s")}
+        self.ports = {k: free_port() for k in ("proxy", "workos", "github", "a", "r", "l", "s", "c")}
         self.public = f"https://{SITE_HOST}:{self.ports['proxy']}"
         self.resolve = {f"{SITE_HOST}:{self.ports['proxy']}": ("127.0.0.1", self.ports["proxy"]),
                         "workos.fake:7422": ("127.0.0.1", self.ports["workos"]),
@@ -317,7 +317,7 @@ class Rehearsal:
         v = {
             "UNBOTTLE_PUBLIC_URL": self.public, "UNBOTTLE_HTTP_BIND": f"127.0.0.1:{self.ports[project[-1]]}",
             "UNBOTTLE_IMAGE": image, "UNBOTTLE_LOG_FORMAT": "json", "UNBOTTLE_LOG_LEVEL": "info",
-            "UNBOTTLE_SECRET": self.app_secret, "UNBOTTLE_IDENTITY_RECHECK": "10s", "UNBOTTLE_SYNC_PULL_INTERVAL": "15s",
+            "UNBOTTLE_SECRET": self.app_secret, "UNBOTTLE_SYNC_PULL_INTERVAL": "15s",
             "UNBOTTLE_GITHUB_CLIENT_ID": "rehearsal-client", "UNBOTTLE_GITHUB_CLIENT_SECRET": self.gh_client_secret,
             "UNBOTTLE_GITHUB_WEB_URL": "http://github.fake:7421", "UNBOTTLE_GITHUB_API_URL": "http://github.fake:7421/api/v3",
             "UNBOTTLE_GITHUB_BOT_TOKEN": self.bot_token, "UNBOTTLE_WEBHOOK_SECRET": self.webhook_secret,
@@ -531,6 +531,10 @@ class Rehearsal:
         self.expected = self.capture(alice)
         self.check("seeded state captured", len(self.expected["comments"]) == 2 and self.expected["media"] and self.expected["viewed"],
                    summary={k: (len(v) if isinstance(v, list) else v) for k, v in self.expected.items() if k != "diff_sha256"})
+        st, _ = carol.api("GET", f"/api/prs/{pid}")
+        self.check("GitHub repository permission verified before backup", st == 200)
+        if self.a.native_grant_proof:
+            self.seed_native_repository()
         # A comment saved while GitHub is down stays queued: it is in the backup but not yet on GitHub.
         self.gh("POST", "/_fake/down?on=true")
         alice.api("POST", f"/api/prs/{pid}/comments", {"body": f"[{marker}] queued at backup time"})
@@ -538,6 +542,26 @@ class Rehearsal:
         st, comments = alice.api("GET", f"/api/prs/{pid}/comments")
         queued = [c for c in comments if "queued at backup time" in c["body"]]
         self.check("comment queued while GitHub is down", queued and not queued[0].get("githubId"))
+
+    def seed_native_repository(self):
+        """Optional proof requiring a baseline with native-repository support."""
+        alice, carol = self.browsers["alice"], self.browsers["carol"]
+        alice.api("POST", "/api/repos/native", {"name": "recovery-native"})
+        bundle = self.in_volume(self.source_vol,
+                                "git -c safe.directory=/fixture/source -C /fixture/source bundle create /native.bundle main feature/greeting && cat /native.bundle",
+                                image=self.final, mount="/fixture/source", ro=True, stdin=b"").stdout
+        st, _, _ = alice.req("POST", "/api/repos/recovery-native/bundle", bundle, {"Content-Type": "application/octet-stream"})
+        self.check("native repository imports both branches", st == 200, status=st)
+        st, me = carol.me()
+        self.carol_id = me["userId"]
+        alice.api("PUT", f"/api/repos/recovery-native/access/grants/{self.carol_id}", {"permission": "read"})
+        _, pr = alice.api("POST", "/api/prs", {"repo": "recovery-native", "title": "Native recovery proof",
+                                               "baseRef": "main", "headRef": "feature/greeting", "publish": False})
+        self.native_pid = pr["id"]
+        _, saved = carol.api("GET", f"/api/prs/{self.native_pid}")
+        st, _, diff = carol.req("GET", f"/api/prs/{self.native_pid}/diff")
+        self.native_expected = {"headSha": saved["headSha"], "baseSha": saved["baseSha"], "diff": hashlib.sha256(diff).hexdigest()}
+        self.check("native reader accesses the PR before backup", st == 200 and self.native_expected["headSha"] == self.head, status=st)
 
     def capture(self, b):
         pid = self.pid
@@ -598,6 +622,11 @@ class Rehearsal:
         blob = b"".join(open(os.path.join(self.backup, n), "rb").read() for n in os.listdir(self.backup))
         leaked = [s for s in self.secrets if s and s.encode() in blob] + ([self.marker] if self.marker.encode() in blob else [])
         self.check("no plaintext secrets or review content in the backup files", not leaked, leaked=len(leaked))
+        # Pin database-only replication recovery to this backup point, before the
+        # original writes/revocations resume. Restoring the latest replica instead
+        # would include those later native revocations and miss the lost-grant case.
+        self.recovery_timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        self.event("replication recovery point", "info", timestamp=self.recovery_timestamp)
 
     def phase_upgrade(self):
         A = self.projects["a"]
@@ -611,6 +640,11 @@ class Rehearsal:
         self.wait("queued comment delivered by the upgraded original", lambda: all(c.get("githubId") for c in alice.api("GET", f"/api/prs/{self.pid}/comments")[1]), timeout=120)
         after = self.capture(alice)
         self.check("upgrade keeps review content", self.same_content(self.expected, after), diff=self.content_diff(self.expected, after))
+        if self.a.native_grant_proof:
+            alice.api("DELETE", f"/api/repos/recovery-native/access/grants/{self.carol_id}")
+            st, _ = self.browsers["carol"].api("GET", f"/api/prs/{self.native_pid}", expect=None)
+            self.check("native grant revoked on the original after backup", st == 404, status=st)
+        self.gh("POST", "/_fake/permission?repo=fixture%2Fproject&login=carol&perm=")
         alice.api("POST", f"/api/prs/{self.pid}/comments", {"body": f"[{self.marker}] alice after backup"})
         self.wait("post-backup comment delivered", lambda: all(c.get("githubId") for c in alice.api("GET", f"/api/prs/{self.pid}/comments")[1]), timeout=90)
         # Revocation after the backup: the restored database still lists Bob as a member.
@@ -618,6 +652,11 @@ class Rehearsal:
         self.compose(A, self.env_a, "restart", "unbottle")
         self.wait_ready(A, self.env_a)
         self.check("restart keeps sessions and content", alice.me()[0] == 200 and len(alice.api("GET", f"/api/prs/{self.pid}/comments")[1]) == 4)
+        # Restart clears the ordinary in-process permission cache. The restored
+        # copies below separately prove that persisted grants cannot bypass a
+        # fresh GitHub refusal after prepare-recovery.
+        st, _ = self.browsers["carol"].api("GET", f"/api/prs/{self.pid}", expect=None)
+        self.check("GitHub repository permission revoked on the original after backup", st == 404, status=st)
         self.wait_healthy(A, self.env_a)
         self.compose(A, self.env_a, "stop")
         self.final_version = self.db_header_version(A)
@@ -692,10 +731,47 @@ class Rehearsal:
         env = re.sub(r"(?m)^UNBOTTLE_IMAGE=.*$", f"UNBOTTLE_IMAGE={self.final}", env)
         env = re.sub(r"(?m)^UNBOTTLE_HTTP_BIND=.*$", f"UNBOTTLE_HTTP_BIND=127.0.0.1:{self.ports['r']}", env)
         self.env_r = self.env_file("r", env)
+        self.recovery_control()
         self.prepare_recovery(R, self.env_r)
         self.compose(R, self.env_r, "up", "-d")
         self.wait_ready(R, self.env_r)
+        probe = self.saved_browser("bob-prepared", "bob")
+        st, _ = probe.me()
+        self.check("prepared restore refuses cached identity while WorkOS is down", st == 503, status=st)
+        self.workos_fake("/_fake/down?on=false")
         self.verify_instance(R, self.env_r, full=True)
+
+    def saved_browser(self, name, member):
+        b = self.browser(name)
+        for cookie in self.backup_jars[member]:
+            b.jar.set_cookie(copy.copy(cookie))
+        return b
+
+    def recovery_control(self):
+        """A separate, disposable copy isolates prepare-recovery's effect. The actual
+        restored project is never started until preparation has cleared freshness.
+        Keep the production default five-minute recheck; the control must still be
+        inside that window, otherwise it fails instead of weakening the assertion.
+        """
+        C, R = self.projects["c"], self.projects["r"]
+        vol = self.volume(C, "unbottle-data")
+        self.sh("docker", "volume", "create", "--label", f"com.docker.compose.project={C}",
+                "--label", "com.docker.compose.volume=unbottle-data", "--label", f"{LABEL}={self.run}", vol)
+        self.sh("docker", "run", "--rm", "--network", "none", "--label", f"{LABEL}={self.run}",
+                "-v", f"{self.volume(R, 'unbottle-data')}:/source:ro", "-v", f"{vol}:/dest", HELPER,
+                "sh", "-c", "set -e; cd /source; tar cf - . | tar xf - -C /dest")
+        self.env_c = self.env_file("c", self.env_text(C, self.final))
+        self.workos_fake("/_fake/down?on=true")
+        self.gh("POST", "/_fake/down?on=true")
+        self.compose(C, self.env_c, "up", "-d")
+        self.wait_ready(C, self.env_c)
+        st, _ = self.saved_browser("bob-unprepared-control", "bob").me()
+        self.check("unprepared control accepts the cached identity inside the default recheck window", st == 200, status=st,
+                   note="separate synthetic control only; actual restore remains stopped")
+        self.compose(C, self.env_c, "stop")
+        self.collect_logs(C, self.env_c)
+        self.compose(C, self.env_c, "down", "-v", "--remove-orphans")
+        self.gh("POST", "/_fake/down?on=false")
 
     def prepare_recovery(self, project, env):
         p = self.compose(project, env, "run", "--rm", "--no-deps", "-T", "unbottle", "unbottle-server",
@@ -710,7 +786,7 @@ class Rehearsal:
     def verify_instance(self, project, env, full):
         alice, bob, nina, carol = (self.browsers[n] for n in ("alice", "bob", "nina", "carol"))
         st, _ = bob.me()
-        self.check(f"{project}: first revoked user request after restore refused", st == 401, status=st)
+        self.check(f"{project}: revoked user request after restore refused", st == 401, status=st)
         st, me = alice.me()
         # Upstream refresh tokens rotate. The original instance may have consumed
         # the token in this backup; recovery must not bypass that refusal.
@@ -732,8 +808,23 @@ class Rehearsal:
         self.check(f"{project}: revoked user cannot sign in again", st == 403, status=st)
         st, _, body = self.workos_sign_in(self.browser("nina-again"), "user_nina")
         self.check(f"{project}: non-member still refused", st == 403)
-        st, _, _ = self.workos_sign_in(self.browser("carol-again"), "user_carol")
-        self.check(f"{project}: claimed account still signs in", st == 200)
+        st, _, _ = self.workos_sign_in(carol, "user_carol")
+        self.check(f"{project}: claimed account still signs in", st == 200 and carol.me()[0] == 200)
+        st, _ = carol.api("GET", f"/api/prs/{self.pid}", expect=None)
+        self.check(f"{project}: restored GitHub access rechecked and revoked permission refused", st == 404, status=st)
+        if self.a.native_grant_proof:
+            st, pr = carol.api("GET", f"/api/prs/{self.native_pid}")
+            self.check(f"{project}: native grant revoked after backup returns on restore", st == 200,
+                       note="prepare-recovery preserves native grants; operator review is required")
+            if full:
+                st, _, diff = carol.req("GET", f"/api/prs/{self.native_pid}/diff")
+                restored = {"headSha": pr["headSha"], "baseSha": pr["baseSha"], "diff": hashlib.sha256(diff).hexdigest()}
+                self.check(f"{project}: native branches and diff survive full restore", st == 200 and restored == self.native_expected)
+            alice.api("DELETE", f"/api/repos/recovery-native/access/grants/{self.carol_id}")
+            pr_st, _ = carol.api("GET", f"/api/prs/{self.native_pid}", expect=None)
+            diff_st, _, _ = carol.req("GET", f"/api/prs/{self.native_pid}/diff")
+            self.check(f"{project}: replaying native revocation removes restored access", pr_st == 404 and diff_st == 404,
+                       pr_status=pr_st, diff_status=diff_st)
         # Queued work and reconciliation: nothing duplicated on GitHub, nothing lost locally.
         n = self.expected["pr"]["githubNumber"]
 
@@ -795,7 +886,8 @@ class Rehearsal:
                                  f"LITESTREAM_ACCESS_KEY_ID=unbottle\nLITESTREAM_SECRET_ACCESS_KEY={self.s3_secret}\n")
         p = self.sh("docker", "run", "--rm", "--label", f"{LABEL}={self.run}", "--network", f"{A}_default", "--user", "10001:10001",
                     "--env-file", envf, "-v", f"{vol}:/data", "-v", f"{cfg}:/etc/litestream.yml:ro", LITESTREAM_IMAGE,
-                    "restore", "-config", "/etc/litestream.yml", "-o", "/data/unbottle.db", "/data/unbottle.db", check=False)
+                    "restore", "-config", "/etc/litestream.yml", "-timestamp", self.recovery_timestamp,
+                    "-o", "/data/unbottle.db", "/data/unbottle.db", check=False)
         self.compose(A, self.env_a, "stop", "minio")
         self.check("Litestream restore into a new volume", p.returncode == 0, output=self.redact((p.stdout + p.stderr)[-600:]))
         self.offline_db_check(L, "Litestream")
@@ -854,7 +946,8 @@ class Rehearsal:
     # --- cleanup ---
 
     def cleanup(self):
-        envs = {self.projects["a"]: getattr(self, "env_a", None), self.projects["r"]: getattr(self, "env_r", None)}
+        envs = {self.projects["a"]: getattr(self, "env_a", None), self.projects["r"]: getattr(self, "env_r", None),
+                self.projects["c"]: getattr(self, "env_c", None)}
         for k in ("l", "s"):
             p = os.path.join(self.scratch, f"{self.projects[k]}.env")
             envs[self.projects[k]] = p if os.path.exists(p) else None
@@ -911,7 +1004,8 @@ class Rehearsal:
             err = self.redact(f"{type(e).__name__}: {e}\n{traceback.format_exc()[-2000:]}")
             self.event("error", "fail", error=err)
             for project in self.projects.values():
-                env = {self.projects["a"]: getattr(self, "env_a", None), self.projects["r"]: getattr(self, "env_r", None)}.get(project) \
+                env = {self.projects["a"]: getattr(self, "env_a", None), self.projects["r"]: getattr(self, "env_r", None),
+                       self.projects["c"]: getattr(self, "env_c", None)}.get(project) \
                     or os.path.join(self.scratch, f"{project}.env")
                 if os.path.exists(env):
                     try:
@@ -923,7 +1017,8 @@ class Rehearsal:
             self.events.close()
             summary = {"run": self.run, "ok": ok, "error": err, "images": getattr(self, "images", {}),
                        "upgrade": {"baseline_user_version": getattr(self, "baseline_version", None), "final_user_version": getattr(self, "final_version", None),
-                                   "final_image": self.final, "exercised": self.a.final_image is not None},
+                                   "final_image": self.final, "exercised": getattr(self, "images", {}).get(self.a.baseline_image) != getattr(self, "images", {}).get(self.final)},
+                       "native_grant_proof": self.a.native_grant_proof, "replication_recovery_point": getattr(self, "recovery_timestamp", None),
                        "passed": sum(r["status"] == "pass" for r in self.results), "failed": sum(r["status"] == "fail" for r in self.results),
                        "findings": [r for r in self.results if r["status"] == "finding"], "cleanup": left}
             hits = self.scan_evidence()
@@ -941,6 +1036,7 @@ def main():
     ap.add_argument("--age", required=True, help="age binary (v1.3.2); age-keygen must be beside it")
     ap.add_argument("--scratch", default=os.environ.get("TMPDIR") or os.path.expanduser("~/.cache"), help="disk-backed scratch root")
     ap.add_argument("--evidence", required=True, help="directory for the machine-readable evidence (no secrets)")
+    ap.add_argument("--native-grant-proof", action="store_true", help="also prove post-backup native grant revocation recovery (requires native support in the baseline)")
     ap.add_argument("--keep", action="store_true", help="leave containers/volumes for debugging (remove later by label)")
     ap.add_argument("--keep-scratch", action="store_true")
     a = ap.parse_args()
