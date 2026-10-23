@@ -28,8 +28,14 @@ jobs:
       - name: Install media test dependencies
         run: |
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ffmpeg
+            # The Azure mirror took over 16 minutes before tests on these runners.
+            for source_file in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
+              if [ -f "$source_file" ]; then
+                sudo sed -i 's/azure.archive.ubuntu.com/archive.ubuntu.com/g' "$source_file"
+              fi
+            done
+            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
+            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends ffmpeg
           fi
           ffmpeg -version
           ffprobe -version
