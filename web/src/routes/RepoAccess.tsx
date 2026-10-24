@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useState } from "react";
 import { AppBar } from "../components/AppBar";
-import { api, getCSRF, type RepoAccess, type RepoGrant, type RepoPermission, type WorkspaceMember } from "../lib/api";
+import { ApiError, api, getCSRF, type RepoAccess, type RepoGrant, type RepoPermission, type WorkspaceMember } from "../lib/api";
 
 // Repository access settings: who decides access (GitHub or Unbottle), Unbottle's grants,
 // and whose GitHub credentials copy review work. Everything is enforced by the server;
@@ -21,9 +21,19 @@ export function RepoAccessPage() {
         <h1>{name} · access</h1>
         {access.isLoading && <span className="spinner" aria-label="Loading" />}
         {access.error && (
-          <p className="warn" role="alert">
-            {access.error.message}
-          </p>
+          <div className="empty-card" role="alert">
+            <strong>{access.error instanceof ApiError && access.error.status === 404 ? "Repository not found" : "Couldn't load access settings"}</strong>
+            <span>
+              {access.error instanceof ApiError && access.error.status === 404
+                ? "It doesn't exist in this workspace, or you don't have access to it."
+                : access.error.message}
+            </span>
+            {!(access.error instanceof ApiError && access.error.status === 404) && (
+              <button onClick={() => access.refetch()} disabled={access.isFetching}>
+                {access.isFetching ? "Retrying…" : "Try again"}
+              </button>
+            )}
+          </div>
         )}
         {a && (
           <>
@@ -159,7 +169,14 @@ function Grants({ name, a }: { name: string; a: RepoAccess }) {
       </p>
       <ul className="token-list" aria-label="Grants">
         {grants.map((g) => (
-          <GrantRow key={g.userId} g={g} pending={set.isPending || revoke.isPending} onSet={(p) => set.mutate({ uid: g.userId, p })} onRevoke={() => revoke.mutate(g.userId)} />
+          <GrantRow
+            key={g.userId}
+            g={g}
+            soleAdmin={g.permission === "admin" && g.active && (a.activeAdmins ?? 0) <= 1}
+            pending={set.isPending || revoke.isPending}
+            onSet={(p) => set.mutate({ uid: g.userId, p })}
+            onRevoke={() => revoke.mutate(g.userId)}
+          />
         ))}
       </ul>
       <AddGrant candidates={candidates} pending={set.isPending} onAdd={(uid, p) => set.mutate({ uid, p })} />
@@ -172,21 +189,47 @@ function Grants({ name, a }: { name: string; a: RepoAccess }) {
   );
 }
 
-function GrantRow({ g, pending, onSet, onRevoke }: { g: RepoGrant; pending: boolean; onSet: (p: RepoPermission) => void; onRevoke: () => void }) {
+// The only active administrator can't be removed (the server refuses it too); appoint
+// another administrator first.
+function GrantRow({
+  g,
+  soleAdmin,
+  pending,
+  onSet,
+  onRevoke,
+}: {
+  g: RepoGrant;
+  soleAdmin: boolean;
+  pending: boolean;
+  onSet: (p: RepoPermission) => void;
+  onRevoke: () => void;
+}) {
+  const hint = `grant-hint-${g.userId}`;
   return (
     <li>
-      <span>
+      <span className="grant-who">
         <strong>{who(g)}</strong>
         {g.login && g.name && <span className="muted small"> @{g.login}</span>}
         {!g.active && <span className="tag">not an active member</span>}
+        {soleAdmin && (
+          <span className="tag" id={hint} title="Give someone else admin before changing or removing this person's access">
+            only administrator
+          </span>
+        )}
       </span>
       <span className="spacer" />
-      <select aria-label={`Permission for ${who(g)}`} value={g.permission} disabled={pending} onChange={(e) => onSet(e.target.value as RepoPermission)}>
+      <select aria-label={`Permission for ${who(g)}`} aria-describedby={soleAdmin ? hint : undefined} value={g.permission} disabled={pending} onChange={(e) => onSet(e.target.value as RepoPermission)}>
         {perms.map((p) => (
           <option key={p}>{p}</option>
         ))}
       </select>
-      <button className="link danger" disabled={pending} onClick={() => confirm(`Remove ${who(g)}'s access?`) && onRevoke()}>
+      <button
+        className="link danger"
+        disabled={pending || soleAdmin}
+        aria-describedby={soleAdmin ? hint : undefined}
+        title={soleAdmin ? "The only administrator can't be removed. Make someone else an admin first." : undefined}
+        onClick={() => confirm(`Remove ${who(g)}'s access?`) && onRevoke()}
+      >
         Remove
       </button>
     </li>
@@ -298,14 +341,17 @@ function BundleUpload({ name }: { name: string }) {
           if (file) upload.mutate();
         }}
       >
-        <input type="file" aria-label="Git bundle" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+        <input type="file" className="file-input" accept=".bundle,application/octet-stream" aria-label="Git bundle" onChange={(e) => (setFile(e.target.files?.[0] ?? null), upload.reset())} />
         <button className="primary" disabled={!file || upload.isPending}>
           {upload.isPending ? "Importing…" : "Import"}
         </button>
       </form>
       {upload.data && (
         <p className="small" role="status">
-          Imported {upload.data.branches.join(", ")}; {upload.data.refreshed} open PR{upload.data.refreshed === 1 ? "" : "s"} updated.
+          Imported {upload.data.branches.join(", ")}; {upload.data.refreshed} open PR{upload.data.refreshed === 1 ? "" : "s"} updated.{" "}
+          <Link to="/new" search={{ repo: name }}>
+            Open a pull request
+          </Link>
         </p>
       )}
       {upload.error && (

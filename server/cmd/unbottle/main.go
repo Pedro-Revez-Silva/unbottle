@@ -467,11 +467,16 @@ func configureAuth(ctx context.Context, srv *api.Server, database *sql.DB, mode 
 		return errors.New("UNBOTTLE_API_TOKEN_TTL must be positive: API tokens always expire")
 	}
 	if clientID != "" {
-		a.OAuth = &gh.OAuth{ClientID: clientID, ClientSecret: os.Getenv("UNBOTTLE_GITHUB_CLIENT_SECRET"), WebURL: os.Getenv("UNBOTTLE_GITHUB_WEB_URL")}
+		clientSecret, err := secretEnv("UNBOTTLE_GITHUB_CLIENT_SECRET")
+		if err != nil {
+			return err
+		}
+		a.OAuth = &gh.OAuth{ClientID: clientID, ClientSecret: clientSecret, WebURL: os.Getenv("UNBOTTLE_GITHUB_WEB_URL")}
 		if a.OAuth.ClientSecret == "" {
 			return errors.New("UNBOTTLE_GITHUB_CLIENT_SECRET is required with UNBOTTLE_GITHUB_CLIENT_ID")
 		}
 	}
+	srv.GitHubAppSlug = strings.TrimSpace(os.Getenv("UNBOTTLE_GITHUB_APP_SLUG"))
 	srv.Auth = a
 
 	if mode == auth.ModeWorkOS {
@@ -516,7 +521,7 @@ func configureAuth(ctx context.Context, srv *api.Server, database *sql.DB, mode 
 		srv.Bot = api.BotFromToken(c)
 		slog.Info("background GitHub work uses a bot token", "bot", c.Login)
 	default:
-		slog.Warn("no GitHub App or bot token: webhooks and background fetches of private repos will fail")
+		slog.Info("GitHub proxy mode: background reads use the account that explicitly connected each repository, with membership and access rechecked")
 	}
 	return nil
 }

@@ -69,6 +69,9 @@ export type PR = {
   commits?: Commit[];
   lastReviewed?: string;
   meta: PRMeta;
+  // The viewer's repository permission (detail response only). It decides which controls
+  // to show; the server checks every change itself.
+  permission?: "read" | "triage" | "write" | "admin";
   sync?: PRSync;
 };
 
@@ -313,12 +316,16 @@ export type Me = {
   csrf: string;
   tenant: { slug: string; name: string; role: string };
   tenants?: { slug: string; name: string }[];
-  githubLink: { linked: boolean; login: string; stale: boolean; required: boolean; canLink: boolean };
+  // installUrl: the optional GitHub App's install page (advanced mode); empty when not configured.
+  githubLink: { linked: boolean; login: string; stale: boolean; required: boolean; canLink: boolean; installUrl?: string };
   identity?: { verifiedAt: string; degraded: boolean; leaseHours: number };
   accessLeaseHours: number;
   accessVerifiedAt?: string;
   tokenExpiresAt?: string;
 };
+// A repository the signed-in person can reach on GitHub, read with their own linked account.
+export type GitHubRepoChoice = { id: number; fullName: string; private: boolean; permission: RepoPermission; registered: boolean };
+export type GitHubRepoPage = { repositories: GitHubRepoChoice[]; nextPage: number };
 export type APIToken = { id: number; name: string; prefix: string; createdAt: string; lastUsedAt?: string; expiresAt: string };
 
 // owns reports whether something belongs to the viewer, by stable account ID only: never by
@@ -397,6 +404,7 @@ export const api = {
   createToken: (name: string) => req<{ token: string }>("POST", "/api/tokens", { name }),
   revokeToken: (id: number) => req<void>("DELETE", `/api/tokens/${id}`),
   repos: () => req<Repo[]>("GET", "/api/repos"),
+  githubRepos: (page: number) => req<GitHubRepoPage>("GET", `/api/github/repos${q({ page: String(page) })}`),
   addRepo: (source: string, name?: string) => req<Repo>("POST", "/api/repos", { source, name }),
   fetchRepo: (name: string) => req<{ refreshed: number }>("POST", `/api/repos/${name}/fetch`),
   importRepo: (name: string) => req<{ imported: number; open: number }>("POST", `/api/repos/${name}/import`),

@@ -14,16 +14,16 @@ export function StackBar({ prId, headSha }: { prId: number; headSha: string }) {
       <span className="muted small">
         Stack · layer {cur + 1} of {st.layers.length} on <code>{st.trunk}</code>
       </span>
-      <ol className="stack-layers">
+      <ol className="stack-layers" aria-label="Stack layers, bottom first">
         {st.layers.map((l, i) => (
           <li key={l.id} className={`${l.current ? "current" : ""} ${l.state !== "open" ? "closed" : ""}`}>
-            <Link to="/prs/$id" params={{ id: String(l.id) }} title={`${l.headRef} → ${l.baseRef}`}>
+            <Link to="/prs/$id" params={{ id: String(l.id) }} title={`${l.title}: ${l.headRef} → ${l.baseRef}`} aria-current={l.current ? "page" : undefined}>
               <span className="stack-num">{i + 1}</span>
               <span className="stack-title">{l.title}</span>
-              {l.approvals > 0 && <span className="good-text small">✓</span>}
-              {l.changesRequested > 0 && <span className="del small">✕</span>}
+              {l.approvals > 0 && <span className="good-text small" aria-label="approved">✓</span>}
+              {l.changesRequested > 0 && <span className="del small" aria-label="changes requested">✕</span>}
               {l.needsRebase && (
-                <span className="warn small" title="The layer below changed; rebase this branch onto it">
+                <span className="warn small" title="The layer below changed; rebase this branch onto it" aria-label="needs rebase">
                   ⟳
                 </span>
               )}

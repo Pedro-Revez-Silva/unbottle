@@ -431,7 +431,7 @@ func (s *Server) createNativeRepo(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	if !repoName.MatchString(in.Name) || len(in.Name) > 100 {
-		return errf(400, "name must match %s", repoName)
+		return errf(400, "Use only letters, numbers, dots, hyphens or underscores in the repository name.")
 	}
 	ctx := r.Context()
 	id, _ := auth.FromContext(ctx)

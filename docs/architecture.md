@@ -80,6 +80,15 @@ Connecting GitHub is a separate, authenticated operation that verifies the
 GitHub account's numeric ID. Email addresses and mutable GitHub logins are not
 proof that two accounts belong to the same person.
 
+Basic GitHub proxy mode uses one OAuth authorization per user, with `repo` and
+`read:org` scopes. The user browses their accessible repositories and explicitly
+connects selected repositories to a workspace; it does not import their whole
+account on sign-in. Without a configured App/bot, each connected repository keeps
+the connecting local user as its background reader. That identity must still be
+an active member with live GitHub read permission, plus a local grant if native
+authority was selected. Background reads never choose an arbitrary member's
+credentials. Each outgoing action remains tied to its original author.
+
 An account can exist without a GitHub connection. WorkOS authentication methods
 are independent of the code host. Repositories initially inherit GitHub
 permissions, but the authorization model must identify that source explicitly

@@ -110,7 +110,7 @@ test("keeps a pending comment private until the reviewer submits an approval", a
       return synced[0]?.githubId ?? 0;
     }).toBeGreaterThan(0);
     await page.goto(`${app.url}/prs/${pr.id}`);
-    await page.getByRole("button", { name: /^Conversation/ }).click();
+    await page.getByRole("tab", { name: /^Conversation/ }).click();
     await expect(page.locator(".conversation")).toContainText("The new greeting is clear.");
     await expect(page.locator(".conversation")).toContainText("Ready to merge after CI.");
   } finally {
@@ -132,7 +132,7 @@ test("commits a review suggestion and refreshes the displayed head", async ({ ap
     await context.close();
   }
   await page.goto(`${app.url}/prs/${pr.id}`);
-  await page.getByRole("button", { name: /^Conversation/ }).click();
+  await page.getByRole("tab", { name: /^Conversation/ }).click();
   // The suggestion also renders in the diff thread once its hunk loads; use the conversation copy.
   await page.locator(".conversation").getByRole("button", { name: "Commit suggestion", exact: true }).click();
   await expect.poll(() => app.git("show", "feature/greeting:greeting.go")).toContain('return "Hello, reviewer!"');
@@ -170,7 +170,7 @@ test("creates a diagram and renders its saved steps", async ({ app, page }) => {
   await page.reload();
   await expect(page.getByRole("button", { name: /Greeting flow/ })).toBeVisible();
   await expect(page.locator(".diagram-canvas svg")).toBeVisible();
-  await page.getByRole("button", { name: "→", exact: true }).click();
+  await page.getByRole("button", { name: "Next step", exact: true }).click();
   await expect(page.locator(".diagram-caption")).toContainText("Reads now check the cache first");
 });
 
@@ -180,14 +180,14 @@ test("saves a comment while GitHub is down and syncs it when GitHub is back", as
   await page.goto(`${app.url}/prs/${pr.id}`);
   await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
   await app.setGitHubDown(true);
-  await page.getByRole("button", { name: /^Conversation/ }).click();
+  await page.getByRole("tab", { name: /^Conversation/ }).click();
   const conversation = page.locator(".conversation");
   await conversation.getByPlaceholder("Comment on the whole PR…").fill("Written during a GitHub outage.");
   await conversation.getByRole("button", { name: "Comment", exact: true }).click();
   await expect(conversation).toContainText("Written during a GitHub outage.");
   await expect(conversation.getByRole("status")).toContainText("waiting to sync to GitHub");
   await page.reload();
-  await page.getByRole("button", { name: /^Conversation/ }).click();
+  await page.getByRole("tab", { name: /^Conversation/ }).click();
   await expect(page.locator(".conversation")).toContainText("Written during a GitHub outage.");
   const indicator = page.getByRole("button", { name: /Saved in Unbottle · .*waiting to sync|Saved in Unbottle · .*syncing/ });
   await expect(indicator).toBeVisible();

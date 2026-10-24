@@ -68,10 +68,14 @@ Actions. Keep the run as evidence; configure required checks separately if desir
 
 ### Broader browser coverage
 
-Extend the baseline with API token creation/revocation; PR metadata edits;
-comment editing, deletion, replies and resolution; auto-merge; stack navigation
-and rebase warnings; moved-code links; force-push comparisons; agent proposal
-preview/accept/dismiss; and video chapters, comparisons and transcript search.
+The polish pass now covers API token creation/revocation, PR metadata edits,
+comment edit/delete/reply/resolution, auto-merge, stack navigation, comparisons
+against earlier pushes, proposal preview/accept/dismiss, video chapters,
+comparison sliders, recording lifecycle, and the remaining loading/error screens.
+The combined suite has 62 browser tests. See [testing.md](testing.md) for the
+simulated-provider boundaries. Still add real-device recording/capture coverage,
+Firefox/Safari checks, automated transcript search with a transcription fixture,
+and live branch-update/protected-branch acceptance.
 
 Acceptance: each added flow asserts the rendered result and persisted/server-side
 effect, including permissions and meaningful failure states. Add focused narrow
@@ -80,7 +84,8 @@ repeat the Go parser's unit assertions.
 
 ### Live GitHub pilot
 
-Use a disposable real repository with two users and a GitHub App installation.
+Use a disposable real repository with two users and an OAuth App for basic proxy
+mode; separately test the optional GitHub App installation/bot mode.
 Verify sign-in/token refresh, private repository access and denied access,
 webhook delivery, comment/review synchronization, suggestion commits, protected
 branch behavior and head-pinned merging.
@@ -88,6 +93,15 @@ branch behavior and head-pinned merging.
 Acceptance: record the App permissions, tested roles, commits and observed
 outcomes. Confirm both directions of sync and a push arriving during a review.
 Keep synthetic-fake results distinct from live GitHub evidence.
+
+### Repository connection reassignment
+
+OAuth-only background reads use the member who explicitly connected a repository,
+with membership and repository access rechecked. If they disconnect or leave,
+background reads pause rather than borrowing another member's credentials.
+Add an explicit, audited UI for another permitted member to take over that
+connection; until then, permitted members can refresh manually. Keep this
+separate from repository content permissions and outgoing job authorship.
 
 ### Deployment and recovery rehearsal
 

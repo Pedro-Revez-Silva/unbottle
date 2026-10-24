@@ -1,10 +1,14 @@
 import { useRef, useState } from "react";
 import type { Media } from "../lib/api";
+import "./media.css";
 
 // Before/after comparison: the "after" image sits on top, clipped to the slider position,
 // so dragging (or the arrow keys) reveals one over the other.
 export function CompareSlider({ media }: { media: Media }) {
   const [pos, setPos] = useState(50);
+  const [broken, setBroken] = useState(false);
+  // Remounting the images retries them after a failed load.
+  const [attempt, setAttempt] = useState(0);
   const box = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
 
@@ -14,6 +18,23 @@ export function CompareSlider({ media }: { media: Media }) {
     setPos(Math.min(100, Math.max(0, ((clientX - r.left) / r.width) * 100)));
   };
 
+  if (broken)
+    return (
+      <div className="media-problem" role="alert">
+        <span className="warn small">Couldn't load the images for this comparison.</span>
+        <button
+          className="link"
+          onClick={() => {
+            setBroken(false);
+            setAttempt((a) => a + 1);
+          }}
+        >
+          Try again
+        </button>
+      </div>
+    );
+
+  const shown = Math.round(pos);
   return (
     <div className="compare">
       <div
@@ -28,8 +49,16 @@ export function CompareSlider({ media }: { media: Media }) {
         onPointerUp={() => (dragging.current = false)}
         onPointerCancel={() => (dragging.current = false)}
       >
-        <img src={media.beforeUrl} alt={`${media.title} (before)`} draggable={false} />
-        <img className="compare-after" src={media.url} alt={`${media.title} (after)`} draggable={false} style={{ clipPath: `inset(0 0 0 ${pos}%)` }} />
+        <img key={`b${attempt}`} src={media.beforeUrl} alt={`${media.title} (before)`} draggable={false} onError={() => setBroken(true)} />
+        <img
+          key={`a${attempt}`}
+          className="compare-after"
+          src={media.url}
+          alt={`${media.title} (after)`}
+          draggable={false}
+          style={{ clipPath: `inset(0 0 0 ${pos}%)` }}
+          onError={() => setBroken(true)}
+        />
         <div
           className="compare-handle"
           style={{ left: `${pos}%` }}
@@ -38,11 +67,16 @@ export function CompareSlider({ media }: { media: Media }) {
           aria-label="Before / after position"
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-valuenow={Math.round(pos)}
+          aria-valuenow={shown}
+          aria-valuetext={`${shown}% before, ${100 - shown}% after`}
           onKeyDown={(e) => {
             const step = e.shiftKey ? 10 : 2;
-            if (e.key === "ArrowLeft") setPos((p) => Math.max(0, p - step));
-            else if (e.key === "ArrowRight") setPos((p) => Math.min(100, p + step));
+            if (e.key === "ArrowLeft" || e.key === "ArrowDown") setPos((p) => Math.max(0, p - step));
+            else if (e.key === "ArrowRight" || e.key === "ArrowUp") setPos((p) => Math.min(100, p + step));
+            else if (e.key === "PageDown") setPos((p) => Math.max(0, p - 10));
+            else if (e.key === "PageUp") setPos((p) => Math.min(100, p + 10));
+            else if (e.key === "Home") setPos(0);
+            else if (e.key === "End") setPos(100);
             else return;
             e.preventDefault();
             e.stopPropagation();

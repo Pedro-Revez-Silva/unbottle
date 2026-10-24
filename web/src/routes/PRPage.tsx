@@ -40,7 +40,10 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   // A proposal being previewed, or the one the current edit started from (dismissed on save).
   const [previewId, setPreviewId] = useState<number | null>(null);
   const [editingFrom, setEditingFrom] = useState<number | null>(null);
-  const [tab, setTab] = useState<"media" | "overview" | "conversation">("media");
+  // The side panel opens on what the PR has: its media, else its conversation. With
+  // neither, authors get Media (where they add some) and everyone else the overview.
+  // Choosing a tab keeps that choice for this page.
+  const [tabChoice, setTab] = useState<SideTab | null>(null);
   // Viewed writes not yet confirmed, newest per hunk. Confirmed writes land in the walkthrough cache.
   const [pendingViewed, setPendingViewed] = useState<Map<string, { seq: number; v: boolean }>>(() => new Map());
   const [viewedError, setViewedError] = useState<string | null>(null);
@@ -55,7 +58,20 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const setSideOpen = (v: boolean) => (narrow ? setSideNarrow(v) : setSideWide(v));
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [help, setHelp] = useState(false);
-  const openTab = (t: typeof tab) => {
+  const published = comments.data?.filter((c) => !c.pending).length ?? 0;
+  const drafts = (comments.data?.length ?? 0) - published;
+  const tab: SideTab | undefined =
+    tabChoice ??
+    (media.data && comments.data && pr.data
+      ? media.data.length
+        ? "media"
+        : published
+          ? "conversation"
+          : owns(me.data?.userId ?? 0, pr.data.authorId)
+            ? "media"
+            : "overview"
+      : undefined);
+  const openTab = (t: SideTab) => {
     setTab(t);
     setSideOpen(true);
   };
@@ -238,8 +254,27 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
 
   const myId = me.data?.userId ?? 0;
   const isAuthor = owns(myId, p.authorId);
+  // Controls follow the viewer's actual repository permission, not whether GitHub is
+  // linked: readers (including a PR's own author) review, comment and propose; writers
+  // also edit the PR, its walkthrough and metadata, and merge. The server enforces it.
+  const canWrite = p.permission === "write" || p.permission === "admin";
+  const fork = p.headRef.startsWith("refs/pull/");
+  // Suggestions are committed to the PR branch on GitHub with the viewer's own account.
+  const applyHint = !canWrite
+    ? "Committing suggestions needs write access to the repository."
+    : !me.data?.github
+      ? "Link your GitHub account to commit suggestions."
+      : !p.githubNumber
+        ? "Open the PR on GitHub to commit suggestions."
+        : fork
+          ? "This PR comes from a fork; its suggestions can't be committed from here."
+          : p.state !== "open"
+            ? "The PR is closed."
+            : since
+              ? "Show all changes to commit suggestions."
+              : "";
   return (
-    <CommentProvider prId={id} me={myId} isAuthor={isAuthor} canApply={(isAuthor || !!me.data?.github) && p.state === "open" && !since}>
+    <CommentProvider prId={id} me={myId} isAuthor={isAuthor} canApply={!applyHint} applyHint={applyHint} canResolveAny={canWrite}>
     <BatchBar />
     {help && <ShortcutsDialog onClose={() => setHelp(false)} />}
     <div className="pr-page">
@@ -273,13 +308,18 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             </a>
           ) : (
             me.data?.github &&
+            canWrite &&
             !p.sync?.publish && (
               <button className="primary small" onClick={() => publish.mutate()} disabled={publish.isPending}>
                 {publish.isPending ? "Opening…" : "Open on GitHub"}
               </button>
             )
           )}
-          {publish.error && <span className="warn">{publish.error.message}</span>}
+          {publish.error && (
+            <span className="warn" role="alert">
+              {publish.error.message}
+            </span>
+          )}
           <PRSyncIndicator pr={p} me={myId} />
           <span className="pr-actions">
             {canSinceLast && (
@@ -317,7 +357,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           )}
         </div>
         <GitHubNotice refreshOn={p.id} />
-        <ReviewBar pr={p} me={myId} comments={comments.data ?? []} />
+        <ReviewBar pr={p} me={myId} comments={comments.data ?? []} canMerge={canWrite} />
         <StackBar prId={id} headSha={p.headSha} />
         {sinceRev && (
           <div className="since-banner">
@@ -341,7 +381,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             <strong>Walkthrough</strong>
             {wt.data?.mode === "auto" && !draft && <span className="tag" title="Ordered automatically: data model → logic → API → UI → tests">auto</span>}
             <span className="spacer" />
-            {!editing && !since && !previewing && (
+            {!editing && !since && !previewing && canWrite && (
               <button className="link" onClick={() => setEditing(draftFrom(wt.data?.sections ?? []))}>
                 Edit
               </button>
@@ -353,6 +393,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                 key={x.id}
                 proposal={x}
                 mine={owns(myId, x.authorId)}
+                canWrite={canWrite}
                 previewing={previewing?.id === x.id}
                 busy={acceptProposal.isPending || dismissProposal.isPending}
                 error={(acceptProposal.variables === x.id && acceptProposal.error?.message) || (dismissProposal.variables === x.id && dismissProposal.error?.message) || ""}
@@ -392,6 +433,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
               draft={editing}
               setDraft={setEditing}
               saving={saveWt.isPending}
+              error={saveWt.error?.message}
               onCancel={() => {
                 setEditing(null);
                 setEditingFrom(null);
@@ -527,19 +569,39 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
 
         <aside className="side" aria-label="Media, overview and conversation">
           <div className="tabs">
-            <button className={tab === "media" ? "active" : ""} aria-pressed={tab === "media"} onClick={() => openTab("media")}>
-              Media {media.data?.length ? `(${media.data.length})` : ""}
-            </button>
-            <button className={tab === "overview" ? "active" : ""} aria-pressed={tab === "overview"} onClick={() => openTab("overview")}>
-              Overview
-            </button>
-            <button className={tab === "conversation" ? "active" : ""} aria-pressed={tab === "conversation"} onClick={() => openTab("conversation")}>
-              Conversation {comments.data?.length ? `(${comments.data.length})` : ""}
-            </button>
+            <div role="tablist" aria-label="Side panel" className="tablist" onKeyDown={tabKeys}>
+              {SIDE_TABS.map((t) => (
+                <button
+                  key={t}
+                  role="tab"
+                  id={`side-tab-${t}`}
+                  aria-controls="side-panel"
+                  aria-selected={tab === t}
+                  tabIndex={tab === t || (!tab && t === "overview") ? 0 : -1}
+                  className={tab === t ? "active" : ""}
+                  onClick={() => openTab(t)}
+                >
+                  {t === "media" ? "Media" : t === "overview" ? "Overview" : "Conversation"}
+                  {t === "media" && !!media.data?.length && <span className="tab-count">{media.data.length}</span>}
+                  {t === "conversation" && published > 0 && <span className="tab-count">{published}</span>}
+                  {t === "conversation" && drafts > 0 && (
+                    <span className="tab-draft" title={`${drafts} draft comment${drafts === 1 ? "" : "s"} of yours, published when you finish your review`}>
+                      +{drafts} draft{drafts === 1 ? "" : "s"}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
             <button className="close" onClick={() => setSideOpen(false)} title="Close panel (s)" aria-label="Close panel">
               ×
             </button>
           </div>
+          <div role="tabpanel" id="side-panel" aria-labelledby={tab ? `side-tab-${tab}` : undefined} className="side-panel">
+          {!tab && (
+            <div className="loading" aria-busy="true">
+              <span className="spinner" aria-label="Loading" />
+            </div>
+          )}
           {tab === "media" && (
             <MediaPanel
               prId={id}
@@ -552,8 +614,8 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           )}
           {tab === "overview" && (
             <>
-              <MetaPanel pr={p} canEdit={!!me.data?.github} />
-              <Overview id={id} />
+              <MetaPanel pr={p} canEdit={canWrite} />
+              <Overview id={id} canEdit={canWrite} />
             </>
           )}
           {tab === "conversation" && (
@@ -563,13 +625,30 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
               onJump={(c) => setFocus({ filePath: c.filePath, line: c.line, hunkId: c.hunkId })}
               onResolve={(cid, r) => resolve.mutate({ cid, r })}
               github={!!p.githubNumber}
+              drafts={drafts}
             />
           )}
+          </div>
         </aside>
       </div>
     </div>
     </CommentProvider>
   );
+}
+
+type SideTab = "media" | "overview" | "conversation";
+const SIDE_TABS: SideTab[] = ["media", "overview", "conversation"];
+
+// Arrow keys, Home and End move between the side panel's tabs (WAI-ARIA tabs pattern).
+function tabKeys(e: KeyboardEvent<HTMLDivElement>) {
+  const tabs = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  const i = tabs.indexOf(document.activeElement as HTMLButtonElement);
+  if (i < 0) return;
+  const next = e.key === "ArrowRight" ? (i + 1) % tabs.length : e.key === "ArrowLeft" ? (i - 1 + tabs.length) % tabs.length : e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : -1;
+  if (next < 0) return;
+  e.preventDefault();
+  tabs[next].focus();
+  tabs[next].click();
 }
 
 function proposalDraft(p: Proposal): DraftSection[] {
@@ -579,6 +658,7 @@ function proposalDraft(p: Proposal): DraftSection[] {
 function ProposalBanner({
   proposal: x,
   mine,
+  canWrite,
   previewing,
   busy,
   error,
@@ -589,6 +669,7 @@ function ProposalBanner({
 }: {
   proposal: Proposal;
   mine: boolean;
+  canWrite: boolean;
   previewing: boolean;
   busy: boolean;
   error: string;
@@ -609,23 +690,29 @@ function ProposalBanner({
         <button className="small" onClick={onPreview}>
           {previewing ? "Exit preview" : "Preview"}
         </button>
-        <button className="small primary" onClick={onAccept} disabled={busy} title="Replace the walkthrough with this proposal">
-          Accept
-        </button>
-        <button className="link small" onClick={onEdit} title="Open it in the editor before saving">
-          Edit
-        </button>
+        {canWrite && (
+          <>
+            <button className="small primary" onClick={onAccept} disabled={busy} title="Replace the walkthrough with this proposal">
+              Accept
+            </button>
+            <button className="link small" onClick={onEdit} title="Open it in the editor before saving">
+              Edit
+            </button>
+          </>
+        )}
         <span className="spacer" />
-        <button className="link danger small" onClick={onDismiss} disabled={busy} title={mine ? "Withdraw your proposal" : "Dismiss this proposal (needs write access)"}>
-          {mine ? "Withdraw" : "Dismiss"}
-        </button>
+        {(mine || canWrite) && (
+          <button className="link danger small" onClick={onDismiss} disabled={busy} title={mine ? "Withdraw your proposal" : "Dismiss this proposal"}>
+            {mine ? "Withdraw" : "Dismiss"}
+          </button>
+        )}
       </div>
       {error && <div className="warn small">{error}</div>}
     </div>
   );
 }
 
-function Overview({ id }: { id: number }) {
+function Overview({ id, canEdit }: { id: number; canEdit: boolean }) {
   const qc = useQueryClient();
   const pr = useQuery({ queryKey: ["pr", id], queryFn: () => api.pr(id) });
   const [edit, setEdit] = useState<{ title: string; body: string } | null>(null);
@@ -642,12 +729,17 @@ function Overview({ id }: { id: number }) {
     <div className="overview">
       {edit ? (
         <>
-          <input className="title-input" value={edit.title} onChange={(e) => setEdit({ ...edit, title: e.target.value })} />
-          <textarea rows={12} value={edit.body} onChange={(e) => setEdit({ ...edit, body: e.target.value })} />
+          <input className="title-input" aria-label="Title" value={edit.title} onChange={(e) => setEdit({ ...edit, title: e.target.value })} />
+          <textarea rows={12} aria-label="Description (Markdown)" value={edit.body} onChange={(e) => setEdit({ ...edit, body: e.target.value })} />
           <div className="row-end">
-            <button onClick={() => setEdit(null)}>Cancel</button>
-            <button className="primary" onClick={() => save.mutate(edit)} disabled={save.isPending}>
-              Save
+            {save.error && (
+              <span className="field-error spacer-right" role="alert">
+                Couldn't save: {save.error.message}
+              </span>
+            )}
+            <button onClick={() => (setEdit(null), save.reset())}>Cancel</button>
+            <button className="primary" onClick={() => save.mutate(edit)} disabled={save.isPending || !edit.title.trim()}>
+              {save.isPending ? "Saving…" : "Save"}
             </button>
           </div>
         </>
@@ -656,9 +748,11 @@ function Overview({ id }: { id: number }) {
           <div className="row">
             <strong>Description</strong>
             <span className="spacer" />
-            <button className="link" onClick={() => setEdit({ title: p.title, body: p.body })}>
-              Edit
-            </button>
+            {canEdit && (
+              <button className="link" onClick={() => setEdit({ title: p.title, body: p.body })}>
+                Edit
+              </button>
+            )}
           </div>
           {p.body ? <div className="md" dangerouslySetInnerHTML={{ __html: markdown(p.body) }} /> : <p className="muted">No description.</p>}
         </>
@@ -686,12 +780,14 @@ function Conversation({
   onJump,
   onResolve,
   github,
+  drafts,
 }: {
   id: number;
   comments: import("../lib/api").Comment[];
   onJump: (c: import("../lib/api").Comment) => void;
   onResolve: (cid: number, r: boolean) => void;
   github: boolean;
+  drafts: number;
 }) {
   const qc = useQueryClient();
   const viewer = useCommentCtx()?.me ?? 0;
@@ -730,6 +826,18 @@ function Conversation({
           </button>
         )}
       </div>
+      {drafts > 0 && (
+        <p className="muted small draft-note">
+          {drafts} draft comment{drafts === 1 ? "" : "s"} of yours {drafts === 1 ? "is" : "are"} shown in the diff and published when you finish your
+          review.
+        </p>
+      )}
+      {sync.error && (
+        <p className="field-error" role="alert">
+          Couldn't pull from GitHub: {sync.error.message}
+        </p>
+      )}
+      {items.length === 0 && <p className="muted small">No comments yet. Start the conversation below, or comment on a line in the diff.</p>}
       {items.map((it) =>
         it.kind === "review" ? (
           <div key={`r${it.r.id}`} className={`review-item rv-${it.r.state.toLowerCase()}`}>
@@ -756,10 +864,22 @@ function Conversation({
           </div>
         ),
       )}
-      <textarea rows={3} placeholder="Comment on the whole PR…" value={body} onChange={(e) => setBody(e.target.value)} />
+      <textarea
+        rows={3}
+        aria-label="Comment on the whole PR"
+        placeholder="Comment on the whole PR…"
+        value={body}
+        onChange={(e) => setBody(e.target.value)}
+        onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && body.trim() && !add.isPending && add.mutate()}
+      />
       <div className="row-end">
+        {add.error && (
+          <span className="field-error spacer-right" role="alert">
+            Couldn't post: {add.error.message}
+          </span>
+        )}
         <button className="primary" disabled={!body.trim() || add.isPending} onClick={() => add.mutate()}>
-          Comment
+          {add.isPending ? "Posting…" : "Comment"}
         </button>
       </div>
     </div>
@@ -775,7 +895,7 @@ function BatchBar() {
   const { apply } = useCommentActions();
   if (!ctx || ctx.batch.size === 0) return null;
   return (
-    <div className="batch-bar">
+    <div className="batch-bar" role="region" aria-label="Suggestions to commit">
       {ctx.batch.size} suggestion{ctx.batch.size > 1 ? "s" : ""} selected
       <button className="primary small" disabled={apply.isPending} onClick={() => apply.mutate([...ctx.batch.values()])}>
         Commit as one change

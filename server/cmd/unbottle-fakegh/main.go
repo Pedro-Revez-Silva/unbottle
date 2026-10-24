@@ -19,9 +19,13 @@ func main() {
 	head := flag.String("head", "", "head SHA the fake reports for PRs (merge succeeds only for this SHA)")
 	ann := flag.String("annotate", "", "path:line for the failing lint annotation")
 	gitDir := flag.String("git-dir", "", "repository backing the git data API (applied suggestions commit here)")
+	repo := flag.String("repo", "fixture/project", "repository listed for connection onboarding")
 	flag.Parse()
 	f := ghfake.New(*head)
 	f.GitDir = *gitDir
+	if *repo != "" {
+		f.SetRepositoryCatalog(*repo)
+	}
 	if p, l, ok := strings.Cut(*ann, ":"); ok {
 		n, _ := strconv.Atoi(l)
 		f.SetAnnotation(p, n)

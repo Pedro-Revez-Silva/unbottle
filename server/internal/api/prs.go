@@ -41,6 +41,9 @@ type PR struct {
 	LastReviewed string        `json:"lastReviewed,omitempty"`
 	Meta         gh.Meta       `json:"meta"`
 	Sync         *PRSync       `json:"sync,omitempty"`
+	// Permission is the current viewer's repository permission, on the detail response.
+	// It guides controls only; every mutation independently enforces server access.
+	Permission string `json:"permission,omitempty"`
 }
 
 type PRStats struct {
@@ -317,6 +320,14 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request) error {
 	if st, err := s.prSync(r.Context(), p, repo); err == nil {
 		p.Sync = &st
 	}
+	level, err := s.permission(r.Context(), repo)
+	if err != nil {
+		return err
+	}
+	if level < permRead {
+		return errf(404, "PR not found")
+	}
+	p.Permission = level.String()
 	return ok(w, p)
 }
 

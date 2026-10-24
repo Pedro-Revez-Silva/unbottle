@@ -123,11 +123,24 @@ func cliParams(r *http.Request) (int, string) {
 	return port, nonce
 }
 
+// pageStyle gives the server-rendered pages (errors, workspace choice, account claim) the
+// app's dark theme, so sign-in doesn't flip to a different-looking site. Inline only: the
+// pages' CSP allows no other sources.
+const pageStyle = `<style>:root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:1rem;box-sizing:border-box;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:#0d1117;color:#e6edf3}` +
+	`.box{width:100%;max-width:28rem;box-sizing:border-box;border:1px solid #30363d;border-radius:12px;padding:1.5rem;background:#161b22}` +
+	`.brand{display:flex;align-items:center;gap:.5rem;margin:0 0 1rem;font-weight:700}.mark{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:6px;background:linear-gradient(135deg,#4c8dff,#a371f7);color:#fff;font-size:13px;font-weight:800}` +
+	`h1{font-size:1.3rem;margin:0 0 .5rem}p{margin:.5rem 0}.muted{color:#8b949e}form{margin:1rem 0}` +
+	`button{font:inherit;display:flex;align-items:center;justify-content:space-between;gap:.75rem;width:100%;box-sizing:border-box;margin:.4rem 0;padding:.6rem .9rem;border-radius:6px;border:1px solid #2ea043;background:#238636;color:#fff;cursor:pointer;text-align:left}button:hover{background:#2ea043}` +
+	`button.choice{border-color:#30363d;background:#1f2630;color:#e6edf3}button.choice:hover{border-color:#4c8dff;background:#21262d}.slug{color:#8b949e;font-size:.85em}` +
+	`a{color:#4c8dff}:focus-visible{outline:2px solid #4c8dff;outline-offset:2px}</style>`
+
+const pageBrand = `<div class="brand"><span class="mark" aria-hidden="true">U</span>Unbottle</div>`
+
 // page renders a small self-contained result page (errors, organization choice).
 var pageTmpl = template.Must(template.New("p").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Title}} · Unbottle</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;color:#1f2328}h1{font-size:1.4rem}.box{border:1px solid #d0d7de;border-radius:8px;padding:1rem 1.25rem}button{font:inherit;padding:.5rem 1rem;margin:.25rem 0;border-radius:6px;border:1px solid #1f6feb;background:#1f6feb;color:#fff;cursor:pointer;width:100%}a{color:#0969da}</style></head>
-<body><div class="box"><h1>{{.Title}}</h1><p>{{.Message}}</p>{{if .Choices}}<form method="post" action="/auth/workos/select"><input type="hidden" name="flow" value="{{.Flow}}">{{range .Choices}}<button name="tenant" value="{{.Slug}}">{{.Name}}</button>{{end}}</form>{{end}}
-<p><a href="/">Back to Unbottle</a></p></div></body></html>`))
+` + pageStyle + `</head>
+<body><main class="box">` + pageBrand + `<h1>{{.Title}}</h1><p>{{.Message}}</p>{{if .Choices}}<form method="post" action="/auth/workos/select"><input type="hidden" name="flow" value="{{.Flow}}">{{range .Choices}}<button class="choice" name="tenant" value="{{.Slug}}"><span>{{.Name}}</span>{{if ne .Name .Slug}}<span class="slug">{{.Slug}}</span>{{end}}</button>{{end}}</form>{{end}}
+<p class="muted"><a href="/">Back to Unbottle</a></p></main></body></html>`))
 
 type choice struct{ Slug, Name string }
 
@@ -814,12 +827,12 @@ func (s *Service) SwitchTenant(w http.ResponseWriter, r *http.Request, id *Ident
 }
 
 var claimTmpl = template.Must(template.New("c").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Use your existing Unbottle account · Unbottle</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;max-width:34rem;margin:4rem auto;padding:0 1rem;color:#1f2328}.box{border:1px solid #d0d7de;border-radius:8px;padding:1rem 1.25rem}button{font:inherit;padding:.5rem 1rem;border-radius:6px;border:1px solid #1f6feb;background:#1f6feb;color:#fff;cursor:pointer}a{color:#0969da}</style></head>
-<body><div class="box"><h1>Use your existing Unbottle account?</h1>
+` + pageStyle + `</head>
+<body><main class="box">` + pageBrand + `<h1>Use your existing Unbottle account?</h1>
 <p>GitHub confirmed you control <strong>@{{.Login}}</strong>. That GitHub account already has an Unbottle account from before company sign-in, with {{.Items}} comments, reviews and pending changes.</p>
-<p>Continuing makes it your account: your company sign-in moves to it, it keeps its history, drafts and queued GitHub work, and anything you did since signing in moves with you. Its old GitHub sign-in sessions and API tokens stop working.</p>
+<p class="muted">Continuing makes it your account: your company sign-in moves to it, it keeps its history, drafts and queued GitHub work, and anything you did since signing in moves with you. Its old GitHub sign-in sessions and API tokens stop working.</p>
 <form method="post" action="/auth/github/claim"><input type="hidden" name="flow" value="{{.Flow}}"><button>Use my existing account</button></form>
-<p><a href="/settings">Cancel</a></p></div></body></html>`))
+<p class="muted"><a href="/settings">Cancel</a></p></main></body></html>`))
 
 type pendingClaim struct {
 	Legacy  int64  `json:"legacy"`

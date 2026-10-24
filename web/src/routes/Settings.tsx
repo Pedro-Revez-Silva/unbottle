@@ -38,7 +38,7 @@ export function SettingsPage() {
       ) : (
         <>
           <form
-            className="row"
+            className="row token-form"
             onSubmit={(e) => {
               e.preventDefault();
               if (name.trim()) create.mutate();
@@ -46,17 +46,34 @@ export function SettingsPage() {
           >
             <input value={name} aria-label="Token name" placeholder="Token name, e.g. GitHub Actions" onChange={(e) => setName(e.target.value)} />
             <button className="primary" disabled={!name.trim() || create.isPending}>
-              Create token
+              {create.isPending ? "Creating…" : "Create token"}
             </button>
           </form>
+          {(create.error || revoke.error) && (
+            <p className="field-error" role="alert">
+              {create.error ? `Couldn't create the token: ${create.error.message}` : `Couldn't revoke the token: ${revoke.error!.message}`}
+            </p>
+          )}
           {created && (
-            <div className="token-created">
+            <div className="token-created" role="status">
               <p className="small">Copy it now; it won't be shown again.</p>
               <code className="token">{created}</code>
-              <CopyButton text={created} />
+              <div className="row">
+                <CopyButton text={created} />
+                <button className="link" onClick={() => setCreated(null)}>
+                  Done
+                </button>
+              </div>
             </div>
           )}
-          <ul className="token-list">
+          {tokens.isPending && <span className="spinner" aria-label="Loading tokens" />}
+          {tokens.error && (
+            <p className="field-error" role="alert">
+              Couldn't load tokens: {tokens.error.message}
+            </p>
+          )}
+          {tokens.data?.length === 0 && <p className="muted small">No API tokens yet.</p>}
+          <ul className="token-list" aria-label="API tokens">
             {tokens.data?.map((t) => (
               <li key={t.id}>
                 <strong>{t.name}</strong> <code>{t.prefix}…</code>
@@ -65,8 +82,8 @@ export function SettingsPage() {
                   {t.expiresAt && <> · expires {new Date(t.expiresAt).toLocaleDateString()}</>}
                 </span>
                 <span className="spacer" />
-                <button className="link danger" onClick={() => confirm(`Revoke "${t.name}"?`) && revoke.mutate(t.id)}>
-                  Revoke
+                <button className="link danger" disabled={revoke.isPending && revoke.variables === t.id} aria-label={`Revoke ${t.name}`} onClick={() => confirm(`Revoke "${t.name}"? Anything using it stops working.`) && revoke.mutate(t.id)}>
+                  {revoke.isPending && revoke.variables === t.id ? "Revoking…" : "Revoke"}
                 </button>
               </li>
             ))}
@@ -79,19 +96,25 @@ export function SettingsPage() {
 }
 
 function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
+  const [state, setState] = useState<"" | "copied" | "failed">("");
   return (
-    <button
-      className="link"
-      onClick={() =>
-        navigator.clipboard.writeText(text).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 2000);
-        })
-      }
-    >
-      {copied ? "Copied ✓" : "Copy"}
-    </button>
+    <>
+      <button
+        className="link"
+        onClick={() =>
+          navigator.clipboard.writeText(text).then(
+            () => {
+              setState("copied");
+              setTimeout(() => setState(""), 2000);
+            },
+            () => setState("failed"),
+          )
+        }
+      >
+        {state === "copied" ? "Copied ✓" : "Copy"}
+      </button>
+      {state === "failed" && <span className="field-error">The browser blocked copying; select the token and copy it.</span>}
+    </>
   );
 }
 
@@ -112,26 +135,50 @@ function GitHubAccount({ m }: { m: Me }) {
         regularly; if GitHub can't be reached, access verified in the last {m.accessLeaseHours} h is used.
       </p>
       {m.githubLink.linked ? (
-        <div className="row">
-          <span>
-            Linked as <strong>@{m.githubLink.login}</strong>
-          </span>
-          <button
-            className="link danger"
-            disabled={unlink.isPending}
-            onClick={() => confirm("Disconnect your GitHub account? You'll lose access to GitHub repositories until you link it again.") && unlink.mutate()}
-          >
-            Disconnect
-          </button>
-        </div>
+        <>
+          <div className="row">
+            <span>
+              Linked as <strong>@{m.githubLink.login}</strong>
+              {m.githubLink.stale && <span className="warn"> · GitHub stopped accepting this connection</span>}
+            </span>
+            {m.githubLink.canLink && (
+              <button className={m.githubLink.stale ? "primary" : ""} disabled={link.isPending} onClick={() => link.mutate()}>
+                {link.isPending ? "Opening GitHub…" : "Reconnect GitHub"}
+              </button>
+            )}
+            <button
+              className="link danger"
+              disabled={unlink.isPending}
+              onClick={() => confirm("Disconnect your GitHub account? You'll lose access to GitHub repositories until you link it again.") && unlink.mutate()}
+            >
+              Disconnect
+            </button>
+          </div>
+          {m.githubLink.canLink && (
+            <p className="muted small">
+              If GitHub access was revoked or an organization was approved later, reconnect the same GitHub account. Your comments, reviews and
+              changes waiting for GitHub stay saved in Unbottle.
+            </p>
+          )}
+        </>
       ) : m.githubLink.canLink ? (
-        <button className="primary" disabled={link.isPending} onClick={() => link.mutate()}>
-          Link GitHub account
-        </button>
+        <>
+          <p className="muted small">
+            Link once: Unbottle then reads the repositories your GitHub account can access, and you choose which ones to add to this workspace. An
+            organization may require its owner to approve Unbottle first.
+          </p>
+          <button className="primary" disabled={link.isPending} onClick={() => link.mutate()}>
+            {link.isPending ? "Opening GitHub…" : "Link GitHub account"}
+          </button>
+        </>
       ) : (
-        <p className="warn">GitHub linking isn't configured on this server, so GitHub repositories aren't available.</p>
+        <p className="warn">GitHub linking isn't configured on this server, so GitHub repositories aren't available. Repositories with Unbottle grants and hosted repositories still work.</p>
       )}
-      {(link.error || unlink.error) && <p className="error">{(link.error ?? unlink.error)!.message}</p>}
+      {(link.error || unlink.error) && (
+        <p className="field-error" role="alert">
+          {(link.error ?? unlink.error)!.message}
+        </p>
+      )}
     </>
   );
 }
@@ -148,7 +195,13 @@ function Inventory({ selfId }: { selfId: number }) {
         As a workspace administrator you see which repositories exist and how access to them is decided. Your role doesn't give you access to their
         content.
       </p>
-      {inv.error && <p className="warn">{inv.error.message}</p>}
+      {inv.isPending && <span className="spinner" aria-label="Loading workspace repositories" />}
+      {inv.error && (
+        <p className="field-error" role="alert">
+          Couldn't load workspace repositories: {inv.error.message}
+        </p>
+      )}
+      {inv.data?.repos.length === 0 && <p className="muted small">No repositories in this workspace yet.</p>}
       <ul className="token-list" aria-label="Workspace repositories">
         {inv.data?.repos.map((r) => (
           <li key={r.name}>
@@ -187,7 +240,11 @@ function Recover({ repo, members }: { repo: InventoryRepo; members: WorkspaceMem
       <button disabled={!uid || recover.isPending} onClick={() => confirm(`Make this member an administrator of ${repo.name}?`) && recover.mutate()}>
         Appoint
       </button>
-      {recover.error && <span className="warn small">{recover.error.message}</span>}
+      {recover.error && (
+        <span className="field-error" role="alert">
+          {recover.error.message}
+        </span>
+      )}
     </span>
   );
 }

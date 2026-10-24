@@ -7,8 +7,10 @@ import { api } from "./api";
 type Ctx = {
   prId: number;
   me: number; // the viewer's user ID (see owns)
-  isAuthor: boolean; // the viewer authored the PR (only they and writers apply suggestions)
+  isAuthor: boolean; // the viewer authored the PR (they may resolve any thread on it)
   canApply: boolean;
+  applyHint: string; // why suggestions can't be committed here, when canApply is false
+  canResolveAny: boolean; // write access: resolve threads started by anyone
   batch: Map<string, { commentId: number; index: number }>;
   toggleBatch: (commentId: number, index: number) => void;
   clearBatch: () => void;
@@ -16,7 +18,23 @@ type Ctx = {
 
 const CommentCtx = createContext<Ctx | null>(null);
 
-export function CommentProvider({ prId, me, isAuthor, canApply, children }: { prId: number; me: number; isAuthor: boolean; canApply: boolean; children: ReactNode }) {
+export function CommentProvider({
+  prId,
+  me,
+  isAuthor,
+  canApply,
+  applyHint,
+  canResolveAny,
+  children,
+}: {
+  prId: number;
+  me: number;
+  isAuthor: boolean;
+  canApply: boolean;
+  applyHint: string;
+  canResolveAny: boolean;
+  children: ReactNode;
+}) {
   const [batch, setBatch] = useState<Map<string, { commentId: number; index: number }>>(() => new Map());
   return (
     <CommentCtx.Provider
@@ -25,6 +43,8 @@ export function CommentProvider({ prId, me, isAuthor, canApply, children }: { pr
         me,
         isAuthor,
         canApply,
+        applyHint,
+        canResolveAny,
         batch,
         toggleBatch: (commentId, index) =>
           setBatch((b) => {

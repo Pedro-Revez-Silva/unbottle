@@ -127,8 +127,12 @@ func (s *Server) fetch(ctx context.Context, r Repo) error {
 		_, err := s.mirror(r)
 		return err
 	}
+	ctx, err := s.repositoryReadContext(ctx, r)
+	if err != nil {
+		return err
+	}
 	// Never fetch whatever repository now answers at owner/name into this mirror.
-	r, err := s.verifyRepoIdentity(ctx, r)
+	r, err = s.verifyRepoIdentity(ctx, r)
 	if err != nil {
 		return err
 	}
@@ -207,13 +211,13 @@ func (s *Server) addRepo(w http.ResponseWriter, r *http.Request) error {
 		in.Name = name
 	}
 	if !repoName.MatchString(in.Name) {
-		return errf(400, "name must match %s", repoName)
+		return errf(400, "Use only letters, numbers, dots, hyphens or underscores in the repository name.")
 	}
 	ctx := r.Context()
 	caller, _ := auth.FromContext(ctx)
 	var githubID int64
 	if owner != "" && s.Auth.CurrentMode() != auth.ModeDev {
-		// Registering a GitHub repository needs the caller's own write access to it, and
+		// Connecting a GitHub repository needs the caller's own read access to it, and
 		// records the repository's immutable ID GitHub reports for that path now.
 		if caller.GH == nil || caller.User.GitHubID == 0 {
 			return errf(403, "link your GitHub account to add GitHub repositories")
@@ -225,9 +229,6 @@ func (s *Server) addRepo(w http.ResponseWriter, r *http.Request) error {
 		p := parsePerm(meta.Permission)
 		if p < permRead {
 			return errf(404, "repository not found on GitHub")
-		}
-		if p < permWrite {
-			return errf(403, "you need write access to %s/%s on GitHub", owner, name)
 		}
 		githubID = meta.ID
 		if o, n, ok := strings.Cut(meta.FullName, "/"); ok && (o != owner || n != name) {
@@ -284,16 +285,29 @@ func (s *Server) addRepo(w http.ResponseWriter, r *http.Request) error {
 	s.audit(ctx, "repo.added", fmt.Sprintf("repo:%d", id), map[string]any{"github": owner + "/" + name, "authority": authority})
 	repo, _ = s.loadRepo(ctx, "id=?", id)
 	s.Events.Publish(Event{Type: "repos", Tenant: caller.Tenant.ID})
+	if owner != "" {
+		// Start the first import immediately instead of waiting for the periodic scan.
+		// Connecting is explicit user intent, even when periodic polling is disabled.
+		if err := s.noteInbound(ctx, fmt.Sprintf("list:%d", id), id, 0); err != nil {
+			return err
+		}
+	}
 	return writeJSON(w, http.StatusCreated, repo)
 }
 
 // gitEnv passes credentials to git at runtime only; nothing is written to the mirror's
-// config. Fetches use the bot so mirrors don't depend on who triggered them.
+// config. A configured bot remains the explicit service transport. OAuth-only mode uses
+// the current caller, or the verified repository connection supplied for background work.
 func (s *Server) gitEnv(ctx context.Context, r Repo) []string {
-	if r.GitHubOwner == "" || !strings.HasPrefix(r.Source, "https://") || s.Bot == nil {
+	if r.GitHubOwner == "" || !strings.HasPrefix(r.Source, "https://") {
 		return nil
 	}
-	c := s.Bot(ctx, r.GitHubOwner, r.GitHubRepo)
+	var c *gh.Client
+	if s.Bot != nil {
+		c = s.Bot(ctx, r.GitHubOwner, r.GitHubRepo)
+	} else if id, ok := auth.FromContext(ctx); ok && id.Tenant.ID == r.TenantID && !id.GHStale {
+		c = id.GH
+	}
 	if c == nil || c.Token() == "" {
 		return nil
 	}

@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -83,6 +85,9 @@ type Fake struct {
 	defaultLogin string
 	// perms maps "owner/repo" -> login -> permission; unlisted users get write.
 	perms map[string]map[string]string
+	// catalog supplies discoverable repositories for UI fixtures; permissions still
+	// apply separately for each token's user.
+	catalog []string
 	// GitDir, when set, backs the git data API with a real repository so commits made
 	// through the API (e.g. applied suggestions) land where Unbottle fetches from.
 	GitDir string
@@ -92,6 +97,12 @@ type Fake struct {
 	edits  []string
 	down   bool
 	faults []*fault
+}
+
+func (f *Fake) SetRepositoryCatalog(names ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.catalog = append([]string(nil), names...)
 }
 
 // Comment edits seen by the fake, for tests.
@@ -377,6 +388,37 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		send(map[string]any{"access_token": "tok-" + u, "refresh_token": "refresh-" + u, "expires_in": f.tokenTTL})
 	case path == "/user":
 		send(user)
+	case path == "/user/repos" && r.Method == "GET":
+		names := append([]string(nil), f.catalog...)
+		sort.Strings(names)
+		repos := []map[string]any{}
+		for _, name := range names {
+			p := "push"
+			if byUser, exists := f.perms[name]; exists {
+				if configured, exists := byUser[login]; exists {
+					p = configured
+				}
+			}
+			if p != "" {
+				repos = append(repos, map[string]any{"id": RepoID(name), "full_name": name, "private": true, "permissions": map[string]bool{p: true}})
+			}
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if page < 1 {
+			page = 1
+		}
+		perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+		if perPage < 1 || perPage > 100 {
+			perPage = 30
+		}
+		start := min((page-1)*perPage, len(repos))
+		end := min(start+perPage, len(repos))
+		if end < len(repos) {
+			q := r.URL.Query()
+			q.Set("page", strconv.Itoa(page+1))
+			w.Header().Set("Link", fmt.Sprintf("<http://%s%s?%s>; rel=\"next\"", r.Host, r.URL.Path, q.Encode()))
+		}
+		send(repos[start:end])
 	case path == "/graphql":
 		q, _ := in["query"].(string)
 		vars, _ := in["variables"].(map[string]any)

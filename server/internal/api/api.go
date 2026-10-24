@@ -38,6 +38,7 @@ type Server struct {
 	Media         *media.Processor
 	PublicURL     string
 	WebhookSecret string
+	GitHubAppSlug string
 	Events        *Hub
 
 	// AccessGrace: how long stored repository access is honoured while GitHub can't
@@ -101,6 +102,7 @@ func (s *Server) Routes() http.Handler {
 	h("POST /api/tokens", s.createToken)
 	h("DELETE /api/tokens/{tid}", s.revokeToken)
 	h("GET /api/repos", s.listRepos)
+	h("GET /api/github/repos", s.githubRepositories)
 	h("POST /api/repos", s.addRepo)
 	h("POST /api/repos/{repo}/fetch", s.fetchRepo)
 	h("GET /api/repos/{repo}/branches", s.listBranches)
@@ -456,11 +458,12 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) error {
 		"csrf":    id.CSRF,
 		"tenant":  map[string]any{"slug": id.Tenant.Slug, "name": id.Tenant.Name, "role": id.Role},
 		"githubLink": map[string]any{
-			"linked":   id.User.GitHubID != 0,
-			"login":    id.User.Login,
-			"stale":    id.GHStale,
-			"required": s.Auth.CurrentMode() == auth.ModeWorkOS,
-			"canLink":  s.Auth.CurrentMode() == auth.ModeWorkOS && s.Auth.OAuth != nil && !id.Bearer,
+			"linked":     id.User.GitHubID != 0,
+			"login":      id.User.Login,
+			"stale":      id.GHStale,
+			"required":   s.Auth.CurrentMode() == auth.ModeWorkOS,
+			"canLink":    s.Auth.CurrentMode() == auth.ModeWorkOS && s.Auth.OAuth != nil && !id.Bearer,
+			"installUrl": s.githubInstallURL(),
 		},
 		"accessLeaseHours": s.accessGrace().Hours(),
 	}

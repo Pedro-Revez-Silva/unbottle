@@ -6,36 +6,49 @@
 <meta name="robots" content="noindex">
 <title>Unbottle setup</title>
 <style>
-  body { font: 15px/1.5 system-ui, sans-serif; max-width: 52rem; margin: 3rem auto; padding: 0 1rem; color: #1f2328; }
-  h1 { font-size: 1.5rem; } h2 { font-size: 1.1rem; margin-top: 2rem; }
+  /* The app's dark theme (web/src/styles.css tokens). Inline only: the CSP allows nothing else. */
+  :root { color-scheme: dark; }
+  body { font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 2.5rem 1rem; background: #0d1117; color: #e6edf3; }
+  main { max-width: 52rem; margin: 0 auto; padding: 1.5rem 1.75rem; border: 1px solid #30363d; border-radius: 12px; background: #161b22; box-sizing: border-box; }
+  .brand { display: flex; align-items: center; gap: .5rem; margin-bottom: 1rem; font-weight: 700; }
+  .mark { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: linear-gradient(135deg, #4c8dff, #a371f7); color: #fff; font-size: 13px; font-weight: 800; }
+  h1 { font-size: 1.5rem; margin: 0 0 .75rem; } h2 { font-size: 1.1rem; margin-top: 2rem; }
   label { display: block; margin: 1rem 0 .25rem; font-weight: 600; }
-  input[type=text] { width: 100%; padding: .4rem; font: inherit; box-sizing: border-box; }
-  button { margin-top: 1.25rem; padding: .5rem 1rem; font: inherit; font-weight: 600; cursor: pointer; }
-  pre, textarea { background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px; padding: .75rem; overflow-x: auto; font: 13px/1.4 ui-monospace, monospace; }
-  textarea { width: 100%; box-sizing: border-box; height: 14rem; }
-  .hint { color: #59636e; font-size: .9rem; }
-  .error { background: #ffebe9; border: 1px solid #ff8182; padding: .75rem; border-radius: 6px; }
-  .warn { background: #fff8c5; border: 1px solid #d4a72c; padding: .75rem; border-radius: 6px; }
-  code { font: 13px ui-monospace, monospace; }
+  input[type=text] { width: 100%; padding: .45rem .6rem; font: inherit; box-sizing: border-box; color: #e6edf3; background: #1f2630; border: 1px solid #30363d; border-radius: 6px; }
+  input[type=text]:focus-visible { outline: none; border-color: #4c8dff; box-shadow: 0 0 0 1px #4c8dff; }
+  button { margin-top: 1.25rem; padding: .5rem 1.1rem; font: inherit; font-weight: 600; cursor: pointer; color: #fff; background: #238636; border: 1px solid #2ea043; border-radius: 6px; }
+  button:hover { background: #2ea043; }
+  :focus-visible { outline: 2px solid #4c8dff; outline-offset: 2px; }
+  pre, textarea { color: #e6edf3; background: #0d1117; border: 1px solid #30363d; border-radius: 6px; padding: .75rem; overflow-x: auto; font: 13px/1.4 ui-monospace, monospace; }
+  textarea { width: 100%; box-sizing: border-box; height: 14rem; resize: vertical; }
+  .hint { color: #8b949e; font-size: .9rem; }
+  .error { color: #ffdcd7; background: rgba(248, 81, 73, .12); border: 1px solid #f85149; padding: .75rem; border-radius: 6px; }
+  .warn { color: #f2cc60; background: rgba(210, 153, 34, .12); border: 1px solid #d29922; padding: .75rem; border-radius: 6px; }
+  code { font: 13px ui-monospace, monospace; background: #1f2630; padding: 1px 5px; border-radius: 4px; }
+  pre code { background: none; padding: 0; }
+  a { color: #4c8dff; }
+  ol { padding-left: 1.25rem; } li { margin: .35rem 0; }
 </style>
 </head>
 <body>
-<h1>Unbottle setup</h1>
+<main>
+<div class="brand"><span class="mark" aria-hidden="true">U</span>Unbottle</div>
+<h1>Set up GitHub sign-in</h1>
 {{if eq .Step "forbidden"}}
-  <p class="error">Setup is only available from the server itself, or with the setup token: open <code>/setup?token=…</code> using the value of <code>UNBOTTLE_SETUP_TOKEN</code>.</p>
+  <p class="error" role="alert">Setup is only available from the server itself, or with the setup token: open <code>/setup?token=…</code> using the value of <code>UNBOTTLE_SETUP_TOKEN</code>.</p>
 
 {{else if eq .Step "start"}}
-  {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
   <p>GitHub sign-in isn't configured yet. This creates a GitHub App for Unbottle on <code>{{.WebURL}}</code> with the permissions and webhooks Unbottle needs, then shows the settings to put in your <code>.env</code>.</p>
   <p class="hint">Unbottle will be registered at <code>{{.PublicURL}}</code> (from <code>UNBOTTLE_PUBLIC_URL</code>): sign-in returns to <code>{{.PublicURL}}/auth/callback</code> and webhooks go to <code>{{.PublicURL}}/webhooks/github</code>. If that's wrong, fix <code>UNBOTTLE_PUBLIC_URL</code> and restart first.</p>
   <form method="post" action="/setup">
     <input type="hidden" name="token" value="{{.Token}}">
     <label for="org">Organization (optional)</label>
-    <input type="text" id="org" name="org" placeholder="your-org" autocomplete="off">
-    <p class="hint">Leave empty to create the App under your personal account. You need to be an organization owner (or App manager) to create it under an organization.</p>
+    <input type="text" id="org" name="org" placeholder="your-org" autocomplete="off" aria-describedby="org-hint">
+    <p class="hint" id="org-hint">Leave empty to create the App under your personal account. You need to be an organization owner (or App manager) to create it under an organization.</p>
     <label for="name">App name</label>
-    <input type="text" id="name" name="name" value="Unbottle">
-    <p class="hint">App names are unique across GitHub; you can change it on the next screen.</p>
+    <input type="text" id="name" name="name" value="Unbottle" autocomplete="off" aria-describedby="name-hint">
+    <p class="hint" id="name-hint">App names are unique across GitHub; you can change it on the next screen.</p>
     <button type="submit">Continue</button>
   </form>
 
@@ -48,11 +61,11 @@
 
 {{else if eq .Step "done"}}
   <p>Created the GitHub App <strong>{{.App.Name}}</strong>{{if .App.Owner.Login}} owned by <strong>{{.App.Owner.Login}}</strong>{{end}}.</p>
-  <p class="warn">These secrets are shown once and Unbottle does not store them. Copy them now. If you lose them, generate new ones in the App's settings on GitHub.</p>
+  <p class="warn" role="note">These secrets are shown once and Unbottle does not store them. Copy them now. If you lose them, generate new ones in the App's settings on GitHub.</p>
 
   <h2>1. Save the private key</h2>
   <p>Save this as <code>deploy/secrets/github-app.pem</code> (mounted in the container at <code>/run/secrets/unbottle/github-app.pem</code>) and make it readable only by its owner and the container user (UID 10001).</p>
-  <textarea readonly spellcheck="false">{{.App.PEM}}</textarea>
+  <textarea readonly spellcheck="false" autocomplete="off" aria-label="GitHub App private key">{{.App.PEM}}</textarea>
 
   <h2>2. Add these to your .env</h2>
 <pre>UNBOTTLE_GITHUB_APP_ID={{.App.ID}}
@@ -74,8 +87,9 @@ UNBOTTLE_GITHUB_API_URL={{.APIURL}}{{end}}</pre>
   </ol>
 
 {{else}}
-  <p class="error">{{.Error}}</p>
+  <p class="error" role="alert">{{.Error}}</p>
   <p><a href="/setup">Start again</a></p>
 {{end}}
+</main>
 </body>
 </html>

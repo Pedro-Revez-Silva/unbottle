@@ -240,6 +240,11 @@ func (s *Server) runInbound(ctx context.Context, key string, repoID int64, numbe
 	if err != nil {
 		return err
 	}
+	ctx, err = s.repositoryReadContext(ctx, repo)
+	if err != nil {
+		s.noteListed(repo.ID, err)
+		return err
+	}
 	// Nothing is pulled from a path that may now be a different repository (fetches check
 	// this themselves).
 	verify := func() error {
@@ -253,11 +258,11 @@ func (s *Server) runInbound(ctx context.Context, key string, repoID int64, numbe
 	case strings.HasPrefix(key, "fetch:"):
 		return s.fetchAndRefresh(ctx, repo)
 	case strings.HasPrefix(key, "list:"):
-		// Only the bot lists repositories in the background: discovery isn't anyone's
-		// action, so no user's credentials are borrowed for it.
+		// A configured bot, or the repository's explicitly connected account in proxy
+		// mode. repositoryReadContext has rechecked that person's membership and access.
 		client := s.readClient(ctx, repo, 0)
 		if client == nil {
-			s.noteListed(repo.ID, errors.New("no GitHub App or bot token can list this repository's PRs in the background; webhooks and manual imports still work"))
+			s.noteListed(repo.ID, errors.New("no authorized GitHub connection can list this repository's PRs in the background; manual imports still work"))
 			return nil
 		}
 		if err := verify(); err != nil {
@@ -298,8 +303,9 @@ func (s *Server) runInbound(ctx context.Context, key string, repoID int64, numbe
 }
 
 // readClient picks credentials for background reads: the caller's own account inside a
-// request, otherwise the bot (GitHub App or token). Other users' credentials are never
-// borrowed: a read on someone's behalf could cross tenants. Reads never grant access. A
+// request (including an explicit repository connection supplied by repositoryReadContext),
+// otherwise the configured bot. Other users' credentials are never searched or borrowed.
+// Reads never grant access. A
 // local-authority repository's members needn't have GitHub at all, so reads for a caller
 // without a linked account (already authorized by a local grant) use the bot, as the
 // background reconciler would.

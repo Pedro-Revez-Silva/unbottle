@@ -72,6 +72,26 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   const [showViewed, setShowViewed] = useState(false);
   const [dimMoved, setDimMoved] = useState(true);
   const [wrap, setWrap] = useStoredFlag("unbottle.wrapLines", false);
+  // Without wrapping, lines longer than the code column are cut off. Those lines get a
+  // marker that opens just that line; the column width in characters comes from one hidden
+  // probe line, so rows keep their fixed heights and nothing is measured per line.
+  const [cols, setCols] = useState(0);
+  const [openLines, setOpenLines] = useState<Set<string>>(() => new Set());
+  const probeRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = probeRef.current;
+    if (!el) return;
+    const measure = () => {
+      const code = el.querySelector<HTMLElement>(".code");
+      const ch = el.querySelector<HTMLElement>(".probe-ch");
+      const w = ch ? ch.getBoundingClientRect().width / 10 : 0;
+      if (code && w) setCols(Math.floor((code.clientWidth - 12) / w));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const files = useMemo(() => new Map(p.manifest.files.map((f) => [f.path, f])), [p.manifest]);
   const hunks = useMemo(() => {
@@ -349,7 +369,8 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     else setCollapsedFiles(flip);
   });
 
-  const variable = (r: Row) => wrap || (r.t !== "line" && r.t !== "ctx" && r.t !== "file" && r.t !== "hunk");
+  const openLine = useEvent((key: string) => setOpenLines((s) => new Set(s).add(key)));
+  const variable = (r: Row) => wrap || (r.t !== "line" && r.t !== "ctx" && r.t !== "file" && r.t !== "hunk") || (r.t === "line" && openLines.has(r.key));
   // Collapsing from the sticky header also brings the file's own row back into view.
   const toggleStickyFile = useEvent((r: FileRowT) => {
     toggleFile(r);
@@ -386,6 +407,14 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       )}
       <div className={`diff-scroll ${dimMoved ? "dim-moved" : ""} ${wrap ? "wrap-lines" : ""}`} ref={parentRef}>
         <div style={{ height: v.getTotalSize(), position: "relative" }}>
+          <div className="line-probe" ref={probeRef} aria-hidden>
+            <span className="ln" />
+            <span className="ln" />
+            <span className="sign" />
+            <span className="code">
+              <span className="probe-ch" />
+            </span>
+          </div>
           {items.map((it) => {
             const r = rows[it.index];
             return (
@@ -405,6 +434,10 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
                     highlighted={highlightLine}
                     onJump={jump}
                     onComment={p.canComment ? commentAt : undefined}
+                    cols={wrap ? 0 : cols}
+                    open={openLines.has(r.key)}
+                    onOpen={openLine}
+                    rowKey={r.key}
                   />
                 )}
                 {r.t === "thread" && (
@@ -548,6 +581,10 @@ const LineRow = memo(function LineRow({
   highlighted,
   onComment,
   onJump,
+  cols,
+  open,
+  onOpen,
+  rowKey,
 }: {
   hunkId: string;
   path: string;
@@ -557,6 +594,10 @@ const LineRow = memo(function LineRow({
   highlighted: { file: string; line: number; left?: boolean } | null;
   onComment?: (hunkId: string, line: number, side: "LEFT" | "RIGHT") => void;
   onJump: (f: Focus) => void;
+  cols: number; // characters that fit in the code column; 0 while wrapping
+  open: boolean;
+  onOpen: (rowKey: string) => void;
+  rowKey: string;
 }) {
   const tokens = useHighlight(hunkId, path, lines);
   const l = lines?.[i];
@@ -568,8 +609,11 @@ const LineRow = memo(function LineRow({
   const num = l.k === "-" ? l.o! : l.n!;
   const mv = l.m ? moves?.find((m) => m.id === l.m) : undefined;
   const moveCls = mv ? ` moved moved-${mv.dir} ${mv.exact ? "exact" : ""}` : "";
+  const moveLink = mv && num === mv.start;
+  // The move link takes about 30 columns of the row.
+  const cut = !open && cols > 0 && l.t.length * 4 > cols && textCols(l.t) > cols - (moveLink ? 30 : 0) - (l.noeol ? 2 : 0);
   return (
-    <div className={`line ${cls}${moveCls} ${hl ? "focus" : ""}`}>
+    <div className={`line ${cls}${moveCls} ${hl ? "focus" : ""} ${open ? "open" : ""}`}>
       <span className="ln" onClick={() => onComment?.(hunkId, num, side)}>
         {l.o ?? ""}
       </span>
@@ -592,11 +636,25 @@ const LineRow = memo(function LineRow({
         {mv ? (mv.dir === "to" ? "»" : "«") : l.k}
       </span>
       <span className="code">{tokens?.[i] ? <Tokens t={tokens[i]} /> : l.t}</span>
+      {cut && (
+        // Out of the tab order (a long diff would add one stop per cut-off line); keyboard
+        // readers wrap every line with w. The full text is in the DOM either way.
+        <button className="line-more" tabIndex={-1} aria-label={`Show all of line ${num}`} title="Show the whole line (w wraps all lines)" onClick={() => onOpen(rowKey)}>
+          ⋯
+        </button>
+      )}
       {l.noeol && <span className="noeol" title="No newline at end of file">⊘</span>}
-      {mv && num === mv.start && <MoveLink m={mv} onJump={onJump} />}
+      {moveLink && <MoveLink m={mv} onJump={onJump} />}
     </div>
   );
 });
+
+// Display width of a line, with tabs at the diff's tab-size of 4.
+function textCols(t: string) {
+  let n = 0;
+  for (let i = 0; i < t.length; i++) n += t.charCodeAt(i) === 9 ? 4 - (n % 4) : 1;
+  return n;
+}
 
 function MoveLink({ m, onJump }: { m: MoveRef; onJump: (f: Focus) => void }) {
   const kind = m.reindent ? " (reindented)" : m.exact ? "" : " (edited)";
@@ -718,6 +776,9 @@ export function CommentView({
   const { edit, del, apply } = useCommentActions();
   const [editing, setEditing] = useState<string | null>(null);
   const mine = owns(me ?? ctx?.me ?? 0, c.authorId);
+  // Resolving: the thread's author, the PR's author, or anyone with write access (as the
+  // server decides). onResolve is only passed for thread roots.
+  const canResolve = !!onResolve && (mine || !!ctx?.isAuthor || !!ctx?.canResolveAny || !ctx);
   if (c.deleted)
     return (
       <div className="comment deleted" id={`comment-${c.id}`}>
@@ -760,15 +821,15 @@ export function CommentView({
             </button>
           )
         )}
-        {!c.pending && onResolve && (
-          <button className="link" onClick={() => onResolve(c.id, !c.resolved)}>
+        {!c.pending && canResolve && (
+          <button className="link" onClick={() => onResolve!(c.id, !c.resolved)}>
             {c.resolved ? "Unresolve" : "Resolve"}
           </button>
         )}
       </div>
       {editing !== null ? (
         <div className="composer inline">
-          <textarea autoFocus value={editing} onChange={(e) => setEditing(e.target.value)} />
+          <textarea autoFocus aria-label="Edit comment" value={editing} onChange={(e) => setEditing(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setEditing(null)} />
           <div className="row-end">
             <button onClick={() => setEditing(null)}>Cancel</button>
             <button
@@ -779,10 +840,19 @@ export function CommentView({
               Save
             </button>
           </div>
-          {edit.error && <p className="warn small">{edit.error.message}</p>}
+          {edit.error && (
+            <p className="field-error" role="alert">
+              Couldn't save: {edit.error.message}
+            </p>
+          )}
         </div>
       ) : (
         <CommentBody c={c} />
+      )}
+      {del.error && del.variables === c.id && (
+        <p className="field-error" role="alert">
+          Couldn't delete: {del.error.message}
+        </p>
       )}
       {(c.suggestions?.length ?? 0) > 0 && ctx && (
         <div className="suggestion-actions">
@@ -803,9 +873,13 @@ export function CommentView({
               );
             })
           ) : (
-            <span className="muted small">The PR author can commit this suggestion.</span>
+            <span className="muted small">{ctx.applyHint}</span>
           )}
-          {apply.error && <span className="warn small">{apply.error.message}</span>}
+          {apply.error && (
+            <span className="field-error" role="alert">
+              Couldn't commit: {apply.error.message}
+            </span>
+          )}
         </div>
       )}
     </div>
@@ -853,11 +927,16 @@ function Composer({
   const [body, setBody] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const submit = async (pending: boolean) => {
-    if (!body.trim()) return;
+    if (!body.trim() || busy) return;
     setBusy(true);
+    setError("");
     try {
       await onSubmit(body, pending);
+    } catch (e) {
+      // Keep the draft so nothing typed is lost.
+      setError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -868,6 +947,7 @@ function Composer({
         ref={ref}
         autoFocus
         value={body}
+        aria-label={review ? "Comment" : "Reply"}
         placeholder={review ? "Comment (Markdown). ⌘/Ctrl+Enter adds to your review, Esc cancels." : "Reply (Markdown). ⌘/Ctrl+Enter to post."}
         onChange={(e) => setBody(e.target.value)}
         onKeyDown={(e) => {
@@ -875,6 +955,11 @@ function Composer({
           if (e.key === "Escape") onCancel();
         }}
       />
+      {error && (
+        <p className="field-error" role="alert">
+          Couldn't save the comment: {error}
+        </p>
+      )}
       <div className="row-end">
         {suggestFrom !== undefined && (
           <button

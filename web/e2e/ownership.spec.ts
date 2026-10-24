@@ -76,7 +76,7 @@ test("ownership controls follow the account, not a shared display name", async (
   };
   const conversation = async (page: Page) => {
     await expect(page.getByRole("heading", { name: "Add a title" })).toBeVisible();
-    const tab = page.getByRole("button", { name: /^Conversation/ });
+    const tab = page.getByRole("tab", { name: /^Conversation/ });
     if (!(await tab.isVisible())) await page.getByRole("button", { name: /^Panel/ }).click();
     await tab.click();
   };

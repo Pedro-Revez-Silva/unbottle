@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { DiagramStep } from "../lib/api";
 import type { Focus } from "./DiffView";
+import "./media.css";
 
 // Mermaid is large; load it only when a diagram is shown.
 // Mermaid 12 defaults every diagram to the ELK layout, a further ~1.5 MB download and a
@@ -42,6 +43,7 @@ export function DiagramPlayer({
   const [i, setI] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [rendered, setRendered] = useState(false);
   const host = useRef<HTMLDivElement>(null);
   const prevKeys = useRef<Set<string>>(new Set());
   const prevStep = useRef(-1);
@@ -50,12 +52,14 @@ export function DiagramPlayer({
     let live = true;
     const step = steps[i];
     if (!step) return;
+    const id = `unbottle-d${++renderSeq}`;
     loadMermaid()
-      .then((mermaid) => mermaid.render(`unbottle-d${++renderSeq}`, step.source))
+      .then((mermaid) => mermaid.render(id, step.source))
       .then(({ svg }) => {
         if (!live || !host.current) return;
         host.current.innerHTML = svg;
         setErr(null);
+        setRendered(true);
         const el = host.current.querySelector("svg");
         if (!el) return;
         const keys = elementKeys(el);
@@ -74,7 +78,17 @@ export function DiagramPlayer({
         prevKeys.current = new Set(keys.keys());
         prevStep.current = i;
       })
-      .catch((e) => live && setErr(String(e?.message ?? e)));
+      .catch((e) => {
+        // Mermaid leaves its "Syntax error" graphic in <body> when a render fails.
+        document.getElementById(`d${id}`)?.remove();
+        if (!live) return;
+        // Never leave the previous step's picture under this step's caption.
+        if (host.current) host.current.innerHTML = "";
+        prevKeys.current = new Set();
+        prevStep.current = -1;
+        setRendered(true);
+        setErr(String(e?.message ?? e));
+      });
     if (follow && (step.filePath || step.sectionKey)) onFocus({ sectionKey: step.sectionKey, filePath: step.filePath, line: step.line });
     return () => {
       live = false;
@@ -92,22 +106,33 @@ export function DiagramPlayer({
     return () => clearTimeout(t);
   }, [playing, i, steps]);
 
+  if (!steps.length) return <p className="muted small">This diagram has no steps.</p>;
+
   const step = steps[i];
+  const last = steps.length - 1;
   return (
     <div className="diagram">
-      <div className="diagram-canvas" ref={host} />
-      {err && <pre className="error">{err}</pre>}
-      <div className="diagram-caption">
+      <div className={`diagram-canvas ${err ? "failed" : ""}`} ref={host} aria-busy={!rendered} />
+      {!rendered && <p className="muted small diagram-loading">Loading diagram…</p>}
+      {err && (
+        <div className="diagram-error" role="alert">
+          <strong>Step {i + 1} can't be drawn.</strong> Mermaid reported:
+          <pre>{err}</pre>
+        </div>
+      )}
+      <div className="diagram-caption" aria-live="polite">
         <strong>{step?.title}</strong>
         {step?.caption && <span> — {step.caption}</span>}
       </div>
       <div className="diagram-controls">
-        <button onClick={() => setI(Math.max(0, i - 1))} disabled={i === 0}>
+        <button onClick={() => setI(Math.max(0, i - 1))} disabled={i === 0} aria-label="Previous step" title="Previous step">
           ←
         </button>
         <button
+          aria-label={playing ? "Pause" : i >= last ? "Replay from the start" : "Play"}
+          title={playing ? "Pause" : i >= last ? "Replay from the start" : "Play"}
           onClick={() => {
-            if (i >= steps.length - 1) {
+            if (i >= last) {
               prevStep.current = -1;
               prevKeys.current = new Set();
               setI(0);
@@ -117,12 +142,19 @@ export function DiagramPlayer({
         >
           {playing ? "❚❚" : "▶"}
         </button>
-        <button onClick={() => setI(Math.min(steps.length - 1, i + 1))} disabled={i >= steps.length - 1}>
+        <button onClick={() => setI(Math.min(last, i + 1))} disabled={i >= last} aria-label="Next step" title="Next step">
           →
         </button>
         <div className="steps-dots">
           {steps.map((s, j) => (
-            <button key={j} className={`dot ${j === i ? "active" : ""}`} title={s.title} onClick={() => setI(j)} />
+            <button
+              key={j}
+              className={`dot ${j === i ? "active" : ""}`}
+              title={s.title}
+              aria-label={`Step ${j + 1}: ${s.title}`}
+              aria-current={j === i ? "step" : undefined}
+              onClick={() => setI(j)}
+            />
           ))}
         </div>
         <span className="muted small">

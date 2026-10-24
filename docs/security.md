@@ -288,7 +288,7 @@ repository content.
 | `UNBOTTLE_SESSION_TTL` | workos, compat | default `168h` (WorkOS), `720h` (compat) |
 | `UNBOTTLE_API_TOKEN_TTL` | workos, compat | default `2160h`; must be positive |
 | `UNBOTTLE_SECRET` | workos, compat | at least 32 characters; encrypts stored tokens |
-| `UNBOTTLE_GITHUB_CLIENT_ID` / `_SECRET` | workos (linking), compat (sign-in) | GitHub App OAuth; callback `/auth/callback` |
+| `UNBOTTLE_GITHUB_CLIENT_ID` / `_CLIENT_SECRET` or `_CLIENT_SECRET_FILE` | workos (linking), compat (sign-in) | OAuth App or GitHub App user authorization; callback `/auth/callback` |
 | `UNBOTTLE_GITHUB_APP_ID` + key, or `UNBOTTLE_GITHUB_BOT_TOKEN` | workos, compat | background fetches, webhooks, discovery only |
 | `UNBOTTLE_PUBLIC_URL` | all | must be `https://…` in WorkOS mode except on loopback |
 
@@ -326,9 +326,13 @@ dashboard; Unbottle never creates WorkOS resources.
 7. Configure `UNBOTTLE_WORKOS_TENANTS`, e.g. `acme=org_01H…`, start Unbottle and check
    the log line `WorkOS sign-in enabled`. `unbottle-server tenants` lists them.
 
-The GitHub App (from `/setup` or created by hand) needs its callback URL set to
-`https://<host>/auth/callback` and "expire user authorization tokens" enabled; in WorkOS
-mode it is used only to link accounts and for background work.
+Basic GitHub account-proxy mode uses an OAuth App with callback
+`https://<host>/auth/callback`, without an installation or bot token. Background
+reads use only the repository's explicitly recorded connector, after membership
+and live repository-permission checks. Other members still need their own access.
+See [Connecting GitHub](github-connection.md). An optional GitHub App (from
+`/setup` or created by hand) uses the same callback; enable expiring user tokens
+and configure its installation credentials separately for service transport.
 
 ## Migrating existing data
 

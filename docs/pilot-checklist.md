@@ -15,7 +15,8 @@ list the callback URLs, webhook subscriptions and recovery requirements.
 
 - Deployment URL, immutable application image ID and source commit.
 - WorkOS environment/application identifiers and approved organization bindings.
-- GitHub App name/ID, installation repository selection and granted capabilities.
+- GitHub OAuth App client ID and scopes for basic proxy mode; optionally the
+  GitHub App name/ID, selected installation repositories and capabilities for bot mode.
 - Two organizations and at least two test people with different repository rights;
   include a non-member and a member without a GitHub link.
 - Lease/recheck settings, webhook delivery mode and any shortened fixture settings.

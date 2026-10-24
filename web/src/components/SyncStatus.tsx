@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, owns, type PR, type SyncJob, type SyncState } from "../lib/api";
 import { ago } from "../lib/util";
 
@@ -86,6 +86,23 @@ export function PRSyncIndicator({ pr, me }: { pr: PR; me: number }) {
     return d && (d.queued + d.syncing > 0 || d.githubDown || d.pullError) ? 30_000 : false;
   } });
   const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLSpanElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: MouseEvent) => wrap.current && !wrap.current.contains(e.target as Node) && setOpen(false);
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setOpen(false);
+      button.current?.focus();
+    };
+    document.addEventListener("mousedown", down);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("mousedown", down);
+      document.removeEventListener("keydown", key);
+    };
+  }, [open]);
   const { retry, discard } = useSyncActions(pr.id);
   const s = q.data;
   if (!s || (!s.mirrored && !s.held)) return null;
@@ -117,8 +134,8 @@ export function PRSyncIndicator({ pr, me }: { pr: PR; me: number }) {
     .filter(Boolean)
     .join(" · ");
   return (
-    <span className="sync-wrap">
-      <button className={`link small ${cls}`} aria-expanded={open} onClick={() => setOpen(!open)} title={detail || undefined}>
+    <span className="sync-wrap" ref={wrap}>
+      <button ref={button} className={`link small ${cls}`} aria-expanded={open} aria-controls={open ? "sync-popover" : undefined} onClick={() => setOpen(!open)} title={detail || undefined}>
         {label}
       </button>
       {incoming && (
@@ -127,7 +144,7 @@ export function PRSyncIndicator({ pr, me }: { pr: PR; me: number }) {
         </span>
       )}
       {open && (
-        <div className="sync-pop" role="dialog" aria-label="GitHub sync">
+        <div className="sync-pop" id="sync-popover" role="dialog" aria-label="GitHub sync">
           <p className="muted small">
             Everything below is saved in Unbottle. GitHub's copy is updated in the background{detail ? ` (${detail})` : ""}. Merging and branch updates still go to GitHub directly.
           </p>

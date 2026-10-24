@@ -1,0 +1,7 @@
+/* Walkthrough editor: drop targets and the per-file "Move to" menu. */
+.wt-section.drag-over { border-color: var(--accent); background: var(--accent-soft); }
+.wt-file { display: flex; align-items: center; gap: 6px; }
+.wt-file.dragging { opacity: 0.5; }
+.wt-file-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wt-move { flex: none; max-width: 96px; padding: 0 4px; font-family: inherit; font-size: 11px; cursor: pointer; }
+.wt-error { margin: 0; }

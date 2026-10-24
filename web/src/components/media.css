@@ -1,0 +1,32 @@
+/* Media panel, players and editors. Loaded with the PR page chunk. */
+
+/* Chapter and transcript rows are buttons so the keyboard can reach them. */
+.video .chapters > li,
+.video .transcript-lines > li { padding: 0; }
+.list-button { display: block; width: 100%; padding: 5px 8px; border: none; border-radius: 6px; background: none; color: inherit; text-align: left; white-space: normal; }
+.video .transcript-lines .list-button { padding: 3px 8px; }
+.list-button:hover:not(:disabled) { background: var(--bg3); }
+.search-hits .list-button { padding: 4px 8px; border-radius: 0; }
+
+.media-problem { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; }
+.media-problem .warn { flex: 1; min-width: 0; }
+
+.media-panel.dropping { outline: 2px dashed var(--accent); outline-offset: -6px; border-radius: 8px; }
+.drop-note { margin: 0; }
+
+.upload { display: flex; align-items: center; gap: 8px; }
+.upload-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upload.failed { flex-wrap: wrap; border-color: var(--warn); }
+.upload-error { flex-basis: 100%; overflow-wrap: anywhere; }
+
+.diagram-canvas.failed { display: none; }
+.diagram-loading { margin: 0; text-align: center; }
+.diagram-error { padding: 10px 12px; border: 1px solid var(--del); border-radius: 8px; background: var(--del-bg); font-size: 13px; }
+.diagram-error pre { margin: 6px 0 0; max-height: 160px; overflow: auto; font-family: var(--mono); font-size: 11px; white-space: pre-wrap; color: var(--fg); }
+.dot[aria-current="step"] { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3px var(--accent); }
+
+.form-error { margin: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .unbottle-new, .unbottle-fade { animation: none; }
+}

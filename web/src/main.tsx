@@ -119,7 +119,12 @@ function PageFallback() {
 
 const rootRoute = createRootRoute({ component: Root });
 const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: HomePage });
-const newRoute = createRoute({ getParentRoute: () => rootRoute, path: "/new", component: NewPRPage });
+const newRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/new",
+  validateSearch: (s: Record<string, unknown>): { repo?: string } => (typeof s.repo === "string" && s.repo ? { repo: s.repo } : {}),
+  component: NewPRPage,
+});
 const prRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/prs/$id",

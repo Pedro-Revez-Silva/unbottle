@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useRouterState } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, displayName, type Me } from "../lib/api";
 import { announce } from "../lib/identity";
-import { ago } from "../lib/util";
+import { ago, useStoredFlag } from "../lib/util";
 
 // Top bar for the inbox, new-PR and settings pages. The PR page has its own denser header.
 export function AppBar() {
@@ -58,11 +58,11 @@ export function AccountMenu() {
   const others = (m.tenants ?? []).filter((t) => t.slug !== m.tenant?.slug);
   return (
     <div className="account" ref={ref}>
-      <button ref={button} className="account-btn" onClick={() => setOpen(!open)} title={m.user || name} aria-label={`Account: ${name}`} aria-expanded={open} aria-haspopup="menu">
+      <button ref={button} className="account-btn" onClick={() => setOpen(!open)} title={m.user || name} aria-label={`Account: ${name}`} aria-expanded={open} aria-controls="account-menu">
         {m.profile?.avatarUrl ? <img src={m.profile.avatarUrl} alt="" /> : <span className="avatar-fallback">{name.replace("@", "").slice(0, 1).toUpperCase()}</span>}
       </button>
       {open && (
-        <div className="account-menu">
+        <div className="account-menu" id="account-menu">
           <div className="small">
             Signed in as <strong>{name}</strong>
           </div>
@@ -109,13 +109,17 @@ async function switchTo(slug: string) {
 
 // IdentityBanner states what limits access right now, instead of an empty page that looks
 // like success: no linked GitHub account (WorkOS mode), or access served from an earlier
-// verification because the identity provider or GitHub can't be reached.
+// verification because the identity provider or GitHub can't be reached. The linking note
+// is only shown on the inbox, where repositories are listed, and can be dismissed: pages for
+// repositories with Unbottle grants work without GitHub. Degraded-access notes always show.
 export function IdentityBanner() {
   const me = useQuery({ queryKey: ["me"], queryFn: api.me, staleTime: 60_000 });
+  const path = useRouterState({ select: (s) => s.location.pathname });
   const m = me.data;
+  const [dismissed, setDismissed] = useStoredFlag(`unbottle.linkNoteDismissed:${m?.tenant?.slug ?? ""}`, false);
   if (!m) return null;
   const notes: ReactNode[] = [];
-  if (m.mode === "workos" && !m.githubLink.linked) notes.push(<LinkGitHubNote key="link" m={m} />);
+  if (m.mode === "workos" && !m.githubLink.linked && path === "/" && !dismissed) notes.push(<LinkGitHubNote key="link" m={m} onDismiss={() => setDismissed(true)} />);
   if (m.identity?.degraded)
     notes.push(
       <span key="id">
@@ -140,28 +144,43 @@ export function IdentityBanner() {
   );
 }
 
-function LinkGitHubNote({ m }: { m: Me }) {
+function LinkGitHubNote({ m, onDismiss }: { m: Me; onDismiss: () => void }) {
   const [error, setError] = useState("");
-  if (!m.githubLink.canLink)
-	  return <span>GitHub account not linked. You can use repositories with an Unbottle grant. GitHub linking isn't available here; ask your administrator.</span>;
+  const [busy, setBusy] = useState(false);
   return (
-    <span>
-      <strong>GitHub account not linked.</strong> You can use repositories with an Unbottle grant in {m.tenant.name || m.tenant.slug}. Link your account to
-      inherit your GitHub repository permissions.{" "}
-      <button
-        className="link"
-        onClick={async () => {
-          try {
-            const r = await api.linkGitHub(location.pathname + location.search);
-            location.href = r.url;
-          } catch (e) {
-            setError((e as Error).message);
-          }
-        }}
-      >
-        Link GitHub account
+    <span className="banner-note">
+      <span>
+        <strong>GitHub account not linked.</strong>{" "}
+        {m.githubLink.canLink
+          ? `You can use repositories with an Unbottle grant in ${m.tenant.name || m.tenant.slug}. Link GitHub once to use the repositories your GitHub account can access.`
+          : "You can use repositories with an Unbottle grant. GitHub linking isn't available on this server."}
+      </span>
+      {m.githubLink.canLink && (
+        <button
+          className="small primary"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              const r = await api.linkGitHub(location.pathname + location.search);
+              location.href = r.url;
+            } catch (e) {
+              setError((e as Error).message);
+              setBusy(false);
+            }
+          }}
+        >
+          Link GitHub account
+        </button>
+      )}
+      <button className="ghost small banner-dismiss" onClick={onDismiss} aria-label="Dismiss the GitHub linking note" title="Dismiss">
+        ×
       </button>
-      {error && <span className="error"> {error}</span>}
+      {error && (
+        <span className="field-error" role="alert">
+          {error}
+        </span>
+      )}
     </span>
   );
 }

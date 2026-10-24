@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type Chapter, type Media } from "../lib/api";
 import { clock } from "../lib/util";
 import type { Focus } from "./DiffView";
+import "./media.css";
 
 // Plays a walkthrough video and keeps the diff in step: when playback enters a chapter the
 // linked code scrolls into view, and clicking a chapter seeks the video.
@@ -19,6 +20,9 @@ export function VideoPlayer({
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   const [t, setT] = useState(0);
+  // The server's duration is filled in after processing; the file's own metadata covers the gap.
+  const [loadedDur, setLoadedDur] = useState(0);
+  const [failed, setFailed] = useState(false);
   const lastChapter = useRef(-1);
   const chapters = media.chapters;
 
@@ -47,13 +51,39 @@ export function VideoPlayer({
     ref.current.play().catch(() => {});
   };
 
-  const dur = media.duration || ref.current?.duration || 0;
+  const dur = media.duration || loadedDur;
 
   return (
     <div className="video">
-      <video ref={ref} src={media.url} poster={media.posterUrl} controls preload="metadata" onTimeUpdate={(e) => setT(e.currentTarget.currentTime)}>
+      <video
+        ref={ref}
+        src={media.url}
+        poster={media.posterUrl}
+        controls
+        preload="metadata"
+        onTimeUpdate={(e) => setT(e.currentTarget.currentTime)}
+        onLoadedMetadata={(e) => {
+          setFailed(false);
+          if (Number.isFinite(e.currentTarget.duration)) setLoadedDur(e.currentTarget.duration);
+        }}
+        onError={() => setFailed(true)}
+      >
         {media.captionsUrl && <track kind="captions" src={media.captionsUrl} srcLang="en" label="Transcript" default />}
       </video>
+      {failed && (
+        <div className="media-problem" role="alert">
+          <span className="warn small">Couldn't load this video.</span>
+          <button
+            className="link"
+            onClick={() => {
+              setFailed(false);
+              ref.current?.load();
+            }}
+          >
+            Try again
+          </button>
+        </div>
+      )}
       {dur > 0 && chapters.length > 0 && (
         <div className="chapter-bar">
           {chapters.map((c, i) => {
@@ -64,6 +94,8 @@ export function VideoPlayer({
                 className={`chapter-seg ${i === active ? "active" : ""}`}
                 style={{ left: `${(c.startSec / dur) * 100}%`, width: `${((end - c.startSec) / dur) * 100}%` }}
                 title={`${clock(c.startSec)} ${c.title}`}
+                aria-label={`Play from ${clock(c.startSec)}: ${c.title}`}
+                tabIndex={-1}
                 onClick={() => seek(c, i)}
               />
             );
@@ -71,17 +103,19 @@ export function VideoPlayer({
         </div>
       )}
       {chapters.length > 0 && (
-        <ol className="chapters">
+        <ol className="chapters" aria-label="Chapters">
           {chapters.map((c, i) => (
-            <li key={i} className={i === active ? "active" : ""} onClick={() => seek(c, i)}>
-              <span className="muted">{clock(c.startSec)}</span> {c.title}
-              {c.filePath && (
-                <span className="muted small">
-                  {" "}
-                  · {c.filePath.split("/").pop()}
-                  {c.line ? `:${c.line}` : ""}
-                </span>
-              )}
+            <li key={i} className={i === active ? "active" : ""}>
+              <button className="list-button" aria-current={i === active ? "true" : undefined} onClick={() => seek(c, i)}>
+                <span className="muted">{clock(c.startSec)}</span> {c.title}
+                {c.filePath && (
+                  <span className="muted small">
+                    {" "}
+                    · {c.filePath.split("/").pop()}
+                    {c.line ? `:${c.line}` : ""}
+                  </span>
+                )}
+              </button>
             </li>
           ))}
         </ol>
@@ -120,17 +154,28 @@ function Transcript({ mediaId, t, onSeek }: { mediaId: number; t: number; onSeek
     }
   }, [active]);
 
+  if (segs.isError)
+    return (
+      <div className="media-problem" role="alert">
+        <span className="warn small">Couldn't load the transcript.</span>
+        <button className="link" onClick={() => segs.refetch()}>
+          Try again
+        </button>
+      </div>
+    );
   if (!lines.length) return null;
   return (
     <div className="transcript">
-      <button className="link small" onClick={() => setOpen(!open)}>
+      <button className="link small" aria-expanded={open} onClick={() => setOpen(!open)}>
         {open ? "▾" : "▸"} Transcript ({lines.length} lines)
       </button>
       {open && (
-        <ol ref={list} className="transcript-lines">
+        <ol ref={list} className="transcript-lines" aria-label="Transcript">
           {lines.map((s, i) => (
-            <li key={i} className={i === active ? "active" : ""} onClick={() => onSeek(s.start)}>
-              <span className="muted">{clock(s.start)}</span> {s.text}
+            <li key={i} className={i === active ? "active" : ""}>
+              <button className="list-button" aria-current={i === active ? "true" : undefined} onClick={() => onSeek(s.start)}>
+                <span className="muted">{clock(s.start)}</span> {s.text}
+              </button>
             </li>
           ))}
         </ol>

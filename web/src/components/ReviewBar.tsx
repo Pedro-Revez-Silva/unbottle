@@ -3,53 +3,96 @@ import { useEffect, useRef, useState } from "react";
 import { api, owns, type Check, type Comment, type PR, type Status } from "../lib/api";
 
 // Merge-readiness in the header: reviewers, CI, blockers, and the review/merge actions.
-export function ReviewBar({ pr, me, comments }: { pr: PR; me: number; comments: Comment[] }) {
+// canMerge: write access (merging, auto-merge and branch updates all need it).
+export function ReviewBar({ pr, me, comments, canMerge }: { pr: PR; me: number; comments: Comment[]; canMerge: boolean }) {
   const status = useQuery({ queryKey: ["status", pr.id], queryFn: () => api.status(pr.id), refetchInterval: (q) => (q.state.data?.checkSummary.pending ? 15_000 : false) });
-  const [open, setOpen] = useState<"review" | "checks" | "merge" | null>(null);
+  const [open, setOpen] = useState<Pop | null>(null);
   const pending = comments.filter((c) => c.pending && owns(me, c.authorId)).length;
   const st = status.data;
   const ref = useRef<HTMLDivElement>(null);
+  const triggers = useRef<Partial<Record<Pop, HTMLButtonElement | null>>>({});
+  // Escape and finishing close the popover and return focus to the button that opened it;
+  // a click elsewhere leaves focus where the click put it.
+  const close = (refocus: boolean) => {
+    if (refocus && open) triggers.current[open]?.focus();
+    setOpen(null);
+  };
   useEffect(() => {
     if (!open) return;
-    const close = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(null);
-    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(null);
-    document.addEventListener("mousedown", close);
+    const down = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(null);
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      triggers.current[open]?.focus();
+      setOpen(null);
+    };
+    document.addEventListener("mousedown", down);
     document.addEventListener("keydown", key);
     return () => {
-      document.removeEventListener("mousedown", close);
+      document.removeEventListener("mousedown", down);
       document.removeEventListener("keydown", key);
     };
   }, [open]);
+  const toggle = (p: Pop) => setOpen(open === p ? null : p);
 
   return (
     <div className="review-bar" ref={ref}>
       {st && <Reviewers st={st} />}
       {st && st.checkSummary.total > 0 && (
-        <button className={`checks-pill ${checkTone(st)}`} aria-expanded={open === "checks"} onClick={() => setOpen(open === "checks" ? null : "checks")}>
-          {checkIcon(st)} {st.checkSummary.passed}/{st.checkSummary.total} checks
-          {st.checkSummary.failed > 0 && ` · ${st.checkSummary.failed} failing`}
-          {st.checkSummary.pending > 0 && ` · ${st.checkSummary.pending} running`}
-        </button>
+        <span className="popover-anchor">
+          <button
+            ref={(b) => void (triggers.current.checks = b)}
+            className={`checks-pill ${checkTone(st)}`}
+            aria-expanded={open === "checks"}
+            aria-controls={open === "checks" ? "checks-popover" : undefined}
+            onClick={() => toggle("checks")}
+          >
+            {checkIcon(st)} {st.checkSummary.passed}/{st.checkSummary.total} checks
+            {st.checkSummary.failed > 0 && ` · ${st.checkSummary.failed} failing`}
+            {st.checkSummary.pending > 0 && ` · ${st.checkSummary.pending} running`}
+          </button>
+          {open === "checks" && <ChecksPopover checks={st.checks} error={st.checksError} />}
+        </span>
       )}
       {st && st.unresolved > 0 && <span className="muted small">{st.unresolved} unresolved</span>}
       {pr.state === "open" && (
-        <button className={pending ? "primary" : ""} aria-expanded={open === "review"} onClick={() => setOpen(open === "review" ? null : "review")}>
-          {owns(me, pr.authorId) ? "Comment" : "Review"}
-          {pending > 0 && <span className="badge">{pending}</span>}
-        </button>
+        <span className="popover-anchor">
+          <button
+            ref={(b) => void (triggers.current.review = b)}
+            className={pending ? "primary" : ""}
+            aria-expanded={open === "review"}
+            aria-controls={open === "review" ? "review-popover" : undefined}
+            onClick={() => toggle("review")}
+          >
+            {owns(me, pr.authorId) ? "Comment" : "Review"}
+            {pending > 0 && (
+              <span className="badge" aria-label={`, ${pending} pending`}>
+                {pending}
+              </span>
+            )}
+          </button>
+          {open === "review" && <ReviewPopover pr={pr} me={me} pending={pending} onDone={() => close(true)} />}
+        </span>
       )}
-      {pr.state === "open" && pr.githubNumber > 0 && (
-        <button className={st?.canMerge && !st.blockers.length ? "merge-btn" : ""} aria-expanded={open === "merge"} onClick={() => setOpen(open === "merge" ? null : "merge")}>
-          {st?.autoMerge?.enabled ? "Auto-merge on ⏱" : "Merge…"}
-        </button>
+      {pr.state === "open" && pr.githubNumber > 0 && canMerge && (
+        <span className="popover-anchor">
+          <button
+            ref={(b) => void (triggers.current.merge = b)}
+            className={st?.canMerge && !st.blockers.length ? "merge-btn" : ""}
+            aria-expanded={open === "merge"}
+            aria-controls={open === "merge" ? "merge-popover" : undefined}
+            onClick={() => toggle("merge")}
+          >
+            {st?.autoMerge?.enabled ? "Auto-merge on ⏱" : "Merge…"}
+          </button>
+          {open === "merge" && st && <MergePopover pr={pr} st={st} onDone={() => close(true)} />}
+        </span>
       )}
       {pr.state === "merged" && <span className="state state-merged">Merged</span>}
-      {open === "checks" && st && <ChecksPopover checks={st.checks} error={st.checksError} />}
-      {open === "review" && <ReviewPopover pr={pr} me={me} pending={pending} onDone={() => setOpen(null)} />}
-      {open === "merge" && st && <MergePopover pr={pr} st={st} onDone={() => setOpen(null)} />}
     </div>
   );
 }
+
+type Pop = "review" | "checks" | "merge";
 
 function Reviewers({ st }: { st: Status }) {
   if (!st.reviewers.length) return <span className="muted small">No reviews yet</span>;
@@ -76,11 +119,11 @@ function checkIcon(st: Status) {
 function ChecksPopover({ checks, error }: { checks: Check[]; error?: string }) {
   const sorted = [...checks].sort((a, b) => rank(a) - rank(b));
   return (
-    <div className="popover checks-pop">
+    <div className="popover checks-pop" id="checks-popover" role="dialog" aria-label="Checks">
       {error && <p className="warn small">{error}</p>}
       {sorted.map((c, i) => (
         <div key={i} className="check-row">
-          <span className={`check-dot ${c.status !== "completed" ? "running" : ok(c) ? "good" : "bad"}`} />
+          <span className={`check-dot ${c.status !== "completed" ? "running" : ok(c) ? "good" : "bad"}`} aria-hidden />
           <a href={c.url} target="_blank" rel="noreferrer">
             {c.name}
           </a>
@@ -110,9 +153,9 @@ function ReviewPopover({ pr, me, pending, onDone }: { pr: PR; me: number; pendin
     },
   });
   return (
-    <div className="popover review-pop">
-      <strong>Finish your review</strong>
-      <textarea rows={4} autoFocus placeholder="Summary (Markdown)" value={body} onChange={(e) => setBody(e.target.value)} />
+    <div className="popover review-pop" id="review-popover" role="dialog" aria-labelledby="review-pop-title">
+      <strong id="review-pop-title">Finish your review</strong>
+      <textarea rows={4} autoFocus aria-label="Review summary" placeholder="Summary (Markdown)" value={body} onChange={(e) => setBody(e.target.value)} />
       <label className="radio">
         <input type="radio" checked={event === "COMMENT"} onChange={() => setEvent("COMMENT")} /> Comment
         <span className="muted small">General feedback without a verdict.</span>
@@ -133,7 +176,11 @@ function ReviewPopover({ pr, me, pending, onDone }: { pr: PR; me: number; pendin
           {submit.isPending ? "Submitting…" : "Submit review"}
         </button>
       </div>
-      {submit.error && <p className="warn small">{submit.error.message}</p>}
+      {submit.error && (
+        <p className="field-error" role="alert">
+          Couldn't submit: {submit.error.message}
+        </p>
+      )}
     </div>
   );
 }
@@ -158,7 +205,7 @@ function MergePopover({ pr, st, onDone }: { pr: PR; st: Status; onDone: () => vo
   const am = st.autoMerge;
   const behind = st.merge?.mergeableState === "behind";
   return (
-    <div className="popover merge-pop">
+    <div className="popover merge-pop" id="merge-popover" role="dialog" aria-label="Merge">
       {st.blockers.length > 0 ? (
         <ul className="blockers">
           {st.blockers.map((b) => (
@@ -172,7 +219,7 @@ function MergePopover({ pr, st, onDone }: { pr: PR; st: Status; onDone: () => vo
         <p className="small">
           Branch is behind {pr.baseRef}.{" "}
           <button className="link" disabled={update.isPending} onClick={() => update.mutate()}>
-            {update.isSuccess ? "Updating…" : "Update branch"}
+            {update.isPending ? "Updating…" : update.isSuccess ? "Update requested" : "Update branch"}
           </button>
         </p>
       )}
@@ -183,7 +230,7 @@ function MergePopover({ pr, st, onDone }: { pr: PR; st: Status; onDone: () => vo
           </label>
         ))}
       </div>
-      {method === "squash" && <input value={title} onChange={(e) => setTitle(e.target.value)} />}
+      {method === "squash" && <input aria-label="Squash commit title" value={title} onChange={(e) => setTitle(e.target.value)} />}
       {am?.enabled ? (
         <div className="auto-merge on">
           <span>
@@ -216,8 +263,16 @@ function MergePopover({ pr, st, onDone }: { pr: PR; st: Status; onDone: () => vo
           {st.syncPending + st.syncBlocked} review change{st.syncPending + st.syncBlocked === 1 ? " is" : "s are"} saved in Unbottle but not on GitHub yet; GitHub's merge rules don't count {st.syncPending + st.syncBlocked === 1 ? "it" : "them"} until synced.
         </p>
       )}
-      {merge.error && <p className="warn small">{merge.error.message}</p>}
-      {update.error && <p className="warn small">{update.error.message}</p>}
+      {merge.error && (
+        <p className="field-error" role="alert">
+          Couldn't merge: {merge.error.message}
+        </p>
+      )}
+      {update.error && (
+        <p className="field-error" role="alert">
+          Couldn't update the branch: {update.error.message}
+        </p>
+      )}
     </div>
   );
 }

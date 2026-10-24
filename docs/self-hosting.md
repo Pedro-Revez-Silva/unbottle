@@ -19,7 +19,8 @@ All settings are environment variables, listed in the [README's configuration ta
 - A DNS name for Unbottle (for example `unbottle.example.com`) pointing at the host, with ports 80 and 443 open for the reverse proxy.
 - A separate WorkOS project/environment for Unbottle, an AuthKit application and
   an organization for each tenant. Begin provider verification in staging.
-- A GitHub account that can create Apps on your organization (organization owner or GitHub App manager). GitHub Enterprise Server works too.
+- A GitHub account that can register an OAuth App for basic account-proxy mode.
+  A GitHub App and organization installation are optional advanced configuration.
 
 ## 2. Configure and start
 
@@ -45,8 +46,8 @@ Complete `deploy/.env` before starting the hosted service:
 - Set `UNBOTTLE_WORKOS_TENANTS`, for example `company=org_YOUR_ORGANIZATION_ID`.
   Use the actual organization from this environment. Removing a binding disables
   that tenant; changing a slug's organization is not an automatic migration.
-- Configure the GitHub App in [step 3](#3-create-the-github-app), then set its
-  OAuth credentials and installation credentials. They are separate from WorkOS.
+- Configure GitHub in [step 3](#3-connect-github), then set its OAuth credentials.
+  They are separate from WorkOS; basic mode needs no bot or installation key.
 - Set a strong random `UNBOTTLE_S3_SECRET_KEY`, also used as MinIO's root password.
   Keep object storage and its console private.
 
@@ -96,7 +97,17 @@ Then run `sudo systemctl reload caddy`. Caddy obtains and renews a Let's Encrypt
 
 Unbottle sets the `Secure` flag on cookies when `UNBOTTLE_PUBLIC_URL` starts with `https://`, so always reach it through the proxy once it is set up.
 
-## 3. Create the GitHub App
+## 3. Connect GitHub
+
+Basic mode uses a GitHub **OAuth App**: developers authorize once, and Unbottle
+acts with their own existing GitHub permissions. Register the client/callback,
+set `UNBOTTLE_GITHUB_CLIENT_ID` plus the private client-secret file, and leave
+App/bot settings unset. The repository browser lists the connected account's
+accessible repositories; selection connects a repository to the current
+workspace. Private fetches and reconciliation work without a bot. See the
+[connection guide](github-connection.md) for exact staging values and approval.
+
+### Optional GitHub App
 
 Create a GitHub App in GitHub's settings with the permissions and events listed
 in the [README](../README.md#signing-in). Use callback URI
@@ -335,8 +346,9 @@ immediately. Neither provider's failures extend its last successful check.
 
 `UNBOTTLE_SYNC_PULL_INTERVAL` controls periodic incoming reconciliation (default
 `10m`; `0` disables it). It refreshes known PRs and lists linked repositories to
-discover missed new/reopened PRs. Discovery needs a GitHub App or bot token and
-never borrows another user's credentials. Webhooks remain useful for prompt
+discover missed new/reopened PRs. Discovery uses the explicit repository account
+connection in proxy mode, or a configured GitHub App/bot, and never chooses another
+member's credentials. Webhooks remain useful for prompt
 updates and are stored as durable tasks. Incoming failures are visible separately from outgoing work.
 While an outgoing operation remains pending or blocked, its local intent wins
 over the corresponding incoming GitHub field; concurrent edits are not merged.

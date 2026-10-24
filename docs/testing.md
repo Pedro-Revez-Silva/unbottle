@@ -47,7 +47,8 @@ add:
 - inbound pulls that ignore a listing taken before a comment was synced and keep
   Unbottle's text for anchored conversation comments while importing real edits;
 - periodic discovery of PRs opened, reopened or closed on GitHub without a webhook
-  (bot credentials only), with error and backoff kept across restarts, and no
+  (configured bot or the explicit repository connection in OAuth proxy mode),
+  with error and backoff kept across restarts, and no
   periodic GitHub reads when `UNBOTTLE_SYNC_PULL_INTERVAL=0`.
 
 Security and tenancy ([security.md](security.md)) are covered by
@@ -233,6 +234,44 @@ access and needs no application secrets.
 Hosted CI is verified when a pushed branch's Actions run passes. The configuration
 and local commands alone do not establish that result. Branch protection and
 required checks are repository settings and are not changed by this workflow.
+
+## UI polish and functional coverage
+
+`polish.spec.ts` checks long-line expansion and suggestion wrapping, responsive
+headers/forms, provider-aware empty states, a GitHub repository picker, accessible
+tabs/popover focus, proposals, comparison filters and recoverable save/load errors.
+`media-polish.spec.ts` covers multiple uploads, rejection/retry, comparisons,
+diagrams (including invalid Mermaid), video chapters, walkthrough assignment by
+menu/drag and the phone drawer. Evidence and demonstrations use synthetic data.
+
+`recording.spec.ts` uses a canvas screen and oscillator microphone with Chromium's
+real recorder: start/stop/upload/reload, ended share, leaving mid-recording, late
+picker resolution, duplicate starts, permission errors and unsupported browsers.
+It also checks benign HTML report interaction in the existing opaque sandbox.
+Real OS pickers/devices and Firefox/Safari codecs remain live-browser checks.
+
+`functional-edge.spec.ts` covers startup/degraded/error recovery, GitHub picker
+empty/retry/pagination/Add UI, Access 404 and real transport persistence, suggestion
+batch commits, clipboard failure, setup handoff and legacy account claiming.
+Its simulated responses are named in the tests: picker Add success and a branch
+update acknowledgement do not establish a real clone or branch update. Basic
+registration/private fetching is covered independently by the Go proxy tests.
+
+`functional.spec.ts` verifies token creation/use/revocation; PR title, description,
+labels, assignees and draft persistence; inline edits/replies/resolution/deletion;
+stack navigation; auto-merge toggles and explicit head-pinned merge. It asserts
+saved/server/provider effects, not only that a click succeeds. The merge fixture
+deliberately allows an explicit override; real branch protection stays GitHub's
+decision. None of these tests establish live provider approval or real-device
+accessibility compliance.
+
+`github_proxy_test.go` exercises real TLS-protected private git fetch without a bot,
+runtime-only credentials, automatic incoming PR discovery and user-attributed
+outgoing comments. `github_proxy_regression_test.go` adds read-only connection,
+failed-fetch cleanup, membership/token/repository/local-grant revocation, no
+credential borrowing or bot fallback, tenant registration isolation and renamed
+or reused GitHub paths. `github_repositories_test.go` covers own-token discovery,
+pagination, registration metadata, malformed requests and outage behavior.
 
 ## Native authority, audit and recovery regressions
 

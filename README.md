@@ -169,8 +169,11 @@ default; runtime audit records remain append-only. See
 WorkOS uses `$UNBOTTLE_PUBLIC_URL/auth/workos/callback`. The GitHub App/OAuth App
 uses `$UNBOTTLE_PUBLIC_URL/auth/callback`. Set a random `UNBOTTLE_SECRET` of at
 least 32 characters to encrypt stored provider tokens. Background repository
-reads use App installation credentials or `UNBOTTLE_GITHUB_BOT_TOKEN`; that
-service access never grants a user permission to see repository contents.
+reads can use the account that explicitly connected a repository in OAuth proxy
+mode, or configured App installation credentials / `UNBOTTLE_GITHUB_BOT_TOKEN`.
+Service access never grants another user permission to see repository contents.
+For one-time account authorization without an App installation, see
+[Connecting GitHub](docs/github-connection.md).
 
 The CLI signs in with `unbottle auth login`, which opens the browser and receives
 an Unbottle API token on a one-shot loopback port. CI uses a token created under
@@ -182,7 +185,7 @@ and GitHub's [manifest flow](https://docs.github.com/en/apps/sharing-github-apps
 It answers only loopback clients or requests carrying `UNBOTTLE_SETUP_TOKEN`.
 For WorkOS hosting, configure the providers before starting; do not remove a
 working identity configuration to re-enable setup. See
-[self-hosting](docs/self-hosting.md#3-create-the-github-app).
+[self-hosting](docs/self-hosting.md#3-connect-github).
 
 GitHub App permissions: Pull requests (read/write), Contents (read/write, to apply suggestions and update branches), Issues (read, for conversation-comment webhooks), Checks (read), Commit statuses (read), Metadata (read), Members (read, for team reviewers). Subscribe the App's webhook to Push, Pull request, Pull request review, Pull request review comment, Pull request review thread, Issue comment, Check run and Status.
 
@@ -205,6 +208,8 @@ GitHub App permissions: Pull requests (read/write), Contents (read/write, to app
 | `UNBOTTLE_WORKOS_ALLOW_IMPERSONATION` | `false` | Refuse WorkOS impersonated sessions unless explicitly enabled |
 | `UNBOTTLE_AUDIT_RETENTION_DAYS` | `0` | Keep audit entries forever by default; offline verified-archive pruning can opt into at least 30 days |
 | `UNBOTTLE_GITHUB_CLIENT_ID` / `_CLIENT_SECRET` | – | Explicit account linking in WorkOS mode; sign-in in compatibility mode |
+| `UNBOTTLE_GITHUB_CLIENT_SECRET_FILE` | – | Private file alternative to the inline OAuth client secret; never both |
+| `UNBOTTLE_GITHUB_APP_SLUG` | – | Optional App URL slug for installation guidance; unset for OAuth-only proxy mode |
 | `UNBOTTLE_GITHUB_APP_ID` / `_APP_PRIVATE_KEY_FILE` | – | GitHub App for background work (`UNBOTTLE_GITHUB_APP_PRIVATE_KEY` takes the PEM inline instead of a file) |
 | `UNBOTTLE_GITHUB_BOT_TOKEN` | – | Alternative to the App for background work |
 | `UNBOTTLE_GITHUB_WEB_URL` | `https://github.com` | GitHub Enterprise web URL (OAuth endpoints) |
@@ -217,7 +222,7 @@ GitHub App permissions: Pull requests (read/write), Contents (read/write, to app
 | `UNBOTTLE_IDENTITY_RECHECK` | `5m` | Normal WorkOS revalidation interval |
 | `UNBOTTLE_SESSION_TTL` | `168h` WorkOS, `720h` compatibility | Absolute local session lifetime (Go duration) |
 | `UNBOTTLE_API_TOKEN_TTL` | `2160h` | Maximum lifetime of tenant-bound API tokens (Go duration) |
-| `UNBOTTLE_SYNC_PULL_INTERVAL` | `10m` | Refresh known PRs and discover missed new/reopened PRs in linked repositories; discovery needs an App or bot token. `0` disables periodic reads while retaining webhooks and manual pulls |
+| `UNBOTTLE_SYNC_PULL_INTERVAL` | `10m` | Refresh known PRs and discover missed new/reopened PRs through the explicit account connection or configured App/bot. `0` disables periodic reads while retaining webhooks and manual pulls |
 | `UNBOTTLE_S3_ENDPOINT` / `_ACCESS_KEY` / `_SECRET_KEY` / `_BUCKET` / `_REGION` / `_SSL` | – / – / – / `unbottle` / `us-east-1` / `false` | Media storage |
 | `UNBOTTLE_STORAGE_DIR` | – | Store media on the local filesystem instead of S3 (used when `UNBOTTLE_S3_ENDPOINT` is unset) |
 | `UNBOTTLE_SETUP_TOKEN` | – | Unlocks `/setup` (GitHub App creation) for non-loopback clients while sign-in is unconfigured |

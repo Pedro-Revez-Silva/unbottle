@@ -142,6 +142,14 @@ so later edits use the correct credentials.
 
 ## Ownership in the UI
 
+PR detail responses include the current viewer's repository `permission`. Editing
+PR text/metadata/walkthroughs, applying proposals and code-changing controls follow
+write/admin permission; linking GitHub alone enables none of them. Native writers
+can edit local review content without GitHub. Suggestion commits additionally need
+a linked account and an open, published, writable PR branch. Resolve controls match
+the server's thread-author, PR-author or writer rule. Server gates remain enforced
+independently on every mutation.
+
 PRs, comments, reviews and walkthrough proposals carry `authorId`, the author's stable account. Sync jobs carry `actorId`. Content no account owns has neither, such as an import from a GitHub account nobody linked.
 
 The UI uses only these IDs and `/api/me`'s `userId` to decide what is yours:

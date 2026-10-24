@@ -55,7 +55,11 @@ export function MetaPanel({ pr, canEdit }: { pr: PR; canEdit: boolean }) {
           </button>
         </div>
       )}
-      {update.error && <p className="warn small">{update.error.message}</p>}
+      {update.error && (
+        <p className="field-error" role="alert">
+          Couldn't update: {update.error.message}
+        </p>
+      )}
     </div>
   );
 }
@@ -91,6 +95,7 @@ function Field({
   const [adding, setAdding] = useState(false);
   const [q, setQ] = useState("");
   const ref = useRef<HTMLDivElement>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!adding) return;
     const close = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setAdding(false);
@@ -107,14 +112,14 @@ function Field({
           <span key={v} className="meta-value">
             {render(v)}
             {editable && (
-              <button className="link x" title="Remove" onClick={() => onRemove(v)}>
+              <button className="link x" title="Remove" aria-label={`Remove ${v} from ${label.toLowerCase()}`} onClick={() => onRemove(v)}>
                 ×
               </button>
             )}
           </span>
         ))}
         {editable && (
-          <button className="link small" onClick={() => setAdding(!adding)}>
+          <button ref={addRef} className="link small" aria-expanded={adding} aria-label={`Add ${label.toLowerCase()}`} onClick={() => setAdding(!adding)}>
             + Add
           </button>
         )}
@@ -124,6 +129,7 @@ function Field({
           <input
             autoFocus
             value={q}
+            aria-label={`Find ${label.toLowerCase()}`}
             placeholder="Filter…"
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
@@ -132,7 +138,10 @@ function Field({
                 setQ("");
                 setAdding(false);
               }
-              if (e.key === "Escape") setAdding(false);
+              if (e.key === "Escape") {
+                setAdding(false);
+                addRef.current?.focus();
+              }
             }}
           />
           {avail.map((o) => (
@@ -148,7 +157,7 @@ function Field({
               {o}
             </button>
           ))}
-          {avail.length === 0 && <span className="muted small">No matches; Enter adds “{q}”</span>}
+          {avail.length === 0 && <span className="muted small">{q.trim() ? `No matches; Enter adds “${q.trim()}”` : "No suggestions; type a name"}</span>}
         </div>
       )}
     </div>
