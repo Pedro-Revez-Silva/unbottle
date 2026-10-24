@@ -122,7 +122,10 @@ func NewWorkOS(cfg WorkOSConfig) (WorkOS, error) {
 }
 
 func (w *sdkWorkOS) AuthorizeURL(redirectURI, state, orgHint string) (string, string, error) {
-	p := workos.AuthKitAuthorizationURLParams{RedirectURI: redirectURI, State: &state}
+	// The SDK helper generates PKCE but does not select the hosted AuthKit provider.
+	// Without this selector WorkOS treats the request as direct SSO and rejects it.
+	provider := "authkit"
+	p := workos.AuthKitAuthorizationURLParams{RedirectURI: redirectURI, State: &state, Provider: &provider}
 	if orgHint != "" {
 		p.OrganizationID = &orgHint
 	}

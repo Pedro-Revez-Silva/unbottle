@@ -179,6 +179,9 @@ func (f *Fake) Authorize(authorizeURL, user string) (string, error) {
 		return "", err
 	}
 	q := u.Query()
+	if q.Get("provider") != "authkit" {
+		return "", fmt.Errorf("hosted AuthKit sign-in requires provider=authkit")
+	}
 	if q.Get("client_id") != f.ClientID || q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" {
 		return "", fmt.Errorf("authorize URL lacks client or PKCE: %s", authorizeURL)
 	}
