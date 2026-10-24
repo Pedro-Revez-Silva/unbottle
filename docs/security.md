@@ -279,7 +279,7 @@ repository content.
 | `UNBOTTLE_WORKOS_CLIENT_ID` | workos | AuthKit client ID |
 | `UNBOTTLE_WORKOS_TENANTS` | workos | `slug=org_ID[,slug=org_ID…]`; slugs are lower-case; `legacy`, `github`, `local` are reserved |
 | `UNBOTTLE_WORKOS_WEBHOOK_SECRET` or `…_FILE` | workos | webhook signing secret; without it only polling reconciles (warned) |
-| `UNBOTTLE_WORKOS_ISSUER` | workos | trusted token issuer for a custom auth domain (default `https://api.workos.com/`) |
+| `UNBOTTLE_WORKOS_ISSUER` | workos | exact trusted access-token issuer (SDK default `https://api.workos.com/`); configure it for client-scoped issuers and custom auth domains |
 | `UNBOTTLE_WORKOS_BASE_URL` | workos | API base override, for fixtures only |
 | `UNBOTTLE_WORKOS_ALLOW_IMPERSONATION` | workos | `true` to accept WorkOS dashboard impersonation (default refused) |
 | `UNBOTTLE_IDENTITY_LEASE` | workos | default `1h`; `0` = refuse as soon as WorkOS can't confirm |
@@ -315,8 +315,14 @@ dashboard; Unbottle never creates WorkOS resources.
    `organization.deleted`, and store the signing secret
    (`UNBOTTLE_WORKOS_WEBHOOK_SECRET_FILE`).
 5. Leave impersonation disabled unless support access is intended.
-6. If you use a custom authentication domain, set `UNBOTTLE_WORKOS_ISSUER` to the
-   issuer its tokens carry.
+6. Set `UNBOTTLE_WORKOS_ISSUER` to the exact issuer configured for this environment
+   when it differs from the SDK default `https://api.workos.com/`. Client-scoped
+   environments can use `https://api.workos.com/user_management/<default-client-id>`;
+   custom authentication domains use their configured issuer. Applications in one
+   environment share the issuer of the default application. Verify the expected
+   value from trusted WorkOS configuration; do not accept an arbitrary issuer just
+   because a token contains it. A mismatch is refused with a non-secret operator
+   diagnostic, without skipping signature or identity checks.
 7. Configure `UNBOTTLE_WORKOS_TENANTS`, e.g. `acme=org_01H…`, start Unbottle and check
    the log line `WorkOS sign-in enabled`. `unbottle-server tenants` lists them.
 

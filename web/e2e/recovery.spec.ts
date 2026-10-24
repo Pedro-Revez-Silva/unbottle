@@ -15,7 +15,13 @@ test("a failed unview restores the last successfully saved viewed state", async 
   await page.route(`**/api/prs/${pr.id}/viewed`, (route) => route.fulfill({
     status: 500, contentType: "application/json", body: JSON.stringify({ error: "disk full" }),
   }));
-  await box.uncheck();
+  const [failedSave] = await Promise.all([
+    page.waitForResponse((response) =>
+      response.url() === `${app.url}/api/prs/${pr.id}/viewed`
+      && response.request().method() === "PUT" && response.status() === 500),
+    box.click(),
+  ]);
+  expect(failedSave.request().postDataJSON()).toMatchObject({ viewed: false });
   await expect(page.getByRole("alert")).toContainText("Couldn't save viewed state: disk full");
   await expect(box).toBeChecked({ timeout: 2000 });
 });
