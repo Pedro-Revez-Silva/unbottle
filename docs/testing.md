@@ -227,7 +227,14 @@ Run the same check locally with
 The browser job installs
 the locked Bun dependencies and Chromium, runs the identity unit tests, then
 runs the same browser command as local development, including the production
-frontend build. It uploads the browser report and failure artifacts for seven days.
+frontend build. Video processing is required in CI: the browser job builds
+`deploy/ci/media.Dockerfile` and puts `media-tool.sh` on PATH as ffmpeg/ffprobe.
+Those tools run as the caller in a network-disabled Alpine container with only
+the physical checkout and disk-backed temporary directory mounted. A real
+H.264/AAC encode-and-probe preflight catches missing/nonworking media tools
+before tests start. This uses the same package source as production without
+the large Ubuntu media installation. The job uploads the browser report and
+failure artifacts for seven days.
 Actions are pinned to commit SHAs; the workflow requests only repository read
 access and needs no application secrets.
 

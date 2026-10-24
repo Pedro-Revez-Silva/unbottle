@@ -45,6 +45,25 @@ jobs:
           bun-version: '1.4.3'
       - run: bun install --frozen-lockfile
       - run: bunx playwright install --with-deps chromium
+      # Video uploads are transcoded by the test server. ffmpeg and ffprobe come from Alpine,
+      # as in the Go and production images, behind a wrapper that runs them in a container.
+      - name: Provide ffmpeg and ffprobe
+        working-directory: .
+        run: |
+          docker build --progress=plain --tag unbottle:ci-media - < deploy/ci/media.Dockerfile
+          mkdir -p "$RUNNER_TEMP/media-bin"
+          for tool in ffmpeg ffprobe; do
+            ln -s "$GITHUB_WORKSPACE/deploy/ci/media-tool.sh" "$RUNNER_TEMP/media-bin/$tool"
+          done
+          echo "$RUNNER_TEMP/media-bin" >> "$GITHUB_PATH"
+      - name: Verify ffmpeg and ffprobe on a real file
+        run: |
+          test "$(command -v ffmpeg)" = "$RUNNER_TEMP/media-bin/ffmpeg"
+          test "$(command -v ffprobe)" = "$RUNNER_TEMP/media-bin/ffprobe"
+          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=s=320x180:d=1:r=24 -f lavfi -i sine=d=1 \
+            -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$TMPDIR/media-check.mp4"
+          test "$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$TMPDIR/media-check.mp4")" = 1.000000
+          rm "$TMPDIR/media-check.mp4"
       - run: bun run test:unit
       - run: bun run test:e2e
       - name: Upload browser report and failure evidence
