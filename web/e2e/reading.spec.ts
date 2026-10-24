@@ -159,7 +159,16 @@ test("a failed viewed save rolls the checkbox back and says so", async ({ app, p
     route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "disk full" }) }),
   );
   const box = page.getByRole("checkbox", { name: "Viewed", exact: true }).first();
-  await box.check();
+  await expect(box).not.toBeChecked();
+  // A fast failed response can roll back before check() probes the clicked state.
+  // Wait for the attempted save, then assert the error and final rollback below.
+  const [failedSave] = await Promise.all([
+    page.waitForResponse((response) =>
+      response.url() === `${app.url}/api/prs/${pr.id}/viewed`
+      && response.request().method() === "PUT" && response.status() === 500),
+    box.click(),
+  ]);
+  expect(failedSave.request().postDataJSON()).toMatchObject({ viewed: true });
   await expect(page.getByRole("alert")).toContainText("Couldn't save viewed state: disk full");
   await expect(box).not.toBeChecked();
 });
