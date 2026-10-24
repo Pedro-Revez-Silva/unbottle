@@ -189,7 +189,7 @@ func (w *sdkWorkOS) verified(ctx context.Context, resp *workos.AuthenticateRespo
 		return nil, err
 	}
 	if !res.Authenticated {
-		return nil, fmt.Errorf("%w: WorkOS access token rejected (%s)", ErrUpstreamDenied, res.Reason)
+		return nil, fmt.Errorf("%w: WorkOS access token rejected (%s; %s)", ErrUpstreamDenied, res.Reason, tokenRejectionHint(resp.AccessToken, w.cfg))
 	}
 	claims, err := jwtPayload(resp.AccessToken)
 	if err != nil {
@@ -228,7 +228,8 @@ func (w *sdkWorkOS) verified(ctx context.Context, resp *workos.AuthenticateRespo
 	return a, nil
 }
 
-// jwtPayload decodes the claims of a token the SDK has already verified.
+// jwtPayload only decodes claims. Authorization uses it after SDK verification;
+// rejection diagnostics may inspect them only to return fixed, non-secret hints.
 func jwtPayload(tok string) (map[string]any, error) {
 	parts := strings.Split(tok, ".")
 	if len(parts) != 3 {
