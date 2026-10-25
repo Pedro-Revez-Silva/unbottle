@@ -318,6 +318,10 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             <LabelChip key={l.name} l={l} />
           ))}
           <span className="spacer" />
+          {/* Compact headers only (styles.css): the full title, branches and range actions. */}
+          <button className="link small details-toggle" aria-expanded={details} onClick={() => setDetails(!details)} title="Full title, branches, compare and refresh">
+            {details ? "Fewer details" : "Details"}
+          </button>
           <button className="ghost small" onClick={() => setHelp(true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
             ?
           </button>
@@ -350,9 +354,6 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             </span>
           )}
           <PRSyncIndicator pr={p} me={myId} />
-          <button className="link small details-toggle" aria-expanded={details} onClick={() => setDetails(!details)} title="Branches, compare and refresh">
-            {details ? "Fewer details" : "Details"}
-          </button>
           <span className="pr-actions">
             {canSinceLast && (
               <button className="accent-btn" onClick={() => navigate({ to: "/prs/$id", params: { id: String(id) }, search: { since: p.lastReviewed } })}>

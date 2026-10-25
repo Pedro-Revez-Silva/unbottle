@@ -528,7 +528,7 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   .form-grid { grid-template-columns: 1fr; gap: 6px; }
   /* The title gets its own line instead of shrinking to nothing beside the chips. */
   .pr-title-row { flex-wrap: wrap; row-gap: 4px; }
-  .pr-title-row h1 { order: 10; flex-basis: 100%; font-size: 16px; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: anywhere; }
+  .pr-title-row h1 { order: 10; flex-basis: 100%; font-size: 16px; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 }
 @media (max-width: 560px) {
   .line .ln { width: 34px; padding-right: 4px; }
@@ -541,6 +541,12 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   /* Walkthrough, file count and Panel share the first toolbar row; the view toggles get the next. */
   .diff-toolbar .side-toggle { order: 2; }
   .diff-toggles { order: 3; flex-basis: 100%; }
+  /* Two rows whatever the font: the file count gives way (ellipsis) before Walkthrough or
+     Panel wrap, and the view toggles stay on one row that scrolls sideways if it must. */
+  .diff-toolbar { row-gap: 4px; }
+  .diff-stats { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .diff-toggles { flex-wrap: nowrap; gap: 10px; overflow-x: auto; scrollbar-width: none; }
+  .diff-toggles .check { flex: none; white-space: nowrap; }
 }
 /* Below desktop widths a popover anchored to its button could stick out past the right edge,
    and phone and foldable browsers then zoom the whole page out. Popovers open from the
@@ -553,6 +559,7 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
    PR labels stay in the Overview tab instead of pushing the menu onto its own row. */
 @media (max-width: 380px) {
   .pr-title-row .label-chip { display: none; }
+  .pr-title-row { column-gap: 6px; }
   .brand-name { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
 /* Phones and short (landscape) screens: branches and range actions fold under Details, so
@@ -567,6 +574,8 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   /* With the outage notice showing, the meta row's own "GitHub unreachable" repeats it. */
   .pr-header:not(.details-open):has(.gh-notice) .sync-incoming { display: none; }
   .pr-header .gh-notice { padding: 4px 10px; }
+  .pr-header { gap: 4px; }
+  .review-bar { margin-top: 4px; row-gap: 6px; }
 }
 @media (max-height: 560px) {
   .pr-header { padding-top: 6px; padding-bottom: 6px; gap: 4px; }
@@ -576,6 +585,10 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   .pr-title-row { flex-wrap: nowrap; }
   .pr-title-row h1 { order: 0; flex: 1 1 auto; font-size: 15px; display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
   .review-bar { margin-top: 2px; }
+}
+/* Compact titles show at most two lines (one in landscape); Details shows the whole title. */
+@media (max-width: 860px), (max-height: 560px) {
+  .pr-header.details-open .pr-title-row h1 { display: block; -webkit-line-clamp: unset; white-space: normal; overflow: visible; }
 }
 
 /* GitHub sync: saved in Unbottle, copied to GitHub in the background. */

@@ -72,7 +72,7 @@ The polish pass now covers API token creation/revocation, PR metadata edits,
 comment edit/delete/reply/resolution, auto-merge, stack navigation, comparisons
 against earlier pushes, proposal preview/accept/dismiss, video chapters,
 comparison sliders, recording lifecycle, and the remaining loading/error screens.
-The combined suite has 70 browser tests, including eight mobile/foldable
+The combined suite has 71 browser tests, including nine mobile/foldable
 regressions. A 32-viewport screenshot pass and a focused WebKit engine pass add
 emulated mobile coverage; WebKit is not yet a separate required CI job.
 See [testing.md](testing.md) for the simulated-provider boundaries. Still add

@@ -429,3 +429,35 @@ test("the chapter editor and media details fit a phone drawer", async ({ app, br
   await editor.getByRole("button", { name: "Save chapters" }).click();
   await expect(page.getByRole("list", { name: "Chapters" }).getByRole("button")).toHaveText([/0:00\s+The greeting and why it changed/]);
 });
+
+test("a long PR title shows two lines on a phone and all of it under Details", async ({ app, browser }) => {
+  const page = await phone(browser, app, 402, 681);
+  const full = "Retry transient payment failures with an idempotency key, capped exponential backoff and jitter, and record every attempt for the reconciliation report";
+  const { id } = (await app.api(page, "POST", "/api/prs", { repo: "project", title: full, body: "", baseRef: "main", headRef: "feature/greeting", publish: false })) as { id: number };
+  await page.goto(`${app.url}/prs/${id}`);
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  // Assistive technology gets the whole title whether or not it's cut short on screen.
+  const title = page.getByRole("heading", { level: 1, name: full, exact: true });
+  await expect(title).toBeVisible();
+  const cutShort = () => title.evaluate((e) => e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1);
+  const shownInFull = async () => {
+    const box = (await title.boundingBox())!;
+    return !(await cutShort()) && box.y >= 0 && box.y + box.height <= page.viewportSize()!.height;
+  };
+
+  for (const [width, height] of [[402, 681], [320, 568], [756, 352]] as const) {
+    await page.setViewportSize({ width, height });
+    // This title is too long for the compact header, which shows only its start...
+    expect(await cutShort(), `cut short at ${width}x${height}`).toBe(true);
+    // ...and Details, reached from the keyboard, shows all of it.
+    const details = page.getByRole("button", { name: "Details" });
+    await details.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("button", { name: "Fewer details" })).toHaveAttribute("aria-expanded", "true");
+    await expect.poll(shownInFull, `whole title shown at ${width}x${height}`).toBe(true);
+    await expectNoZoomOut(page, width);
+    await shot(page, `long-title-details-${width}x${height}`);
+    await page.getByRole("button", { name: "Fewer details" }).tap();
+    await expect(page.getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "false");
+  }
+});

@@ -257,10 +257,11 @@ picker resolution, duplicate starts, permission errors and unsupported browsers.
 It also checks benign HTML report interaction in the existing opaque sandbox.
 Real OS pickers/devices and Firefox/Safari codecs remain live-browser checks.
 
-`mobile.spec.ts` adds eight phone/foldable regressions: on-screen popovers,
+`mobile.spec.ts` adds nine phone/foldable regressions: on-screen popovers,
 compact portrait/landscape headers, drawer focus, drafts surviving virtualized
 row unmounts while staying scoped to one PR and viewer, touch targets and line
-height alignment, outage notices, the suggestion batch bar and chapter editors.
+height alignment, outage notices, the suggestion batch bar, chapter editors and
+long-title expansion through Details without losing portrait reading space.
 Coarse pointers get visible comment controls and 24 px code rows; fine pointers
 keep the 20 px desktop rows. Failed sends preserve text; Cancel, successful sends
 and lost access clear it. Unsent text is held only in the current PR page's memory.
