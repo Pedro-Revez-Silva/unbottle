@@ -57,6 +57,34 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const sideOpen = narrow ? sideNarrow : sideWide;
   const setSideOpen = (v: boolean) => (narrow ? setSideNarrow(v) : setSideWide(v));
   const [outlineOpen, setOutlineOpen] = useState(false);
+  // Unsent comment text, owned by this page for one PR (the route remounts per PR) and one
+  // viewer. It outlives virtualized rows but nothing else: it's never stored, it's dropped
+  // when another identity takes over or access to the PR ends, and Cancel and a successful
+  // send discard their own entry.
+  const unsent = useMemo(() => new Map<string, string>(), [me.data?.userId, me.data?.tenant?.slug]);
+  const accessLost = pr.error instanceof ApiError && (pr.error.status === 403 || pr.error.status === 404);
+  useEffect(() => {
+    if (accessLost) unsent.clear();
+  }, [accessLost, unsent]);
+  // On narrow screens both panels are drawers over the diff: opening one from its button or
+  // key moves focus into it, and closing it from the keyboard returns focus to that button.
+  const outlineRef = useRef<HTMLElement>(null);
+  const sideRef = useRef<HTMLElement>(null);
+  const outlineButton = useRef<HTMLButtonElement>(null);
+  const sideButton = useRef<HTMLButtonElement>(null);
+  const toggleOutline = (open: boolean) => {
+    setOutlineOpen(open);
+    if (open) requestAnimationFrame(() => outlineRef.current?.querySelector<HTMLElement>("button, a[href]")?.focus());
+    else outlineButton.current?.focus();
+  };
+  const toggleSide = (open: boolean) => {
+    setSideOpen(open);
+    if (!narrow) return;
+    if (open) requestAnimationFrame(() => sideRef.current?.querySelector<HTMLElement>('[role="tab"][tabindex="0"]')?.focus());
+    else sideButton.current?.focus();
+  };
+  // Compact headers (phones, short landscape screens) keep branches and range actions one tap away.
+  const [details, setDetails] = useState(false);
   const [help, setHelp] = useState(false);
   const published = comments.data?.filter((c) => !c.pending).length ?? 0;
   const drafts = (comments.data?.length ?? 0) - published;
@@ -185,8 +213,8 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
     (e) => {
       if (e.key === "Escape") {
         if (help) setHelp(false);
-        else if (outlineOpen) setOutlineOpen(false);
-        else if (narrow && sideNarrow) setSideNarrow(false);
+        else if (outlineOpen) toggleOutline(false);
+        else if (narrow && sideNarrow) toggleSide(false);
         else return;
       } else if (help) return;
       else if (e.key === "j") diffRef.current?.next("hunk", 1);
@@ -197,7 +225,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
       else if (e.key === "[") diffRef.current?.next("file", -1);
       else if (e.key === "v") diffRef.current?.toggleViewedCurrent();
       else if (e.key === "w") diffRef.current?.toggleWrap();
-      else if (e.key === "s") setSideOpen(!sideOpen);
+      else if (e.key === "s") toggleSide(!sideOpen);
       else if (e.key === "?") setHelp(true);
       else return;
       e.preventDefault();
@@ -237,15 +265,16 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   };
 
   const outlineToggle = (
-    <button className="ghost small outline-toggle" aria-expanded={outlineOpen} onClick={() => setOutlineOpen(!outlineOpen)}>
+    <button ref={outlineButton} className="ghost small outline-toggle" aria-expanded={outlineOpen} onClick={() => toggleOutline(!outlineOpen)}>
       ☰ Walkthrough <span className="muted">{viewedCount}/{allHunks.length}</span>
     </button>
   );
   const sideToggle = (
     <button
-      className="ghost small"
+      ref={sideButton}
+      className="ghost small side-toggle"
       aria-pressed={sideOpen}
-      onClick={() => setSideOpen(!sideOpen)}
+      onClick={() => toggleSide(!sideOpen)}
       title={`${sideOpen ? "Hide" : "Show"} media, overview and conversation (s)`}
     >
       {sideOpen ? "Hide panel" : `Panel${media.data?.length ? ` · ${media.data.length} media` : ""}`}
@@ -274,11 +303,11 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
               ? "Show all changes to commit suggestions."
               : "";
   return (
-    <CommentProvider prId={id} me={myId} isAuthor={isAuthor} canApply={!applyHint} applyHint={applyHint} canResolveAny={canWrite}>
+    <CommentProvider prId={id} me={myId} isAuthor={isAuthor} canApply={!applyHint} applyHint={applyHint} canResolveAny={canWrite} drafts={unsent}>
     <BatchBar />
     {help && <ShortcutsDialog onClose={() => setHelp(false)} />}
     <div className="pr-page">
-      <header className="pr-header">
+      <header className={`pr-header ${details ? "details-open" : ""}`}>
         <div className="pr-title-row">
           <Link to="/" className="back" title="Back to inbox">
             ← Inbox
@@ -295,7 +324,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           <AccountMenu />
         </div>
         <div className="pr-meta">
-          <span>
+          <span className="pr-who">
             <strong>@{p.author}</strong> wants to merge <code>{p.headRef.replace(/^refs\/pull\/(\d+)\/head$/, "PR #$1")}</code> into <code>{p.baseRef}</code> in{" "}
             <strong>{p.repo}</strong>
           </span>
@@ -321,6 +350,9 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             </span>
           )}
           <PRSyncIndicator pr={p} me={myId} />
+          <button className="link small details-toggle" aria-expanded={details} onClick={() => setDetails(!details)} title="Branches, compare and refresh">
+            {details ? "Fewer details" : "Details"}
+          </button>
           <span className="pr-actions">
             {canSinceLast && (
               <button className="accent-btn" onClick={() => navigate({ to: "/prs/$id", params: { id: String(id) }, search: { since: p.lastReviewed } })}>
@@ -376,7 +408,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             if (narrow) setSideNarrow(false);
           }}
         />
-        <nav className="outline" aria-label="Walkthrough">
+        <nav className="outline" aria-label="Walkthrough" ref={outlineRef}>
           <div className="outline-head">
             <strong>Walkthrough</strong>
             {wt.data?.mode === "auto" && !draft && <span className="tag" title="Ordered automatically: data model → logic → API → UI → tests">auto</span>}
@@ -567,7 +599,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           )}
         </main>
 
-        <aside className="side" aria-label="Media, overview and conversation">
+        <aside className="side" aria-label="Media, overview and conversation" ref={sideRef}>
           <div className="tabs">
             <div role="tablist" aria-label="Side panel" className="tablist" onKeyDown={tabKeys}>
               {SIDE_TABS.map((t) => (
@@ -592,7 +624,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                 </button>
               ))}
             </div>
-            <button className="close" onClick={() => setSideOpen(false)} title="Close panel (s)" aria-label="Close panel">
+            <button className="close" onClick={() => toggleSide(false)} title="Close panel (s)" aria-label="Close panel">
               ×
             </button>
           </div>

@@ -257,6 +257,26 @@ picker resolution, duplicate starts, permission errors and unsupported browsers.
 It also checks benign HTML report interaction in the existing opaque sandbox.
 Real OS pickers/devices and Firefox/Safari codecs remain live-browser checks.
 
+`mobile.spec.ts` adds eight phone/foldable regressions: on-screen popovers,
+compact portrait/landscape headers, drawer focus, drafts surviving virtualized
+row unmounts while staying scoped to one PR and viewer, touch targets and line
+height alignment, outage notices, the suggestion batch bar and chapter editors.
+Coarse pointers get visible comment controls and 24 px code rows; fine pointers
+keep the 20 px desktop rows. Failed sends preserve text; Cancel, successful sends
+and lost access clear it. Unsent text is held only in the current PR page's memory.
+
+The mobile audit used 32 emulated viewport sizes, including common iPhone and
+Galaxy presets, short landscape browser viewports, inferred Samsung 8-inch and
+Apple foldable density variants, and the iPad mini. Remaining media, setup/claim,
+picker, Access, audit and outage flows were checked at five representative sizes.
+The default suite runs Chromium. Additional WebKit engine checks use a matching
+Playwright container when host libraries are unavailable; they do not establish
+real iOS Safari behavior. Fold/rotation and reduced-height keyboard scenarios
+simulate viewport changes, not a physical hinge or an OS keyboard. Real safe
+areas, capture prompts, touch dragging and hardware/browser chrome remain device
+acceptance checks. Device-derived CSS sizes are estimates unless they come from
+an identified browser preset.
+
 `functional-edge.spec.ts` covers startup/degraded/error recovery, GitHub picker
 empty/retry/pagination/Add UI, Access 404 and real transport persistence, suggestion
 batch commits, clipboard failure, setup handoff and legacy account claiming.

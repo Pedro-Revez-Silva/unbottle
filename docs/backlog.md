@@ -72,9 +72,12 @@ The polish pass now covers API token creation/revocation, PR metadata edits,
 comment edit/delete/reply/resolution, auto-merge, stack navigation, comparisons
 against earlier pushes, proposal preview/accept/dismiss, video chapters,
 comparison sliders, recording lifecycle, and the remaining loading/error screens.
-The combined suite has 62 browser tests. See [testing.md](testing.md) for the
-simulated-provider boundaries. Still add real-device recording/capture coverage,
-Firefox/Safari checks, automated transcript search with a transcription fixture,
+The combined suite has 70 browser tests, including eight mobile/foldable
+regressions. A 32-viewport screenshot pass and a focused WebKit engine pass add
+emulated mobile coverage; WebKit is not yet a separate required CI job.
+See [testing.md](testing.md) for the simulated-provider boundaries. Still add
+real-device recording/capture coverage, Firefox and real Safari checks,
+automated transcript search with a transcription fixture,
 and live branch-update/protected-branch acceptance.
 
 Acceptance: each added flow asserts the rendered result and persisted/server-side

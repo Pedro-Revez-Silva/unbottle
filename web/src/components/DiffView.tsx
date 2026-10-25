@@ -2,7 +2,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { forwardRef, memo, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, owns, type Annotation, type Comment, type DiffManifest, type FileDiff, type Hunk, type Line, type MoveRef, type Section } from "../lib/api";
 import { useHighlight, type Token } from "../lib/highlight";
-import { ago, useEvent, useStoredFlag } from "../lib/util";
+import { ago, useEvent, useMediaQuery, useStoredFlag } from "../lib/util";
 import { markdown } from "../lib/markdown";
 import { useCommentActions, useCommentCtx } from "../lib/comments";
 import { SyncBadge } from "./SyncStatus";
@@ -56,6 +56,8 @@ type Props = {
 // Fixed row heights, mirrored in styles.css (.line, .file-row, .hunk-row). Rows with these
 // heights are positioned from the estimate alone, without a ResizeObserver per row.
 const LINE_H = 20;
+// Touch screens get taller code lines, so line numbers and comment buttons are 24 px targets (styles.css).
+const LINE_H_COARSE = 24;
 const FILE_H = 34;
 const HUNK_H = 26;
 
@@ -195,12 +197,13 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     return out;
   }, [p.sections, p.viewed, p.lines, files, hunks, threads, annsByLine, composer, collapsedFiles, expandedGenerated, extraCtx, showViewed]);
 
+  const lineH = useMediaQuery("(pointer: coarse)") ? LINE_H_COARSE : LINE_H;
   const v = useVirtualizer({
     count: rows.length,
     getScrollElement: () => parentRef.current,
     estimateSize: (i) => {
       const r = rows[i];
-      if (r.t === "line" || r.t === "ctx") return LINE_H;
+      if (r.t === "line" || r.t === "ctx") return lineH;
       if (r.t === "file") return FILE_H;
       if (r.t === "hunk") return HUNK_H;
       if (r.t === "section") return r.section.body ? 110 : 64;
@@ -213,10 +216,11 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     overscan: 30,
   });
 
-  // Wrapped lines have measured heights; drop them when going back to fixed-height lines.
+  // Wrapped lines have measured heights; drop them when going back to fixed-height lines,
+  // and re-place every row when the line height changes with the pointer.
   useEffect(() => {
     v.measure();
-  }, [wrap, v]);
+  }, [wrap, lineH, v]);
 
   const items = v.getVirtualItems();
   const firstIndex = items[0]?.index ?? 0;
@@ -348,6 +352,30 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   // Stable handlers for the memoized rows; they read the latest state when called.
   const onViewed = useEvent((ids: string[], val: boolean) => p.onViewed(ids, val));
   const commentAt = useEvent((hunkId: string, line: number, side: "LEFT" | "RIGHT") => setComposer({ hunkId, line, side }));
+
+  // When the diff gets shorter while a comment is being written (a phone rotating, a
+  // foldable folding, a keyboard resizing the page), bring the comment box back into view.
+  const keepComposerInView = useEvent(() => {
+    const el = parentRef.current;
+    const i = composer ? rows.findIndex((r) => r.t === "composer") : -1;
+    const a = document.activeElement;
+    if (!el || i < 0 || (a && a !== document.body && !a.closest(".composer"))) return;
+    const box = el.querySelector(".composer")?.getBoundingClientRect();
+    const view = el.getBoundingClientRect();
+    if (!box || box.top < view.top + FILE_H || box.top + 40 > view.bottom) scrollToIndex(i);
+  });
+  useEffect(() => {
+    const el = parentRef.current;
+    if (!el) return;
+    let h = el.clientHeight;
+    const ro = new ResizeObserver(() => {
+      if (el.clientHeight === h) return;
+      h = el.clientHeight;
+      keepComposerInView();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [keepComposerInView]);
   const expandUp = useEvent(async (r: HunkRowT) => {
     const { file, hunk: h } = r;
     const cur = extraCtx.get(h.id);
@@ -446,6 +474,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
                 {r.t === "annotation" && <Annotations anns={r.anns} />}
                 {r.t === "composer" && (
                   <Composer
+                    draftKey={`line:${r.hunk.id}:${r.side}:${r.line}`}
                     review
                     suggestFrom={r.side === "RIGHT" ? p.lines.get(r.hunk.id)?.find((l) => l.n === r.line && l.k !== "-")?.t : undefined}
                     onCancel={() => setComposer(null)}
@@ -698,7 +727,9 @@ function Thread({
 }) {
   const resolved = comments.every((c) => c.resolved);
   const [open, setOpen] = useState(!resolved);
-  const [replying, setReplying] = useState(false);
+  // A reply still being written reopens when the thread scrolls back into view.
+  const drafts = useCommentCtx()?.drafts;
+  const [replying, setReplying] = useState(() => comments.some((c) => drafts?.has(`reply:${c.id}`)));
   // A line can host several threads (e.g. one imported from GitHub, one from Unbottle).
   const roots = comments.filter((c) => !c.parentId || !comments.some((x) => x.id === c.parentId));
   if (!open)
@@ -725,6 +756,7 @@ function Thread({
               <>
                 {replying ? (
                   <Composer
+                    draftKey={`reply:${root.id}`}
                     onCancel={() => setReplying(false)}
                     onSubmit={async (body) => {
                       await onReply(root.id, body);
@@ -914,17 +946,33 @@ function CommentBody({ c }: { c: Comment }) {
 }
 
 function Composer({
+  draftKey,
   onSubmit,
   onCancel,
   review,
   suggestFrom,
 }: {
+  draftKey: string;
   onSubmit: (body: string, pending: boolean) => Promise<void>;
   onCancel: () => void;
   review?: boolean;
   suggestFrom?: string; // current text of the line, to prefill a suggestion
 }) {
-  const [body, setBody] = useState("");
+  // Composers live in virtualized rows, which unmount when they leave the rendered window:
+  // scrolling far, rotating a phone or folding a foldable must not throw away the text.
+  const drafts = useCommentCtx()?.drafts;
+  const [body, setBodyState] = useState(() => drafts?.get(draftKey) ?? "");
+  const setBody = (next: string | ((b: string) => string)) =>
+    setBodyState((b) => {
+      const v = typeof next === "function" ? next(b) : next;
+      if (v) drafts?.set(draftKey, v);
+      else drafts?.delete(draftKey);
+      return v;
+    });
+  const cancel = () => {
+    drafts?.delete(draftKey);
+    onCancel();
+  };
   const ref = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -934,6 +982,8 @@ function Composer({
     setError("");
     try {
       await onSubmit(body, pending);
+      // Only a send that succeeded discards the text; a failed one keeps it.
+      drafts?.delete(draftKey);
     } catch (e) {
       // Keep the draft so nothing typed is lost.
       setError((e as Error).message);
@@ -952,7 +1002,7 @@ function Composer({
         onChange={(e) => setBody(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit(!!review);
-          if (e.key === "Escape") onCancel();
+          if (e.key === "Escape") cancel();
         }}
       />
       {error && (
@@ -973,7 +1023,7 @@ function Composer({
             ± Suggest change
           </button>
         )}
-        <button onClick={onCancel}>Cancel</button>
+        <button onClick={cancel}>Cancel</button>
         {review && (
           <button disabled={busy || !body.trim()} onClick={() => submit(false)} title="Post immediately">
             Comment now

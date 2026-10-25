@@ -11,6 +11,8 @@ type Ctx = {
   canApply: boolean;
   applyHint: string; // why suggestions can't be committed here, when canApply is false
   canResolveAny: boolean; // write access: resolve threads started by anyone
+  // Unsent comment text by composer (see PRPage): survives virtualized rows unmounting.
+  drafts: Map<string, string>;
   batch: Map<string, { commentId: number; index: number }>;
   toggleBatch: (commentId: number, index: number) => void;
   clearBatch: () => void;
@@ -25,6 +27,7 @@ export function CommentProvider({
   canApply,
   applyHint,
   canResolveAny,
+  drafts,
   children,
 }: {
   prId: number;
@@ -33,6 +36,7 @@ export function CommentProvider({
   canApply: boolean;
   applyHint: string;
   canResolveAny: boolean;
+  drafts: Map<string, string>;
   children: ReactNode;
 }) {
   const [batch, setBatch] = useState<Map<string, { commentId: number; index: number }>>(() => new Map());
@@ -45,6 +49,7 @@ export function CommentProvider({
         canApply,
         applyHint,
         canResolveAny,
+        drafts,
         batch,
         toggleBatch: (commentId, index) =>
           setBatch((b) => {

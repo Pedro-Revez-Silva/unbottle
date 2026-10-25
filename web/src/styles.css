@@ -304,7 +304,8 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .upload { position: relative; font-size: 12px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
 .upload .bar { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--accent); }
 .media-body { display: flex; flex-direction: column; gap: 8px; }
-.media-meta { display: flex; align-items: center; gap: 8px; }
+.media-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.media-meta .check { white-space: nowrap; }
 .stale { font-size: 12px; padding: 6px 8px; border-radius: 6px; background: rgba(210, 153, 34, 0.15); color: var(--warn); }
 .processing { padding: 24px; text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: 8px; }
 .video video, .chapter-editor video { width: 100%; border-radius: 8px; background: #000; display: block; }
@@ -315,8 +316,14 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .chapters li { padding: 5px 8px; border-radius: 6px; cursor: pointer; }
 .chapters li:hover { background: var(--bg3); }
 .chapters li.active { background: rgba(76, 141, 255, 0.15); }
-.chapter-editor { display: flex; flex-direction: column; gap: 6px; }
+.chapter-editor { display: flex; flex-direction: column; gap: 6px; container-type: inline-size; }
 .chapter-edit { display: grid; grid-template-columns: 64px 1fr 110px auto auto auto; gap: 4px; align-items: center; }
+/* In a phone-width panel the title gets the first row to itself; section, code and actions follow. */
+@container (max-width: 440px) {
+  .chapter-edit { grid-template-columns: 64px minmax(0, 1fr) auto auto auto; padding-bottom: 6px; border-bottom: 1px solid var(--border-soft); }
+  .chapter-edit > :nth-child(2) { grid-column: 2 / -1; }
+  .chapter-edit > :nth-child(3) { grid-column: 1 / 3; }
+}
 .time { width: 64px; }
 .media-img { max-width: 100%; border-radius: 8px; }
 .media-group { display: contents; }
@@ -385,6 +392,8 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .merge-btn { background: #238636; border-color: #2ea043; color: #fff; }
 .danger-btn { background: #da3633; border-color: #da3633; color: #fff; }
 .popover { position: absolute; top: 100%; right: 0; margin-top: 6px; z-index: 20; width: min(460px, calc(100vw - 24px)); max-height: 70vh; overflow: auto; padding: 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg2); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); display: flex; flex-direction: column; gap: 8px; }
+/* On short screens the popover scrolls; its fields keep their size instead of being squeezed. */
+.popover > * { flex-shrink: 0; }
 .checks-pop { left: 0; right: auto; }
 /* Each popover opens under the button that toggles it. */
 .popover-anchor { position: relative; display: inline-flex; }
@@ -475,8 +484,10 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .suggestion .line .code { white-space: pre-wrap; overflow-wrap: anywhere; text-overflow: clip; }
 .suggestion-empty { padding: 4px 8px; }
 .suggestion-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 6px; }
-.batch-bar { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 40; max-width: calc(100vw - 24px); flex-wrap: wrap; display: flex; gap: 10px; align-items: center; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--accent); background: var(--bg2); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
+.batch-bar { position: fixed; bottom: 16px; left: 12px; right: 12px; width: fit-content; margin: 0 auto; z-index: 40; flex-wrap: wrap; display: flex; gap: 10px; align-items: center; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--accent); background: var(--bg2); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
 .spacer-right { margin-right: auto; }
+/* While the batch bar floats over the page, the panels can scroll their last controls above it. */
+body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 72px; }
 .auto-merge { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 8px; border-radius: 6px; border: 1px dashed var(--border); }
 .auto-merge.on { border: 1px solid var(--add); color: var(--add); font-size: 13px; }
 
@@ -525,9 +536,46 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
   .line-probe .ln { width: 34px; }
   .line-probe .sign { width: 12px; }
   .pr-meta > .muted { display: none; }
-  .popover-anchor { position: static; }
   .diff-stats .lines { display: none; }
   .app-nav a:not(.button) { padding: 6px; }
+  /* Walkthrough, file count and Panel share the first toolbar row; the view toggles get the next. */
+  .diff-toolbar .side-toggle { order: 2; }
+  .diff-toggles { order: 3; flex-basis: 100%; }
+}
+/* Below desktop widths a popover anchored to its button could stick out past the right edge,
+   and phone and foldable browsers then zoom the whole page out. Popovers open from the
+   start of their row instead, where their capped width always fits. */
+@media (max-width: 1180px) {
+  .popover-anchor, .pr-meta .sync-wrap { position: static; }
+  .pr-meta { position: relative; }
+}
+/* The smallest phones keep the account menu on screen: the brand shows only its mark, and
+   PR labels stay in the Overview tab instead of pushing the menu onto its own row. */
+@media (max-width: 380px) {
+  .pr-title-row .label-chip { display: none; }
+  .brand-name { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
+/* Phones and short (landscape) screens: branches and range actions fold under Details, so
+   the diff keeps most of the height. "Changes since your review" stays visible. */
+.details-toggle { display: none; }
+@media (max-width: 860px), (max-height: 560px) {
+  .details-toggle { display: inline-block; }
+  .pr-header:not(.details-open) .pr-who,
+  .pr-header:not(.details-open) .pr-meta > .muted,
+  .pr-header:not(.details-open) .pr-actions > :not(.accent-btn),
+  .pr-header:not(.details-open) .gh-notice > :not(strong) { display: none; }
+  /* With the outage notice showing, the meta row's own "GitHub unreachable" repeats it. */
+  .pr-header:not(.details-open):has(.gh-notice) .sync-incoming { display: none; }
+  .pr-header .gh-notice { padding: 4px 10px; }
+}
+@media (max-height: 560px) {
+  .pr-header { padding-top: 6px; padding-bottom: 6px; gap: 4px; }
+}
+/* Landscape: the title shares the first row instead of taking up to three lines. */
+@media (max-height: 560px) and (min-width: 561px) {
+  .pr-title-row { flex-wrap: nowrap; }
+  .pr-title-row h1 { order: 0; flex: 1 1 auto; font-size: 15px; display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+  .review-bar { margin-top: 2px; }
 }
 
 /* GitHub sync: saved in Unbottle, copied to GitHub in the background. */
@@ -546,3 +594,45 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .sync-incoming { color: var(--warn); align-self: center; }
 .gh-notice { display: flex; flex-direction: column; gap: 2px; font-size: 13px; padding: 8px 12px; border: 1px solid var(--warn); border-radius: 8px; background: rgba(210, 153, 34, 0.08); }
 .gh-notice strong { color: var(--warn); }
+
+/* Touch screens (coarse pointers): controls are at least 24 px each way, and toolbar, form
+   and drawer buttons larger. Code lines grow from 20 to 24 px (DiffView's row estimate
+   follows) and show the comment button that otherwise appears on hover. Desktop density
+   is unchanged. */
+@media (pointer: coarse) {
+  .line, .line-probe { line-height: 24px; }
+  .line { height: 24px; }
+  .line.open, .wrap-lines .line:not(.placeholder), .suggestion .line { height: auto; min-height: 24px; }
+  /* The new-line number column makes room for the comment button at its start. */
+  .line .ln + .ln, .line-probe .ln + .ln { width: 74px; padding-left: 24px; }
+  /* A round chip, so it doesn't read as the diff's own + sign; the whole 24 px square is the target. */
+  .add-comment { opacity: 1; pointer-events: auto; left: 0; right: auto; top: 0; width: 24px; height: 24px; line-height: 24px; border-radius: 50%; color: var(--accent); font-size: 14px; font-weight: 700; background: radial-gradient(circle, var(--accent-soft) 8.5px, transparent 9px); }
+  .add-comment:hover:not(:disabled) { background: radial-gradient(circle, var(--accent-soft) 10.5px, transparent 11px); filter: none; }
+  .line-more { height: 24px; min-width: 32px; line-height: 20px; border-radius: 12px; }
+  .chev { width: 28px; height: 28px; line-height: 28px; }
+  .check { min-height: 24px; }
+  .check input[type="checkbox"], .check input[type="radio"] { width: 16px; height: 16px; }
+  .diff-toggles .check, .media-meta .check, .suggestion-actions .check { min-height: 32px; }
+  input[type="radio"] { width: 18px; height: 18px; }
+  button.link, a.link { min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; justify-content: center; }
+  .outline-files .link { display: block; padding-block: 4px; }
+  button.small, .button.small, button.ghost { min-height: 32px; }
+  select { min-height: 32px; }
+  .hunk-row select { min-height: 0; height: 24px; }
+  .brand, .pr-title-row .back, .pr-meta > a, .home-side a, .account-menu a, .account-menu .link { min-height: 32px; display: inline-flex; align-items: center; }
+  .brand { min-width: 32px; justify-content: center; }
+  .comment-head a, .check-row a { min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; }
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]) { min-height: 32px; }
+  .meta-value .x { min-width: 24px; min-height: 24px; justify-content: center; }
+  /* Chapter segments keep their thin bar and get a 24 px band to tap. */
+  .chapter-bar { margin: 15px 0; }
+  .chapter-seg { top: -9px; height: 24px; padding: 9px 0; background-clip: content-box; }
+  .dot { width: 24px; height: 24px; background: radial-gradient(circle, var(--border) 5px, transparent 5.5px); }
+  .dot.active { background: radial-gradient(circle, var(--accent) 5px, transparent 5.5px); }
+  /* The divider is 24 px to grab; its line stays thin. */
+  .compare-handle { width: 24px; margin-left: -12px; background: none; box-shadow: none; }
+  .compare-handle::before { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 3px; margin-left: -1px; background: var(--accent); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4); }
+}
+@media (pointer: coarse) and (max-width: 560px) {
+  .line .ln + .ln, .line-probe .ln + .ln { width: 58px; }
+}

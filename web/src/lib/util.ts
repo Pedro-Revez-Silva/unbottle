@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { endView } from "./identity";
 
 // One EventSource for the app; server events invalidate exactly the queries they affect.
@@ -141,4 +141,23 @@ export function useMediaQuery(query: string) {
     return () => m.removeEventListener("change", on);
   }, [query]);
   return match;
+}
+
+// Shifts an absolutely positioned popover left until it fits on screen, again on resize
+// and rotation. Phone and foldable browsers zoom the whole page out when something sticks
+// out past the right edge, which also pushes the popover's own buttons out of reach.
+export function useKeepOnScreen(ref: RefObject<HTMLElement | null>, open = true) {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const fit = () => {
+      el.style.translate = "";
+      const r = el.getBoundingClientRect();
+      const over = r.right - (document.documentElement.clientWidth - 8);
+      if (over > 0) el.style.translate = `${-Math.min(over, Math.max(0, r.left - 8))}px 0`;
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [ref, open]);
 }

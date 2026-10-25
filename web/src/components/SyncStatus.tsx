@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { api, owns, type PR, type SyncJob, type SyncState } from "../lib/api";
-import { ago } from "../lib/util";
+import { ago, useKeepOnScreen } from "../lib/util";
 
 // Unbottle saves review work first and copies it to GitHub in the background. These views
 // say where a change is on that path, without implying it failed or was lost.
@@ -88,6 +88,8 @@ export function PRSyncIndicator({ pr, me }: { pr: PR; me: number }) {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLSpanElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
+  useKeepOnScreen(pop, open);
   useEffect(() => {
     if (!open) return;
     const down = (e: MouseEvent) => wrap.current && !wrap.current.contains(e.target as Node) && setOpen(false);
@@ -144,7 +146,7 @@ export function PRSyncIndicator({ pr, me }: { pr: PR; me: number }) {
         </span>
       )}
       {open && (
-        <div className="sync-pop" id="sync-popover" role="dialog" aria-label="GitHub sync">
+        <div ref={pop} className="sync-pop" id="sync-popover" role="dialog" aria-label="GitHub sync">
           <p className="muted small">
             Everything below is saved in Unbottle. GitHub's copy is updated in the background{detail ? ` (${detail})` : ""}. Merging and branch updates still go to GitHub directly.
           </p>

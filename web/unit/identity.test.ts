@@ -6,7 +6,7 @@ import { expect, mock, test } from "bun:test";
 const actions: string[] = [];
 const qc = { clear: () => actions.push("clear"), cancelQueries: () => actions.push("cancel"), invalidateQueries: () => actions.push("invalidate") };
 mock.module("@tanstack/react-query", () => ({ useQueryClient: () => qc }));
-mock.module("react", () => ({ useEffect: (f: () => unknown) => f(), useCallback: (f: unknown) => f, useRef: () => ({ current: null }), useState: () => [] }));
+mock.module("react", () => ({ useEffect: (f: () => unknown) => f(), useLayoutEffect: (f: () => unknown) => f(), useCallback: (f: unknown) => f, useRef: () => ({ current: null }), useState: () => [] }));
 
 class FakeEventSource {
   static last: FakeEventSource;

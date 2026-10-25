@@ -13,7 +13,7 @@ export function AppBar() {
         <span className="brand-mark" aria-hidden>
           U
         </span>
-        Unbottle
+        <span className="brand-name">Unbottle</span>
       </Link>
       <nav className="app-nav" aria-label="Main">
         <Link to="/" activeProps={{ className: "active" }} activeOptions={{ exact: true }}>

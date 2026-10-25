@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { api, owns, type Check, type Comment, type PR, type Status } from "../lib/api";
+import { useKeepOnScreen } from "../lib/util";
 
 // Merge-readiness in the header: reviewers, CI, blockers, and the review/merge actions.
 // canMerge: write access (merging, auto-merge and branch updates all need it).
@@ -117,9 +118,11 @@ function checkIcon(st: Status) {
 }
 
 function ChecksPopover({ checks, error }: { checks: Check[]; error?: string }) {
+  const pop = useRef<HTMLDivElement>(null);
+  useKeepOnScreen(pop);
   const sorted = [...checks].sort((a, b) => rank(a) - rank(b));
   return (
-    <div className="popover checks-pop" id="checks-popover" role="dialog" aria-label="Checks">
+    <div ref={pop} className="popover checks-pop" id="checks-popover" role="dialog" aria-label="Checks">
       {error && <p className="warn small">{error}</p>}
       {sorted.map((c, i) => (
         <div key={i} className="check-row">
@@ -139,6 +142,8 @@ const ok = (c: Check) => ["success", "neutral", "skipped"].includes(c.conclusion
 const rank = (c: Check) => (c.status !== "completed" ? 1 : ok(c) ? 2 : 0);
 
 function ReviewPopover({ pr, me, pending, onDone }: { pr: PR; me: number; pending: number; onDone: () => void }) {
+  const pop = useRef<HTMLDivElement>(null);
+  useKeepOnScreen(pop);
   const qc = useQueryClient();
   const [body, setBody] = useState("");
   const own = owns(me, pr.authorId);
@@ -153,7 +158,7 @@ function ReviewPopover({ pr, me, pending, onDone }: { pr: PR; me: number; pendin
     },
   });
   return (
-    <div className="popover review-pop" id="review-popover" role="dialog" aria-labelledby="review-pop-title">
+    <div ref={pop} className="popover review-pop" id="review-popover" role="dialog" aria-labelledby="review-pop-title">
       <strong id="review-pop-title">Finish your review</strong>
       <textarea rows={4} autoFocus aria-label="Review summary" placeholder="Summary (Markdown)" value={body} onChange={(e) => setBody(e.target.value)} />
       <label className="radio">
@@ -186,6 +191,8 @@ function ReviewPopover({ pr, me, pending, onDone }: { pr: PR; me: number; pendin
 }
 
 function MergePopover({ pr, st, onDone }: { pr: PR; st: Status; onDone: () => void }) {
+  const pop = useRef<HTMLDivElement>(null);
+  useKeepOnScreen(pop);
   const qc = useQueryClient();
   const [method, setMethod] = useState<"squash" | "merge" | "rebase">("squash");
   const [title, setTitle] = useState(`${pr.title} (#${pr.githubNumber})`);
@@ -205,7 +212,7 @@ function MergePopover({ pr, st, onDone }: { pr: PR; st: Status; onDone: () => vo
   const am = st.autoMerge;
   const behind = st.merge?.mergeableState === "behind";
   return (
-    <div className="popover merge-pop" id="merge-popover" role="dialog" aria-label="Merge">
+    <div ref={pop} className="popover merge-pop" id="merge-popover" role="dialog" aria-label="Merge">
       {st.blockers.length > 0 ? (
         <ul className="blockers">
           {st.blockers.map((b) => (
