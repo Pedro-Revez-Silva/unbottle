@@ -32,14 +32,21 @@ Usage:
   unbottle pr comment <id> -body B [-file F -line N] [-reply-to C] [-pending]
   unbottle pr review <id> -approve | -request-changes | -comment [-body B]
   unbottle pr status <id>                       reviews, checks and merge blockers
-  unbottle pr merge <id> [-method squash|merge|rebase] [-auto | -disable-auto]
+  unbottle pr merge <id> [-method squash|merge|rebase|fast-forward] [-auto | -disable-auto]
+                                                (merges exactly the head shown by pr status)
   unbottle pr propose-walkthrough <id> <file.json>  propose a reading order ({"rationale":..., "sections":[{"title","body","hunks":[ids]}]})
   unbottle media add <id> <file>... [-title T] [-group G] [-commit SHA]   upload videos, images or HTML
   unbottle media add -repo R -branch B|-github-pr N [-commit SHA] [-group G] <file>...   from CI
   unbottle diagram add <id> <steps.json>        add an animated diagram ({"title":..., "steps":[...]})
   unbottle repo add <owner/repo | url | path>
   unbottle repo create <name>                    (a repository hosted by Unbottle)
-  unbottle repo push <name> [branch...]          (copy branches into it; default: current)
+  unbottle repo push <name> [branch...]          (copy branches into it as a bundle; default: current)
+  unbottle repo info <name>                      default branch, permission, protection, clone URL
+  unbottle repo clone <name> [dir]               git clone over HTTP with this CLI as credential helper
+  unbottle repo ls <name> [path] [-rev R]        list a directory at a branch, tag or commit
+  unbottle repo cat <name> <path> [-rev R]       print a file
+  unbottle repo log <name> [path] [-rev R] [-n N]  commit history
+  unbottle auth git-credential get               Git credential helper (used by repo clone)
   unbottle auth login | logout | status         sign in through your browser (company account or GitHub)
   unbottle mcp                                  MCP server URL and client config for agents
 
@@ -97,6 +104,18 @@ func main() {
 		err = repoPush(args)
 	case "auth login":
 		err = authLogin(args)
+	case "repo info":
+		err = repoInfo(args)
+	case "repo clone":
+		err = repoClone(args)
+	case "repo ls":
+		err = repoLs(args)
+	case "repo cat":
+		err = repoCat(args)
+	case "repo log":
+		err = repoLog(args)
+	case "auth git-credential":
+		err = gitCredential(args)
 	case "auth logout":
 		err = authLogout()
 	case "auth status":
@@ -112,7 +131,9 @@ func main() {
 }
 
 type repo struct {
+	ID          int64  `json:"id"`
 	Name        string `json:"name"`
+	Native      bool   `json:"native"`
 	Source      string `json:"source"`
 	GitHubOwner string `json:"githubOwner"`
 	GitHubRepo  string `json:"githubRepo"`
@@ -150,10 +171,11 @@ func prCreate(args []string) error {
 	if err != nil {
 		return err
 	}
-	// The server reads from GitHub, so the branch must be pushed and up to date.
+	// The server reads the branch from GitHub, or from its own copy for a hosted
+	// repository, so it must be pushed and up to date.
 	local, _ := git("rev-parse", "HEAD")
 	remote, err := git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch)
-	if r.GitHubOwner != "" && (err != nil || remote != local) {
+	if (r.GitHubOwner != "" || r.Native) && (err != nil || remote != local) {
 		return fmt.Errorf("branch %s isn't pushed (or is behind); run: git push -u origin %s", branch, branch)
 	}
 	if *baseRef == "" {
@@ -197,6 +219,15 @@ func findRepo() (repo, error) {
 	remote, _ := git("remote", "get-url", "origin")
 	owner, name := parseRemote(remote)
 	top, _ := git("rev-parse", "--show-toplevel")
+	if id, ok := nativeRemoteID(remote, base); ok {
+		// A clone of a repository hosted by this server (unbottle repo clone): its stable ID.
+		for _, r := range repos {
+			if r.ID == id && r.Native {
+				return r, nil
+			}
+		}
+		return repo{}, fmt.Errorf("origin is repository %d on %s, which you can't see in this workspace", id, base)
+	}
 	for _, r := range repos {
 		if owner != "" && strings.EqualFold(r.GitHubOwner, owner) && strings.EqualFold(r.GitHubRepo, name) {
 			return r, nil
@@ -210,6 +241,31 @@ func findRepo() (repo, error) {
 		hint = owner + "/" + name
 	}
 	return repo{}, fmt.Errorf("this repository isn't registered in Unbottle; run: unbottle repo add %s", hint)
+}
+
+// nativeRemoteID recognises this server's Git URL for a hosted repository,
+// <base>/git/<id>.git (or without .git): same scheme, host and port as the configured
+// server, exactly that path, a canonical numeric ID, and no query or fragment. Any
+// other host, or a look-alike path, is not matched.
+func nativeRemoteID(remote, server string) (int64, bool) {
+	r, err := url.Parse(strings.TrimSpace(remote))
+	if err != nil || r.RawQuery != "" || r.Fragment != "" || r.Opaque != "" {
+		return 0, false
+	}
+	b, err := url.Parse(server)
+	if err != nil || b.Host == "" || !strings.EqualFold(r.Scheme, b.Scheme) || !strings.EqualFold(r.Host, b.Host) {
+		return 0, false
+	}
+	seg, ok := strings.CutPrefix(r.Path, strings.TrimRight(b.Path, "/")+"/git/")
+	if !ok {
+		return 0, false
+	}
+	seg = strings.TrimSuffix(strings.TrimSuffix(seg, "/"), ".git")
+	if seg == "" || seg[0] == '0' || len(seg) > 18 || strings.Trim(seg, "0123456789") != "" {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(seg, 10, 64)
+	return id, err == nil && id > 0
 }
 
 func parseRemote(u string) (string, string) {
@@ -494,7 +550,7 @@ func prMerge(args []string) error {
 		return err
 	}
 	fs := flag.NewFlagSet("pr merge", flag.ExitOnError)
-	method := fs.String("method", "squash", "squash | merge | rebase")
+	method := fs.String("method", "squash", "squash | merge | rebase (GitHub) | fast-forward (hosted by Unbottle)")
 	auto := fs.Bool("auto", false, "let GitHub merge once requirements pass")
 	noAuto := fs.Bool("disable-auto", false, "turn auto-merge off")
 	fs.Parse(rest)
@@ -514,10 +570,18 @@ func prMerge(args []string) error {
 		}
 		return nil
 	}
+	// Merge exactly the head this command saw: if someone pushes meanwhile, the server
+	// refuses instead of merging unreviewed commits.
+	var cur struct {
+		HeadSHA string `json:"headSha"`
+	}
+	if err := call("GET", "/api/prs/"+id, nil, &cur); err != nil {
+		return err
+	}
 	var out struct {
 		SHA string `json:"sha"`
 	}
-	if err := call("POST", "/api/prs/"+id+"/merge", map[string]string{"method": *method}, &out); err != nil {
+	if err := call("POST", "/api/prs/"+id+"/merge", map[string]string{"method": *method, "expectedHeadSha": cur.HeadSHA}, &out); err != nil {
 		return err
 	}
 	fmt.Printf("Merged as %s\n", out.SHA)

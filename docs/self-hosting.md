@@ -19,8 +19,9 @@ All settings are environment variables, listed in the [README's configuration ta
 - A DNS name for Unbottle (for example `unbottle.example.com`) pointing at the host, with ports 80 and 443 open for the reverse proxy.
 - A separate WorkOS project/environment for Unbottle, an AuthKit application and
   an organization for each tenant. Begin provider verification in staging.
-- A GitHub account that can register an OAuth App for basic account-proxy mode.
+- For GitHub integration, a GitHub account that can register an OAuth App for basic account-proxy mode.
   A GitHub App and organization installation are optional advanced configuration.
+  Hosted repositories work without either connection; see [repository hosting](repository-hosting.md).
 
 ## 2. Configure and start
 
@@ -46,7 +47,7 @@ Complete `deploy/.env` before starting the hosted service:
 - Set `UNBOTTLE_WORKOS_TENANTS`, for example `company=org_YOUR_ORGANIZATION_ID`.
   Use the actual organization from this environment. Removing a binding disables
   that tenant; changing a slug's organization is not an automatic migration.
-- Configure GitHub in [step 3](#3-connect-github), then set its OAuth credentials.
+- If using GitHub, configure it in [step 3](#3-connect-github), then set its OAuth credentials.
   They are separate from WorkOS; basic mode needs no bot or installation key.
 - Set a strong random `UNBOTTLE_S3_SECRET_KEY`, also used as MinIO's root password.
   Keep object storage and its console private.
@@ -96,6 +97,13 @@ unbottle.example.com {
 Then run `sudo systemctl reload caddy`. Caddy obtains and renews a Let's Encrypt certificate automatically. If you use another proxy, disable response buffering for `/api/events`, allow large request bodies on `/api/prs/*/media`, and pass the `Host` header through. Unbottle accepts an incoming `X-Request-Id` and echoes it, so proxy and Unbottle logs can be correlated.
 
 Unbottle sets the `Secure` flag on cookies when `UNBOTTLE_PUBLIC_URL` starts with `https://`, so always reach it through the proxy once it is set up.
+
+Native repositories serve authenticated Git smart HTTP under `/git/` by default
+(`UNBOTTLE_GIT_HTTP=on`). Route that path to the same server and preserve
+`Authorization`. Git uses revocable Unbottle API tokens, not browser cookies or
+GitHub tokens. Proxy/tunnel body and request-duration limits may be lower than
+the server's 512 MiB incoming-pack and 30-minute request limits. SSH Git is not
+implemented. See [hosting, branch protection and native merges](repository-hosting.md).
 
 ## 3. Connect GitHub
 

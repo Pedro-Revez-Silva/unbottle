@@ -141,6 +141,13 @@ func run() error {
 	if srv.PullInterval, err = duration("UNBOTTLE_SYNC_PULL_INTERVAL", api.DefaultPullInterval); err != nil {
 		return err
 	}
+	switch v := strings.ToLower(os.Getenv("UNBOTTLE_GIT_HTTP")); v {
+	case "", "on", "1", "true":
+	case "off", "0", "false":
+		srv.GitHTTPDisabled = true
+	default:
+		return fmt.Errorf("UNBOTTLE_GIT_HTTP must be on or off, not %q", v)
+	}
 	if srv.PullInterval == 0 {
 		srv.PullInterval = -1 // explicitly disabled: webhooks and manual sync only
 	}
@@ -230,6 +237,9 @@ func run() error {
 		mux.Handle("/webhooks/", routes)
 		mux.Handle("/auth/", routes)
 		mux.Handle("/mcp", routes)
+		if !srv.GitHTTPDisabled {
+			mux.Handle("/git/", routes)
+		}
 		mux.Handle("/", spa(env("UNBOTTLE_WEB_DIR", "./web/dist")))
 	}
 
@@ -640,5 +650,5 @@ func spa(dir string) http.Handler {
 // stream would drown it out.
 func logPath(p string) bool {
 	return p != "/api/events" && (strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/webhooks/") ||
-		strings.HasPrefix(p, "/auth/") || strings.HasPrefix(p, "/setup") || p == "/mcp")
+		strings.HasPrefix(p, "/auth/") || strings.HasPrefix(p, "/setup") || strings.HasPrefix(p, "/git/") || p == "/mcp")
 }

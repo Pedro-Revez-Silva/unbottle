@@ -32,8 +32,8 @@ in [testing.md](testing.md); remaining acceptance work is in [backlog.md](backlo
   may choose attributed bot copies, which never cast GitHub approval verdicts.
 - Sessions are stored server-side; the cookie holds only a random ID. User tokens
   are encrypted at rest. Expiring GitHub App tokens are refreshed automatically.
-- Background work (fetching, webhooks, imports) uses a GitHub App installation
-  token, or a configured service token.
+- Background reads use a configured GitHub App/service account, or the member who
+  explicitly connected the repository in OAuth-only mode, with access rechecked.
 - CLI and agents use `unbottle auth login` (browser hand-off to a loopback
   port) or a tenant-bound, expiring API token created in the UI for CI.
 - Cookie-authenticated writes require CSRF protection. OAuth state is bound to
@@ -146,7 +146,8 @@ repository hosting and additional versioning backends. See
 acceptance work.
 
 Implemented platform foundations now include native repository grants, bundle-fed
-hosted repositories, attributed bot transport, audit export/retention and encrypted
+hosted repositories, authenticated Git smart HTTP, protected native merges,
+attributed bot transport, audit export/retention and encrypted
 backup tooling. Their limits and live acceptance gates are documented in
 [repository-permissions.md](repository-permissions.md),
 [audit-operations.md](audit-operations.md) and [recovery-operations.md](recovery-operations.md).

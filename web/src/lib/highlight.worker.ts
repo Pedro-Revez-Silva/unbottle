@@ -65,6 +65,13 @@ self.onmessage = async (e: MessageEvent<Req>) => {
       }
     });
     const out: Token[][] = new Array(lines.length);
+    // A plain file (no diff sides) is one block, tokenized once.
+    if (lines.every((l) => l.k === " ")) {
+      const tok = lines.length ? tokenize(h, lang, lines.map((l) => l.t).join("\n")) : [];
+      lines.forEach((l, i) => (out[i] = tok[i] ?? [{ t: l.t }]));
+      (self as unknown as Worker).postMessage({ id, tokens: out } satisfies Res);
+      return;
+    }
     const oldTok = oldText.length ? tokenize(h, lang, oldText.join("\n")) : [];
     const newTok = newText.length ? tokenize(h, lang, newText.join("\n")) : [];
     oldIdx.forEach((li, j) => (out[li] = oldTok[j] ?? [{ t: lines[li].t }]));

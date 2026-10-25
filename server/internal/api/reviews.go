@@ -262,6 +262,8 @@ type Status struct {
 	// branch protection) only see them once synced; they don't block merging here.
 	SyncPending int `json:"syncPending"`
 	SyncBlocked int `json:"syncBlocked"`
+	// Native is the merge readiness of a PR in a repository hosted by Unbottle.
+	Native *nativeStatus `json:"native,omitempty"`
 }
 
 type ReviewerState struct {
@@ -347,7 +349,7 @@ func (s *Server) status(ctx context.Context, p PR, repo Repo) (Status, error) {
 			st.Changes++
 		}
 	}
-	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM comments WHERE pr_id=? AND parent_id=0 AND resolved=0 AND pending=0 AND file_path<>''`, p.ID).Scan(&st.Unresolved)
+	s.DB.QueryRowContext(ctx, unresolvedThreadsSQL, p.ID).Scan(&st.Unresolved)
 	s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE state IN ('queued','running')), COUNT(*) FILTER (WHERE state='blocked') FROM sync_jobs WHERE pr_id=?`, p.ID).
 		Scan(&st.SyncPending, &st.SyncBlocked)
 
@@ -400,7 +402,7 @@ func (s *Server) status(ctx context.Context, p PR, repo Repo) (Status, error) {
 	switch {
 	case p.State != "open":
 		st.Blockers = append(st.Blockers, "PR is "+p.State)
-	case p.GitHubNumber == 0:
+	case p.GitHubNumber == 0 && !repo.Native:
 		st.Blockers = append(st.Blockers, "not opened on GitHub yet")
 	case st.Merge == nil && st.MergeErr != "":
 		st.Blockers = append(st.Blockers, "merge state unavailable: "+st.MergeErr)
@@ -423,6 +425,22 @@ func (s *Server) status(ctx context.Context, p PR, repo Repo) (Status, error) {
 		if m.HeadSHA != "" && m.HeadSHA != p.HeadSHA {
 			st.Blockers = append(st.Blockers, "GitHub has newer commits; refresh first")
 		}
+	}
+	if repo.Native {
+		// Unbottle executes the merge: its own readiness and the viewer's write access decide.
+		ns, err := s.nativeStatusFor(ctx, p, repo)
+		if err != nil {
+			return st, err
+		}
+		level, _ := s.permission(ctx, repo)
+		for _, b := range ns.Blockers {
+			if !strings.Contains(strings.Join(st.Blockers, "\n"), b) {
+				st.Blockers = append(st.Blockers, b)
+			}
+		}
+		st.Native = &ns
+		st.CanMerge = ns.CanMerge && level >= permWrite
+		return st, nil
 	}
 	// GitHub is the authority (branch protection); we only refuse what would certainly fail.
 	st.CanMerge = p.State == "open" && p.GitHubNumber > 0 && st.Merge != nil && st.Merge.MergeableState != "dirty" &&
@@ -447,13 +465,15 @@ func (s *Server) mergePR(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	var in struct {
-		Method  string `json:"method"` // merge | squash | rebase
-		Title   string `json:"title"`
-		Message string `json:"message"`
-	}
+	var in mergeIn // method: merge | squash | rebase (GitHub); merge | squash | fast-forward (native)
 	if err := decode(r, &in); err != nil {
 		return err
+	}
+	if repo.Native {
+		return withReason(s.mergeNative(w, r, p, repo, in))
+	}
+	if in.ExpectedHeadSHA != "" && in.ExpectedHeadSHA != p.HeadSHA {
+		return errReason(409, "head_changed", map[string]any{"expected": in.ExpectedHeadSHA, "actual": p.HeadSHA}, "the PR head moved to %.12s; review it before merging", p.HeadSHA)
 	}
 	if in.Method == "" {
 		in.Method = "squash"

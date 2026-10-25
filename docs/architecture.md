@@ -5,9 +5,10 @@ must remain usable when GitHub is slow, rate limited, or unavailable. GitHub is
 initially the code host and an external copy of selected review records. Its
 availability must not determine whether Unbottle can save a comment or review.
 
-The longer-term direction includes repository management, cloning and pushing,
-merging, and review without a GitHub dependency. Support for another versioning
-system is a later capability; the current implementation continues to use Git.
+The product has three phases: a better pull-request review experience, a Git
+repository platform with GitHub integration, and a centralized versioning model
+for continuous work by humans and agents. The current implementation uses Git;
+phase three does not yet select or implement a replacement storage engine.
 
 This document defines the intended contract and stages. The implemented surface,
 configuration, and remaining limits belong in the README, testing guide, and
@@ -188,26 +189,87 @@ divergence visible to users.
 
 ## Stages toward an independent platform
 
-1. **Durable reviews.** Local saves, recoverable outgoing work, periodic incoming
-   reconciliation, persistent access decisions, and sync feedback shared by the
-   web UI, CLI, and MCP tools.
-2. **Tenant security before internal use.** WorkOS identity and membership,
-   explicit GitHub account linking, locally enforced repository grants,
-   revocation, tenant isolation, and migration of existing data. Later extend
-   administration with independent repository roles and import/export so GitHub
-   can become an optional permission and migration source.
-3. **Repository hosting.** Authenticated clone, fetch and push; repository
-   creation; protected branches; hooks; merge execution; and reliable outward
-   code mirrors. Define storage, backup, and operational requirements before
-   enabling hosted writes.
-4. **Additional versioning backends.** Keep review discussions and walkthroughs
-   addressable independently of GitHub. Introduce a backend interface around
-   concrete needs such as immutable revision identity, change enumeration,
-   ancestry, content retrieval, and applying changes. Git SHA fields remain
-   appropriate for the current Git backend; avoid inventing another system's
-   semantics before a specific backend is selected and tested.
+### Phase one: the review experience
 
-Each stage needs a complete human and agent workflow, permissions, failure
+Unbottle owns the PR review record and offers fast diffs, walkthroughs,
+attachments, discussions and agent interfaces. Local saves, recoverable outgoing
+work, periodic reconciliation and sync feedback make reviewing independent of
+GitHub availability within the configured access leases. This phase is built;
+automated synthetic coverage does not replace live, manual trial acceptance.
+
+Tenant isolation, WorkOS identity, account linking, revocation, audit and
+repository permissions are foundations for every phase, not a later optional
+stage. Deployments still need the live-provider and recovery acceptance gates.
+
+### Phase two: the Git repository platform
+
+Developers should be able to do their normal repository work from Unbottle:
+create and administer repositories, browse files and history, clone, fetch,
+push, manage branches and access, review, protect integration targets and merge.
+Unbottle-hosted repositories must work without a GitHub account. GitHub-linked
+repositories retain an explicit source-of-truth policy; adding hosting must not
+silently turn a GitHub mirror into a separately writable copy.
+
+The first hosting milestone is code/history browsing, authenticated Git smart
+HTTP, native branch administration and protected native PR merges. It is not a
+claim of complete GitHub feature parity. The backlog records the implementation
+and acceptance state of each part.
+
+GitHub remains an integration and a community surface. Subsequent phase-two
+work includes maintaining external repository copies, repository metadata,
+stars and relevant community interactions from Unbottle. Issues and project
+management need an explicit supported scope rather than an implicit promise to
+reproduce all GitHub features. Permissions, source authority, divergence and
+transport identities must remain visible and audited.
+
+Repository identity belongs to Unbottle. Revision responses identify the
+versioning backend explicitly; a Git object ID describes a Git revision, not
+the permanent identity of a review or logical change. Existing GitHub mappings,
+comments, walkthroughs and review anchors must survive later migration.
+
+### Phase three: continuous, centralized versioning
+
+The intended workflow coordinates concurrent humans and agents through an
+authoritative service. Clients request the content they need and save work
+without requiring a manual stage/commit/push cycle. Isolated and explicitly
+shared workspaces provide a live view of work and deliberate dependencies on
+other changes. Streaming updates do not automatically inject unfinished edits
+into every other agent's working state.
+
+Separate these concepts:
+
+- **Workspace:** an evolving view of repository content and selected changes.
+- **Logical change:** a stable intent and discussion identity, with successive
+  revisions and dependencies, independent of branch names.
+- **Revision:** immutable content and ancestry. An acknowledged save is already
+  durable even when the revision is private, speculative or rejected.
+- **Candidate:** an immutable combination of changes chosen for integration.
+- **Evidence:** checks, approvals and policy decisions attached to the exact
+  candidate, including relevant configuration and dependencies.
+- **Release:** an authorized promotion of a candidate and an artifact built
+  from that content, with provenance and a recoverable previous release.
+
+New edits may arrive while a candidate is being validated. They create new
+revisions; they must not change the candidate or inherit unrelated successful
+checks. Individually passing changes do not prove their combination works.
+Integration must validate combined content and account for semantic dependencies,
+not only edits that touch the same file. Concurrent writes and promotion require
+expected-version checks rather than silently accepting the last writer.
+
+Promotion changes acceptance and deployment eligibility, not whether acknowledged
+work was saved. Repository policy decides the necessary checks and human or
+agent approvals. Recorded evidence provides bounded confidence, not a proof of
+arbitrary program correctness. Retention of abandoned work is a separate,
+explicit policy from acceptance and backups.
+
+The storage engine and client protocol remain design work. Evaluate concrete
+backends against these capabilities before choosing one. A Git compatibility
+layer can import history and export accepted work without defining the native
+workflow. This direction is informed by
+[Anthropic's Scion discussion](https://www.anthropic.com/engineering/redesigning-source-control);
+Unbottle does not claim to implement Scion or provide its scale characteristics.
+
+Every phase needs a complete human and agent workflow, permissions, failure
 recovery, and migration tests. A thin adapter around a remote API is insufficient
 if local work still depends on that API being available.
 

@@ -46,6 +46,9 @@ type Server struct {
 	// reconciled from GitHub besides webhooks (DefaultPullInterval when zero; <0 disables).
 	AccessGrace  time.Duration
 	PullInterval time.Duration
+	// GitHTTPDisabled turns off Git smart HTTP (clone, fetch, push) for repositories hosted
+	// by Unbottle; clone URLs are then not advertised.
+	GitHTTPDisabled bool
 
 	mirrors sync.Map // repo name -> *gitx.Mirror
 	checks  checksCache
@@ -64,6 +67,9 @@ type Server struct {
 	degraded      map[int64]degradedAccess
 	viewedPulls   sync.Map // "pr:user" -> time.Time of the last pull of GitHub's viewed files
 	repoChecked   sync.Map // repo ID -> time.Time its GitHub identity was last confirmed
+	reach         reachCache
+	refLock       refLocks
+	gitSlots      chan struct{}
 }
 
 // Routes returns the full HTTP surface. Everything under /api, /media and /mcp requires a
@@ -106,6 +112,24 @@ func (s *Server) Routes() http.Handler {
 	h("POST /api/repos", s.addRepo)
 	h("POST /api/repos/{repo}/fetch", s.fetchRepo)
 	h("GET /api/repos/{repo}/branches", s.listBranches)
+	// Repository browsing and administration answer errors with a machine-readable reason.
+	hr := func(pattern string, fn func(w http.ResponseWriter, r *http.Request) error) {
+		h(pattern, func(w http.ResponseWriter, r *http.Request) error { return withReason(fn(w, r)) })
+	}
+	hr("GET /api/repos/{repo}", s.getRepo)
+	hr("PATCH /api/repos/{repo}", s.patchRepo)
+	hr("GET /api/repos/{repo}/refs", s.getRefs)
+	hr("GET /api/repos/{repo}/resolve", s.resolveRev)
+	hr("GET /api/repos/{repo}/tree", s.getTree)
+	hr("GET /api/repos/{repo}/blob", s.getBlob)
+	hr("GET /api/repos/{repo}/raw", s.getRaw)
+	hr("GET /api/repos/{repo}/history", s.getHistory)
+	hr("POST /api/repos/{repo}/branches", s.createBranch)
+	hr("DELETE /api/repos/{repo}/branches/{branch...}", s.deleteBranch)
+	hr("GET /api/repos/{repo}/protections", s.listProtections)
+	hr("POST /api/repos/{repo}/protections", s.createProtection)
+	hr("PUT /api/repos/{repo}/protections/{pid}", s.updateProtection)
+	hr("DELETE /api/repos/{repo}/protections/{pid}", s.deleteProtection)
 	h("POST /api/repos/{repo}/import", s.importGitHub)
 	h("POST /api/repos/native", s.createNativeRepo)
 	h("POST /api/repos/{repo}/bundle", s.uploadBundle)
@@ -186,6 +210,8 @@ func (s *Server) Routes() http.Handler {
 	root.HandleFunc("POST /auth/logout", s.logout)
 	root.HandleFunc("POST /webhooks/workos", s.Auth.WorkOSWebhook)
 	root.Handle("/webhooks/github", mux)
+	// Git smart HTTP authenticates with API tokens itself; cookies and CSRF don't apply.
+	root.Handle("/git/", s.gitHandler())
 	root.Handle("/", s.requireUser(mux))
 	return root
 }
@@ -324,12 +350,21 @@ func BotFromApp(app *gh.App, apiURL string) func(context.Context, string, string
 type httpError struct {
 	code int
 	msg  string
+	// reason is a machine-readable code for clients; extra adds fields to the error body.
+	reason string
+	extra  map[string]any
 }
 
 func (e *httpError) Error() string { return e.msg }
 
 func errf(code int, format string, a ...any) error {
-	return &httpError{code, fmt.Sprintf(format, a...)}
+	return &httpError{code: code, msg: fmt.Sprintf(format, a...)}
+}
+
+// errReason is errf with a machine-readable reason (and optional extra fields) in the
+// error body, for the repository routes documented with reasons.
+func errReason(code int, reason string, extra map[string]any, format string, a ...any) error {
+	return &httpError{code: code, msg: fmt.Sprintf(format, a...), reason: reason, extra: extra}
 }
 
 func writeErr(w http.ResponseWriter, r *http.Request, err error) {
@@ -337,6 +372,14 @@ func writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	code := http.StatusInternalServerError
 	msg := err.Error()
 	switch {
+	case errors.As(err, &he) && he.reason != "":
+		body := map[string]any{}
+		for k, v := range he.extra {
+			body[k] = v
+		}
+		body["error"], body["reason"] = he.msg, he.reason
+		writeJSON(w, he.code, body)
+		return
 	case errors.As(err, &he):
 		code, msg = he.code, he.msg
 	case errors.Is(err, sql.ErrNoRows):

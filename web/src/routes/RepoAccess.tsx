@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useState } from "react";
 import { AppBar } from "../components/AppBar";
+import { RepoTabs } from "./Repo";
 import { ApiError, api, getCSRF, type RepoAccess, type RepoGrant, type RepoPermission, type WorkspaceMember } from "../lib/api";
 
 // Repository access settings: who decides access (GitHub or Unbottle), Unbottle's grants,
@@ -19,6 +20,7 @@ export function RepoAccessPage() {
           <Link to="/">← Home</Link>
         </p>
         <h1>{name} · access</h1>
+        <RepoTabs name={name} tab="access" />
         {access.isLoading && <span className="spinner" aria-label="Loading" />}
         {access.error && (
           <div className="empty-card" role="alert">
@@ -331,8 +333,12 @@ function BundleUpload({ name }: { name: string }) {
     <section className="mt">
       <h2>Import branches</h2>
       <p className="muted small">
-        Create a bundle in your checkout with <code>git bundle create {name}.bundle main my-branch</code> (or run <code>unbottle repo push</code>) and
-        upload it. Branches are replaced like a forced push; open PRs pick up new commits.
+        Push with Git to the clone URL on the{" "}
+        <Link to="/repos/$name" params={{ name }}>
+          Code
+        </Link>{" "}
+        tab, or create a bundle in your checkout with <code>git bundle create {name}.bundle main my-branch</code> (or run <code>unbottle repo push</code>) and
+        upload it. Each branch is updated like a Git push: protection rules apply and branches that moved elsewhere are refused; open PRs pick up new commits.
       </p>
       <form
         className="row"

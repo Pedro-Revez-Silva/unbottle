@@ -477,7 +477,9 @@ func (s *Server) createNativeRepo(w http.ResponseWriter, r *http.Request) error 
 const MaxBundleBytes = 512 << 20
 
 // uploadBundle imports branches into an Unbottle-hosted repository from a git bundle
-// (git bundle create FILE BRANCH...). It needs write access and refreshes open PRs.
+// (git bundle create FILE BRANCH...). It needs write access. The branches are applied as
+// one atomic ref update under the same branch protection as a Git push; a branch that
+// would lose commits needs force=1, and expect=<branch>:<sha> pins a branch's old value.
 func (s *Server) uploadBundle(w http.ResponseWriter, r *http.Request) error {
 	repo, p, err := s.accessRepo(r)
 	if err != nil {
@@ -490,6 +492,16 @@ func (s *Server) uploadBundle(w http.ResponseWriter, r *http.Request) error {
 		return errf(409, "%s gets its branches from %s; bundles are only for repositories hosted by Unbottle", repo.Name, repoLabel(repo))
 	}
 	ctx := r.Context()
+	q := r.URL.Query()
+	force := q.Get("force") == "1" || q.Get("force") == "true"
+	expect := map[string]string{}
+	for _, e := range q["expect"] {
+		b, sha, ok := strings.Cut(e, ":")
+		if !ok || !gitx.IsSHA(sha) || !validRefName(ctx, "refs/heads/", b) {
+			return errReason(400, "invalid_input", nil, "expect must be <branch>:<40-hex sha>")
+		}
+		expect[b] = sha
+	}
 	m, err := s.mirror(repo)
 	if err != nil {
 		return err
@@ -503,8 +515,8 @@ func (s *Server) uploadBundle(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer os.Remove(f.Name())
+	defer f.Close()
 	n, err := io.Copy(f, http.MaxBytesReader(w, r.Body, MaxBundleBytes))
-	f.Close()
 	if err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
@@ -515,11 +527,13 @@ func (s *Server) uploadBundle(w http.ResponseWriter, r *http.Request) error {
 	if n == 0 {
 		return errf(400, "empty bundle")
 	}
-	heads, err := m.FetchBundle(ctx, f.Name())
-	if err != nil {
-		return errf(400, "%v", err)
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
 	}
-	s.DB.ExecContext(ctx, `UPDATE repos SET last_fetched=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, repo.ID)
+	heads, err := s.importBundle(ctx, repo, m, f, force, expect)
+	if err != nil {
+		return err
+	}
 	s.audit(ctx, "repo.bundle_imported", fmt.Sprintf("repo:%d", repo.ID), map[string]any{"branches": heads, "bytes": n})
 	refreshed := 0
 	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM prs WHERE repo_id=? AND state='open'`, repo.ID)

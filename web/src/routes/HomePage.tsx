@@ -297,7 +297,9 @@ function Repos({ github, picking, setPicking }: { github: boolean; picking: bool
           {repos.data.map((r) => (
             <li key={r.id}>
               <div className="repo-name">
-                <strong>{r.name}</strong>
+                <Link to="/repos/$name" params={{ name: r.name }} className="repo-link" title="Browse code, history and branches">
+                  <strong>{r.name}</strong>
+                </Link>
                 {r.githubOwner && <span className="muted small"> · {r.githubOwner}/{r.githubRepo}</span>}
                 {r.native && <span className="tag" title="Hosted by Unbottle; access granted here">hosted</span>}
                 {!r.native && r.authority === "local" && <span className="tag" title="Access granted in Unbottle, not by GitHub permissions">Unbottle access</span>}
@@ -516,7 +518,7 @@ export function NewPRPage() {
       <h1>Open a pull request</h1>
       <p className="muted">
         {repoInfo?.native
-          ? "Import your branch on the repository's Access page first (a git bundle, or unbottle repo push). "
+          ? "Import your branch on the repository's Access page first (a git bundle, or unbottle repo push), or push it with Git to the clone URL on the repository's page. "
           : repoInfo?.githubOwner
             ? `Push your branch to GitHub first.${canPublish ? " Unbottle can open the GitHub PR for you." : ""} `
             : "Push your branch first. "}
@@ -552,8 +554,12 @@ export function NewPRPage() {
               ) : repoInfo?.native ? (
                 <>
                   {repo} has no branch to merge yet.{" "}
+                  <Link to="/repos/$name" params={{ name: repo }}>
+                    Push one with Git
+                  </Link>{" "}
+                  or{" "}
                   <Link to="/repos/$name/access" params={{ name: repo }}>
-                    Import branches
+                    import branches
                   </Link>
                 </>
               ) : (

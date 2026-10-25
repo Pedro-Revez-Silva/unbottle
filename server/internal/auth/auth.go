@@ -96,6 +96,8 @@ type Identity struct {
 	GHStale bool
 	// SessionHash identifies the browser session ("" for tokens and dev mode).
 	SessionHash string
+	// TokenHash identifies the API token a request authenticated with ("" otherwise).
+	TokenHash string
 	// IdentityVerifiedAt is when WorkOS last confirmed the session and membership.
 	// IdentityDegraded: that confirmation is older than the recheck interval because WorkOS
 	// couldn't be reached; it is honoured only within the identity lease.
@@ -438,9 +440,13 @@ func (s *Service) fromAPIToken(ctx context.Context, tok string) (*Identity, erro
 	if !strings.HasPrefix(tok, tokenPrefix) {
 		return nil, ErrUnauthenticated
 	}
+	return s.fromTokenHash(ctx, hash(tok))
+}
+
+func (s *Service) fromTokenHash(ctx context.Context, h string) (*Identity, error) {
 	var uid, tid, tenantID int64
 	var exp string
-	if err := s.DB.QueryRowContext(ctx, `SELECT id, user_id, tenant_id, expires_at FROM api_tokens WHERE hash=?`, hash(tok)).Scan(&tid, &uid, &tenantID, &exp); err != nil {
+	if err := s.DB.QueryRowContext(ctx, `SELECT id, user_id, tenant_id, expires_at FROM api_tokens WHERE hash=?`, h).Scan(&tid, &uid, &tenantID, &exp); err != nil {
 		return nil, ErrUnauthenticated
 	}
 	expiry := parseTS(exp)
@@ -457,8 +463,98 @@ func (s *Service) fromAPIToken(ctx context.Context, tok string) (*Identity, erro
 		return nil, err
 	}
 	id.Bearer = true
+	id.TokenHash = h
 	id.TokenExpiresAt = expiry
 	return id, nil
+}
+
+// Querier is the part of *sql.DB and *sql.Tx that StillActive needs.
+type Querier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// StillActive re-checks, inside the caller's transaction, that the credential behind id
+// (its browser session or API token), the user and their membership of id's tenant are
+// still active. A write that took long (a large push) calls it immediately before
+// changing anything, in the same write transaction, so a revocation committed meanwhile
+// wins. Dev mode has nothing to revoke.
+func (s *Service) StillActive(ctx context.Context, q Querier, id *Identity) bool {
+	if s.mode() == ModeDev {
+		return true
+	}
+	if id == nil || id.User.ID == 0 {
+		return false
+	}
+	now := ts(s.now())
+	var n int
+	// As in identity: the account must be active; WorkOS mode also needs an active
+	// membership (the GitHub-compatibility tenant has no membership records of its own).
+	q.QueryRowContext(ctx, `SELECT COUNT(*) FROM users u JOIN tenants t ON t.id=? WHERE u.id=? AND u.status='active' AND t.status='active'`, id.Tenant.ID, id.User.ID).Scan(&n)
+	if n == 0 {
+		return false
+	}
+	if s.mode() == ModeWorkOS {
+		// The membership must be active and its last WorkOS verification within the
+		// recheck interval or, while WorkOS can't be reached, the identity lease (the
+		// same bound requests get; see requireMembership).
+		var at int64
+		if q.QueryRowContext(ctx, `SELECT verified_at FROM tenant_members WHERE tenant_id=? AND user_id=? AND status='active'`, id.Tenant.ID, id.User.ID).Scan(&at) != nil {
+			return false
+		}
+		age := s.now().Sub(time.UnixMilli(at))
+		if age >= s.recheck() && (s.lease() <= 0 || age >= s.lease()) {
+			return false
+		}
+	}
+	switch {
+	case id.TokenHash != "":
+		err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE hash=? AND user_id=? AND tenant_id=? AND expires_at>?`, id.TokenHash, id.User.ID, id.Tenant.ID, now).Scan(&n)
+		return err == nil && n > 0
+	case id.SessionHash != "":
+		err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE id_hash=? AND user_id=? AND tenant_id=? AND expires_at>?`, id.SessionHash, id.User.ID, id.Tenant.ID, now).Scan(&n)
+		return err == nil && n > 0
+	}
+	return false
+}
+
+// Reverify authenticates id's credential (its API token or browser session) again, as a
+// new request would: expiry, revocation, the user, the membership and, in WorkOS mode,
+// re-verification with WorkOS within the identity lease. A write that took long (a large
+// push, a merge) calls it after the slow part and before its write transaction, so the
+// request's original authentication can't outlive the lease. It returns the fresh
+// identity, which must be the same user in the same tenant.
+func (s *Service) Reverify(ctx context.Context, id *Identity) (*Identity, error) {
+	if s.mode() == ModeDev {
+		return id, nil
+	}
+	if id == nil {
+		return nil, ErrUnauthenticated
+	}
+	var fresh *Identity
+	var err error
+	switch {
+	case id.TokenHash != "":
+		fresh, err = s.fromTokenHash(ctx, id.TokenHash)
+	case id.SessionHash != "":
+		fresh, err = s.fromSessionHash(ctx, id.SessionHash)
+	default:
+		return nil, ErrUnauthenticated
+	}
+	if err != nil {
+		return nil, err
+	}
+	if fresh.User.ID != id.User.ID || fresh.Tenant.ID != id.Tenant.ID {
+		return nil, ErrUnauthenticated
+	}
+	return fresh, nil
+}
+
+// AuthenticateToken resolves an API token (the Git HTTP credential) like a bearer request.
+func (s *Service) AuthenticateToken(ctx context.Context, tok string) (*Identity, error) {
+	if s.mode() == ModeDev {
+		return nil, ErrUnauthenticated
+	}
+	return s.fromAPIToken(ctx, tok)
 }
 
 type sessionRow struct {
@@ -483,7 +579,11 @@ func (s *Service) loadSession(ctx context.Context, h string) (sessionRow, error)
 }
 
 func (s *Service) fromSession(ctx context.Context, cookie string) (*Identity, error) {
-	sess, err := s.loadSession(ctx, hash(cookie))
+	return s.fromSessionHash(ctx, hash(cookie))
+}
+
+func (s *Service) fromSessionHash(ctx context.Context, h string) (*Identity, error) {
+	sess, err := s.loadSession(ctx, h)
 	if err != nil || !s.now().Before(sess.expires) {
 		return nil, ErrUnauthenticated
 	}

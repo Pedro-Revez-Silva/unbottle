@@ -303,6 +303,28 @@ pagination, registration metadata, malformed requests and outage behavior.
 
 ## Native authority, audit and recovery regressions
 
+`githttp_test.go` and `native_hosting_test.go` exercise real Git smart HTTP
+clone/fetch/push with Unbottle API tokens and synthetic WorkOS users without
+GitHub. They cover read/write and tenant denial, branch/tag rules, protection on
+pushes and bundles, stale refs, native merge methods, current-head approvals,
+unresolved threads and interrupted-merge recovery. `native_recovery_test.go`
+adds concurrent merge/reconciliation and long-upload authorization-lease
+regressions, including a paused HTTP upload. `native_recovery_atomic_test.go`
+injects a temporary database failure during recovery and live merging, then
+verifies that completion remains retryable and atomic. `mcp_repo_test.go` checks the
+same repository reads through MCP. CLI repository/credential-helper tests are in
+`cli/cmd/unbottle/repo_test.go`.
+
+`repositories.spec.ts` adds a desktop and a 390 px phone workflow: native repo
+creation, first push with a real Git client, pinned browsing/history, safe file
+handling, branch creation/protection, stale deletion refusal, reader denial,
+PR creation, another member's approval and a protected merge verified by Git
+fetch. `repositories-mirror.spec.ts` covers read-only GitHub mirror pages,
+keyboard folder navigation and layouts from 320 px to foldable widths. These
+four tests bring the Chromium suite to 75 tests. Native squash/fast-forward and
+stale merge refusals are covered server-side, not by these browser scenarios.
+No live WorkOS/GitHub, public TLS Git transport or real devices are implied.
+
 `repo_permissions_test.go` and `migrate12_test.go` cover native grants, last-admin
 protection, admin recovery without self-appointment, native bundles, per-user
 reading state, account claims and attributed bot delivery with destination and

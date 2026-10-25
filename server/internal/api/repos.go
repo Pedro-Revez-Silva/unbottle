@@ -42,15 +42,17 @@ type Repo struct {
 	// when owner/name later resolved to a different repository.
 	GitHubRepoID     int64  `json:"-"`
 	IdentityConflict string `json:"-"`
+	// Description is free text set by the repository's administrators.
+	Description string `json:"description"`
 }
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
-const repoCols = `id, name, source, github_owner, github_repo, COALESCE(last_fetched,''), tenant_id, authority, mirror, github_repo_id, identity_conflict, transport`
+const repoCols = `id, name, source, github_owner, github_repo, COALESCE(last_fetched,''), tenant_id, authority, mirror, github_repo_id, identity_conflict, transport, description`
 
 func scanRepo(sc interface{ Scan(...any) error }) (Repo, error) {
 	var r Repo
-	err := sc.Scan(&r.ID, &r.Name, &r.Source, &r.GitHubOwner, &r.GitHubRepo, &r.LastFetched, &r.TenantID, &r.Authority, &r.Mirror, &r.GitHubRepoID, &r.IdentityConflict, &r.Transport)
+	err := sc.Scan(&r.ID, &r.Name, &r.Source, &r.GitHubOwner, &r.GitHubRepo, &r.LastFetched, &r.TenantID, &r.Authority, &r.Mirror, &r.GitHubRepoID, &r.IdentityConflict, &r.Transport, &r.Description)
 	r.Native = r.Source == "" && r.GitHubOwner == ""
 	return r, err
 }

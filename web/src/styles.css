@@ -99,6 +99,14 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .app-nav a { color: var(--muted); padding: 6px 10px; border-radius: var(--radius); }
 .app-nav a:hover { color: var(--fg); background: var(--bg3); text-decoration: none; }
 .app-nav a.active { color: var(--fg); background: var(--bg3); }
+.app-nav .nav-short { display: none; }
+/* Phones: Inbox, Repositories and Settings share the bar with New PR and the account menu,
+   so the brand shows only its mark (its name stays for screen readers). */
+@media (max-width: 560px) {
+  .app-nav .nav-long { display: none; }
+  .app-nav .nav-short { display: inline; }
+  .brand-name { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
 
 /* Home */
 .home { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; max-width: 1200px; margin: 0 auto; padding: 24px; }
@@ -144,7 +152,7 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .skeleton-row .skeleton:last-child { width: 30%; height: 10px; }
 .empty-card { padding: 40px 24px; border: 1px dashed var(--border); border-radius: 8px; text-align: center; color: var(--muted); margin-top: 16px; display: flex; flex-direction: column; gap: 10px; align-items: center; }
 .empty-card strong { color: var(--fg); font-size: 15px; }
-.new-pr { max-width: 820px; margin: 0 auto; padding: 24px; }
+.new-pr { width: 100%; max-width: 820px; margin: 0 auto; padding: 24px; }
 .new-pr h1 { margin-bottom: 4px; }
 .form-grid { display: grid; grid-template-columns: 110px 1fr; gap: 12px; align-items: center; margin-top: 16px; }
 .form-grid > label { color: var(--muted); }
@@ -555,12 +563,13 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   .popover-anchor, .pr-meta .sync-wrap { position: static; }
   .pr-meta { position: relative; }
 }
-/* The smallest phones keep the account menu on screen: the brand shows only its mark, and
-   PR labels stay in the Overview tab instead of pushing the menu onto its own row. */
+/* The smallest phones keep the account menu on screen: PR labels stay in the Overview tab
+   instead of pushing the menu onto its own row, and Settings moves to the account menu. */
 @media (max-width: 380px) {
   .pr-title-row .label-chip { display: none; }
   .pr-title-row { column-gap: 6px; }
-  .brand-name { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  /* Settings stays a tap away in the account menu. */
+  .app-nav .nav-settings { display: none; }
 }
 /* Phones and short (landscape) screens: branches and range actions fold under Details, so
    the diff keeps most of the height. "Changes since your review" stays visible. */
@@ -649,3 +658,6 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
 @media (pointer: coarse) and (max-width: 560px) {
   .line .ln + .ln, .line-probe .ln + .ln { width: 58px; }
 }
+.merge-methods { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.merge-methods legend { padding: 0; margin-bottom: 2px; }
+.check.disabled { opacity: 0.55; cursor: default; }

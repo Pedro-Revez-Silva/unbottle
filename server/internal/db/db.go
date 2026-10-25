@@ -25,6 +25,9 @@ var migration12 string
 //go:embed migrations/013_audit_retention.sql
 var migration13 string
 
+//go:embed migrations/014_repository_hosting.sql
+var migration14 string
+
 // migrations run in order after the baseline schema; user_version records how many
 // have been applied. Append only, never edit an applied entry.
 var migrations = []string{
@@ -209,6 +212,9 @@ var migrations = []string{
 	migration12,
 	// 13: audit archive identity and prune ledger; see migrations/013_audit_retention.sql.
 	migration13,
+	// 14: repository description, branch protection and native merge intents; see
+	// migrations/014_repository_hosting.sql.
+	migration14,
 }
 
 func Open(path string) (*sql.DB, error) {

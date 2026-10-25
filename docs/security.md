@@ -4,9 +4,10 @@ This describes who can see and change what in Unbottle, how that is enforced, ho
 configure the secure hosted mode with WorkOS, how existing data is migrated, and what
 must still be verified against a live WorkOS project before company use.
 
-Status: implemented and covered by synthetic tests (see [testing.md](testing.md)). It
-has **not** been exercised against a live WorkOS project or a live GitHub App; that is a
-deployment gate (see [Live verification](#live-verification-required-before-company-use)).
+Status: implemented and covered by synthetic tests (see [testing.md](testing.md)).
+A successful live sign-in does not establish the complete isolation, offboarding,
+transport and recovery matrix. Record the applicable live acceptance results
+before company use (see [Live verification](#live-verification-required-before-company-use)).
 
 ## Modes
 
@@ -385,8 +386,16 @@ WorkOS account merely because it signs in. See
 ## Live verification required before company use
 
 The automated tests run the official WorkOS Go SDK against a protocol fixture. Before
-company data is loaded, verify against the real (staging) WorkOS environment and a real
-GitHub App:
+company data is loaded, verify the relevant flows against the real (staging)
+WorkOS environment. GitHub integration additionally needs its real OAuth pilot;
+installation/bot transport needs a separate GitHub App pilot. Hosted-only
+repositories need no GitHub connection.
+
+For hosted-only deployments, also verify API-token Git clone/push, read/write
+grants, revocation during uploads, protected PR merges and a consistent restore
+of the database and source storage through the actual HTTPS/proxy route.
+
+Provider acceptance:
 
 1. Start with incomplete WorkOS settings and confirm the server refuses to start.
 2. Sign in as an active member: the session shows the workspace and the "link your
@@ -439,8 +448,12 @@ revocations or other native policy changes.
 
 ## Known limitations
 
-- Hosted repositories accept verified bundles only; there is no authenticated Git
-  clone/push endpoint, native merge execution or branch protection yet.
+- Hosted repositories use tenant-bound API tokens for Git smart HTTP. Pushes,
+  bundle imports, branch APIs and native merges share permission and protection
+  checks. Repository reads and transport grant access to that repository's source
+  objects; hidden Git refs are not a private-workspace boundary. See
+  [hosting and protection](repository-hosting.md). SSH, native CI/required checks,
+  signed-commit requirements and directory-level source permissions are not implemented.
 - Reading state uses stable local user IDs. Pre-upgrade viewed rows have no
   timestamp or historical login record; migration can drop ambiguous rows but
   cannot detect every rename/reuse that happened before the upgrade.

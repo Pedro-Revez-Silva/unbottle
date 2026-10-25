@@ -324,7 +324,10 @@ test("without GitHub linking the inbox, panel and new-PR page offer only working
     const prId = Number(new URL(page.url()).pathname.split("/").pop());
     expect(((await (await page.request.get(`${url}/api/prs/${prId}`)).json()) as { permission: string }).permission).toBe("admin");
     await expect(page.getByRole("navigation", { name: "Walkthrough" }).getByRole("button", { name: "Edit", exact: true })).toBeVisible();
-    await expect(page.locator(".review-bar").getByRole("button", { name: /^Merge/ })).toHaveCount(0);
+    // Hosted PRs merge in Unbottle (phase 2), never through GitHub.
+    await page.locator(".review-bar").getByRole("button", { name: /^Merge/ }).click();
+    await expect(page.getByRole("dialog", { name: "Merge into main" })).toContainText("Merges exactly");
+    await page.keyboard.press("Escape");
     await page.getByRole("tab", { name: "Overview" }).click();
     await page.locator(".overview").getByRole("button", { name: "Edit", exact: true }).click();
     await page.locator(".overview").getByRole("textbox", { name: "Title" }).fill("Add a subtitle to the notes page");

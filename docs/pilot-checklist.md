@@ -108,6 +108,30 @@ inspect browser authentication internals or paste credentials into a report.
     key availability. Only encrypted backups leave the host. Exercise the published CI
     build and preserve its run URL for the exact pilot commit.
 
+## Hosted Git repositories
+
+These cases apply to native repository hosting. GitHub-specific cases above are
+not prerequisites for a hosted-only deployment, but identity, grants, revocation
+and recovery still apply.
+
+24. A WorkOS member without GitHub creates a hosted repository and an API token.
+    Through the actual HTTPS proxy, clone the empty repository and push initial
+    and feature branches. A reader can clone/fetch but cannot push. Another
+    tenant, a member without a grant and a revoked token cannot read it.
+25. Protect the initialized default branch. Direct pushes, disallowed force or
+    deletion, and bundle uploads cannot bypass the rule. A stale branch-delete
+    request cannot delete newly pushed work. Verify atomic multi-ref behavior.
+26. Create a PR, review it as another member and merge the exact reviewed head.
+    A fresh clone contains the merge. A new head invalidates required approvals;
+    a moved expected base, conflict or unresolved required thread blocks merging.
+27. Revoke access or let the identity lease expire during an upload. The completed
+    request must not update refs. Record effective proxy body/time limits rather
+    than assuming the server's limits apply at the edge.
+28. Restore a consistent database and repository-storage backup to new volumes.
+    Confirm Git history, merged PRs, discussion and branch policy agree. Review
+    grant/policy changes since the recovery point and revalidate provider freshness
+    before reopening access.
+
 Company data can be enabled after the applicable cases pass and the remaining
-limitations are recorded. Repository hosting, authenticated Git clone/push, native
-merge execution and other versioning backends are separate platform milestones.
+limitations are recorded. Further GitHub repository/social parity and alternate
+versioning remain future platform work; see [hosting limits](repository-hosting.md).

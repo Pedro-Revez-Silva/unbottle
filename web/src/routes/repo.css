@@ -1,0 +1,118 @@
+/* Repository pages: directory, code browser, history, branches and settings. Only these
+   pages load this file (their route chunk). */
+/* width: auto margins inside the signed-in flex column would otherwise size the page to its
+   widest content (a long code line) and push phones into zooming out. */
+.repo-page { width: 100%; max-width: 1200px; margin: 0 auto; padding: 20px 24px 40px; min-width: 0; }
+.repo-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.repo-head h1 { min-width: 0; overflow-wrap: anywhere; }
+.repo-head .spacer { flex: 1; }
+.repo-desc { margin: 4px 0 0; overflow-wrap: anywhere; }
+.repo-tabs { display: flex; gap: 2px; margin: 14px 0 16px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+.repo-tabs a { flex: none; padding: 8px 12px; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
+.repo-tabs a:hover { color: var(--fg); text-decoration: none; }
+.repo-tabs a.active { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
+.repo-tabs a:focus-visible { outline-offset: -2px; }
+
+/* Code browser */
+.code-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 10px; min-width: 0; }
+.code-toolbar select { max-width: min(280px, 100%); }
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; font-family: var(--mono); font-size: 13px; margin: 0; padding: 0; list-style: none; }
+.crumbs li { display: inline-flex; align-items: center; min-width: 0; overflow-wrap: anywhere; }
+.crumbs li + li::before { content: "/"; color: var(--muted); padding: 0 4px; }
+.crumbs [aria-current] { color: var(--fg); font-weight: 600; }
+.rev-note { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-size: 12px; color: var(--muted); }
+.tree-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.tree-list li + li { border-top: 1px solid var(--border-soft); }
+.tree-list a, .tree-list .tree-item { display: flex; align-items: center; gap: 10px; padding: 8px 14px; color: var(--fg); min-width: 0; }
+.tree-list a:hover { background: var(--bg2); text-decoration: none; }
+.tree-list a:focus-visible { outline-offset: -2px; background: var(--bg2); }
+.tree-icon { flex: none; width: 18px; text-align: center; color: var(--muted); }
+.tree-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.tree-meta { flex: none; color: var(--muted); font-size: 12px; }
+.file-box { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; min-width: 0; }
+.file-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 8px 12px; background: var(--bg2); border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+.file-head strong { color: var(--fg); font-family: var(--mono); overflow-wrap: anywhere; }
+.file-note { padding: 16px; color: var(--muted); display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.file-note code { overflow-wrap: anywhere; }
+
+/* Numbered, highlighted text. Long lines scroll inside the box; the numbers stay in view. */
+.code-view { overflow: auto; max-height: 75vh; background: var(--bg); font-family: var(--mono); font-size: 12px; line-height: 20px; overscroll-behavior-x: contain; }
+.code-view:focus-visible { outline-offset: -2px; }
+.code-view table { border-collapse: collapse; min-width: 100%; }
+.code-view td { padding: 0; vertical-align: top; }
+.code-view .ln { position: sticky; left: 0; z-index: 1; width: 1%; min-width: 44px; padding: 0 10px 0 8px; text-align: right; background: var(--bg); border-right: 1px solid var(--border-soft); user-select: none; font-variant-numeric: tabular-nums; }
+.code-view .ln a { color: var(--muted); }
+.code-view .ln a:hover { color: var(--fg); text-decoration: none; }
+.code-view .code { white-space: pre; padding: 0 16px 0 10px; tab-size: 4; }
+.code-view tr.selected { background: rgba(210, 153, 34, 0.16); }
+/* The sticky number cell stays opaque so code scrolled under it doesn't show through. */
+.code-view tr.selected .ln { background: linear-gradient(rgba(210, 153, 34, 0.16), rgba(210, 153, 34, 0.16)) var(--bg); }
+
+/* History */
+.commit-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.commit-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 10px 14px; }
+.commit-list li + li { border-top: 1px solid var(--border-soft); }
+.commit-main { flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.commit-subject { font-weight: 600; overflow-wrap: anywhere; }
+.commit-side { display: flex; gap: 8px; align-items: center; flex: none; }
+.sha { font-family: var(--mono); font-size: 12px; }
+
+/* Clone */
+.clone-box { display: flex; flex-direction: column; gap: 10px; }
+.copy-field { display: flex; gap: 6px; min-width: 0; }
+.copy-field input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12px; }
+.copy-field button { flex: none; }
+.cmd { display: block; white-space: pre; overflow-x: auto; padding: 8px 10px; background: var(--bg2); border: 1px solid var(--border-soft); border-radius: var(--radius); }
+.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }
+.steps li { min-width: 0; }
+
+/* Branches and settings */
+.branch-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.branch-list > li { padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+.branch-list > li + li { border-top: 1px solid var(--border-soft); }
+.branch-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
+.branch-name { font-family: var(--mono); font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.branch-row .spacer { flex: 1; }
+.inline-panel { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--bg2); display: flex; flex-direction: column; gap: 10px; }
+.inline-panel p { margin: 0; }
+.settings-form { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 10px 14px; align-items: center; max-width: 720px; }
+.settings-form > label { color: var(--muted); }
+.settings-form .full { grid-column: 1 / -1; }
+.repo-dir { list-style: none; margin: 12px 0 0; padding: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.repo-dir li + li { border-top: 1px solid var(--border); }
+.repo-dir a { display: flex; flex-direction: column; gap: 2px; padding: 12px 16px; color: var(--fg); min-width: 0; }
+.repo-dir a:hover { background: var(--bg2); text-decoration: none; }
+.repo-dir a:focus-visible { outline-offset: -2px; background: var(--bg2); }
+.repo-dir .repo-name .tag { margin-left: 6px; }
+.section-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 24px 0 10px; }
+.section-head .spacer { flex: 1; }
+
+@media (max-width: 860px) {
+  .repo-page { padding: 14px 12px 32px; }
+  .settings-form { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+}
+@media (max-width: 560px) {
+  .code-view .ln { min-width: 36px; padding: 0 6px 0 4px; }
+  .code-view .code { padding: 0 12px 0 6px; }
+  .tree-list a, .tree-list .tree-item { padding: 8px 10px; }
+  .code-toolbar select { max-width: 100%; flex: 1 1 100%; }
+}
+@media (pointer: coarse) {
+  .code-view { line-height: 22px; }
+  .tree-list a, .repo-tabs a { min-height: 40px; }
+  .crumbs a { min-height: 32px; display: inline-flex; align-items: center; }
+  .code-view .ln a { display: inline-block; min-width: 24px; }
+}
+.clone-panel { margin-top: 10px; }
+.file-title { font-size: inherit; margin: 0; }
+.section-head.first { margin-top: 0; }
+.branch-actions { margin: 0 0 12px; }
+.ok-text { color: var(--add); }
+.narrow-number { max-width: 100px; }
+.checks { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.checks .check { align-items: flex-start; }
+.checks .check input { margin-top: 3px; flex: none; }
+.rule-summary { flex: 1 1 260px; min-width: 0; }
+.blob-image { max-width: 100%; max-height: 60vh; object-fit: contain; background: repeating-conic-gradient(#222 0 25%, #2c2c2c 0 50%) 0 0 / 16px 16px; border-radius: 4px; }
+button[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+.first-push .inline-panel { text-align: left; width: min(680px, 100%); }

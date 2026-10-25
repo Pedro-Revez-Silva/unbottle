@@ -27,7 +27,7 @@ export function SettingsPage() {
       {me.data?.mode === "workos" && <GitHubAccount m={me.data} />}
       {me.data?.mode === "workos" && me.data.tenant.role === "admin" && <Inventory selfId={me.data.userId} />}
       {me.data?.mode === "workos" && me.data.tenant.role === "admin" && <AuditExport />}
-      <h2 className="mt">API tokens</h2>
+      <h2 className="mt" id="api-tokens">API tokens</h2>
       <p className="muted">
         For CI and agents. Use with <code>UNBOTTLE_TOKEN=… unbottle …</code> or an <code>Authorization: Bearer</code> header. Tokens act as you
         {me.data?.mode === "workos" && <> in this workspace only, stop working when your membership ends,</>} and expire. For your own machine,{" "}

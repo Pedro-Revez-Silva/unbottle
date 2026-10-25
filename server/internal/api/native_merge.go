@@ -1,0 +1,462 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gitx"
+)
+
+// Native PR merges (API-CONTRACT "Native PR merge"). A merge names the exact head it
+// merges (and optionally the base it expects), is checked against the base branch's
+// protection at that head, and moves the base branch with a compare-and-swap through
+// applyRefChanges, which re-checks the merging user, the protection and the readiness in
+// the transaction that also marks the PR merged. A merge intent is recorded first, so a
+// crash between the ref update and that transaction is completed on the next start.
+
+// unresolvedThreadsSQL counts a PR's unresolved, submitted line threads. A root its author
+// deleted is no longer a thread unless replies remain (then it is still a discussion to
+// resolve); otherwise deleting your own comment would leave a blocker nobody can see.
+const unresolvedThreadsSQL = `SELECT COUNT(*) FROM comments c WHERE c.pr_id=? AND c.parent_id=0 AND c.resolved=0 AND c.pending=0 AND c.file_path<>''
+	AND (c.deleted=0 OR EXISTS (SELECT 1 FROM comments r WHERE r.parent_id=c.id AND r.deleted=0 AND r.pending=0))`
+
+type nativeStatus struct {
+	Methods           []string    `json:"methods"`
+	FastForward       bool        `json:"fastForward"`
+	Conflicts         bool        `json:"conflicts"`
+	BaseRef           string      `json:"baseRef"`
+	BaseSHA           string      `json:"baseSha"`
+	HeadSHA           string      `json:"headSha"`
+	Protection        *protection `json:"protection"`
+	RequiredApprovals int         `json:"requiredApprovals"`
+	ApprovalsAtHead   int         `json:"approvalsAtHead"`
+	ChangesRequested  int         `json:"changesRequested"`
+	UnresolvedThreads int         `json:"unresolvedThreads"`
+	CanMerge          bool        `json:"canMerge"`
+	Blockers          []string    `json:"blockers"`
+}
+
+// reviewGate counts, for PR p at head, approvals at exactly that head from other users who
+// are still active members able to read the repository, reviewers whose latest verdict
+// requests changes, and unresolved threads.
+func (s *Server) reviewGate(ctx context.Context, q execer, p PR, repo Repo, head string) (approvals, changes, unresolved int, err error) {
+	rows, err := q.QueryContext(ctx, `SELECT author_id, state, commit_sha FROM pr_reviews WHERE pr_id=? AND author_id>0 ORDER BY submitted_at, id`, p.ID)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	type verdict struct{ state, sha string }
+	latest := map[int64]verdict{}
+	var order []int64
+	for rows.Next() {
+		var uid int64
+		var v verdict
+		if err := rows.Scan(&uid, &v.state, &v.sha); err != nil {
+			rows.Close()
+			return 0, 0, 0, err
+		}
+		prev, seen := latest[uid]
+		if !seen {
+			order = append(order, uid)
+		}
+		if v.state == "COMMENTED" && seen && prev.state != "COMMENTED" || v.state == "DISMISSED" {
+			continue
+		}
+		latest[uid] = v
+	}
+	rows.Close()
+	dev := s.Auth == nil || s.Auth.CurrentMode() == auth.ModeDev
+	for _, uid := range order {
+		v := latest[uid]
+		switch v.state {
+		case "CHANGES_REQUESTED":
+			changes++
+		case "APPROVED":
+			if v.sha != head || uid == p.AuthorID {
+				continue
+			}
+			if !dev {
+				var n int
+				q.QueryRowContext(ctx, `SELECT COUNT(*) FROM repo_grants g
+					JOIN tenant_members m ON m.tenant_id=g.tenant_id AND m.user_id=g.user_id AND m.status='active'
+					JOIN users u ON u.id=g.user_id AND u.status='active'
+					WHERE g.repo_id=? AND g.tenant_id=? AND g.user_id=? AND g.source='local' AND g.perm>=?`, repo.ID, repo.TenantID, uid, int(permRead)).Scan(&n)
+				if n == 0 {
+					continue
+				}
+			}
+			approvals++
+		}
+	}
+	err = q.QueryRowContext(ctx, unresolvedThreadsSQL, p.ID).Scan(&unresolved)
+	return approvals, changes, unresolved, err
+}
+
+// nativeReadiness evaluates whether p can be merged now, at base and head.
+func (s *Server) nativeReadiness(ctx context.Context, q execer, p PR, repo Repo, m *gitx.Mirror, base, head string) (nativeStatus, error) {
+	st := nativeStatus{Methods: []string{}, Blockers: []string{}, BaseRef: p.BaseRef, BaseSHA: base, HeadSHA: head}
+	block := func(f string, a ...any) { st.Blockers = append(st.Blockers, fmt.Sprintf(f, a...)) }
+	switch {
+	case p.State != "open":
+		block("PR is %s", p.State)
+	case p.Draft:
+		block("draft PR")
+	}
+	if base == "" || base == gitx.NullOID {
+		block("the base branch %s doesn't exist", p.BaseRef)
+	}
+	if head == "" {
+		block("the PR has no head commit")
+	}
+	if len(st.Blockers) == 0 {
+		switch {
+		case m.SafeIsAncestor(ctx, head, base):
+			block("nothing to merge: %s already contains the head", p.BaseRef)
+		case m.SafeIsAncestor(ctx, base, head):
+			st.FastForward = true
+			st.Methods = append(st.Methods, "merge", "squash", "fast-forward")
+		default:
+			if _, err := m.MergeTree(ctx, base, head); errors.Is(err, gitx.ErrConflict) {
+				st.Conflicts = true
+				block("merge conflicts with %s", p.BaseRef)
+			} else if err != nil {
+				return st, err
+			} else {
+				st.Methods = append(st.Methods, "merge", "squash")
+			}
+		}
+	}
+	rules, err := loadProtections(ctx, q, repo)
+	if err != nil {
+		return st, err
+	}
+	st.Protection = matchProtection(rules, p.BaseRef)
+	approvals, changes, unresolved, err := s.reviewGate(ctx, q, p, repo, head)
+	if err != nil {
+		return st, err
+	}
+	st.ApprovalsAtHead, st.ChangesRequested, st.UnresolvedThreads = approvals, changes, unresolved
+	if r := st.Protection; r != nil {
+		st.RequiredApprovals = r.RequiredApprovals
+		if approvals < r.RequiredApprovals {
+			block("needs %d approval(s) at the current head from someone other than the author (has %d)", r.RequiredApprovals, approvals)
+		}
+		if r.BlockOnChangesRequested && changes > 0 {
+			block("%d reviewer(s) requested changes", changes)
+		}
+		if r.RequireResolvedThreads && unresolved > 0 {
+			block("%d unresolved thread(s)", unresolved)
+		}
+	}
+	st.CanMerge = len(st.Blockers) == 0 && len(st.Methods) > 0
+	return st, nil
+}
+
+// nativeStatusFor is the status block of a native PR at its current refs.
+func (s *Server) nativeStatusFor(ctx context.Context, p PR, repo Repo) (nativeStatus, error) {
+	m, err := s.mirror(repo)
+	if err != nil {
+		return nativeStatus{}, err
+	}
+	base, err := m.RefValue(ctx, "refs/heads/"+p.BaseRef)
+	if err != nil {
+		return nativeStatus{}, err
+	}
+	return s.nativeReadiness(ctx, s.DB, p, repo, m, base, p.HeadSHA)
+}
+
+type mergeIn struct {
+	Method          string `json:"method"`
+	Title           string `json:"title"`
+	Message         string `json:"message"`
+	ExpectedHeadSHA string `json:"expectedHeadSha"`
+	ExpectedBaseSHA string `json:"expectedBaseSha"`
+}
+
+func mergeAuthor(id *auth.Identity) gitx.Person {
+	if id == nil {
+		return gitx.Person{Name: "Unbottle", Email: "noreply@users.noreply.unbottle"}
+	}
+	name := strings.TrimSpace(id.User.Name)
+	if name == "" || strings.Contains(name, "@") {
+		name = displayHandle(id.User)
+	}
+	// Always the stable no-reply address: an account's email isn't a choice to publish
+	// it in Git history.
+	return gitx.Person{Name: name, Email: fmt.Sprintf("user-%d@users.noreply.unbottle", id.User.ID)}
+}
+
+func (s *Server) mergeNative(w http.ResponseWriter, r *http.Request, p PR, repo Repo, in mergeIn) error {
+	ctx := r.Context()
+	if in.Method == "" {
+		in.Method = "merge"
+	}
+	switch in.Method {
+	case "merge", "squash", "fast-forward":
+	case "rebase":
+		return errReason(400, "method_unsupported", nil, "rebase merges aren't supported for repositories hosted by Unbottle; use merge, squash or fast-forward")
+	default:
+		return errReason(400, "method_unsupported", nil, "method must be merge, squash or fast-forward")
+	}
+	if !gitx.IsSHA(in.ExpectedHeadSHA) {
+		return errReason(400, "invalid_input", nil, "expectedHeadSha (the full head commit you reviewed) is required")
+	}
+	if in.ExpectedBaseSHA != "" && !gitx.IsSHA(in.ExpectedBaseSHA) {
+		return errReason(400, "invalid_input", nil, "expectedBaseSha must be a full commit SHA")
+	}
+	m, err := s.mirror(repo)
+	if err != nil {
+		return err
+	}
+	s.recoverNativeMerges(ctx, p.ID)
+	if _, err := s.refresh(ctx, p.ID, false); err != nil {
+		slog.WarnContext(ctx, "refresh before merge", "pr", p.ID, "err", err)
+	}
+	if p, _, err = s.loadPR(ctx, p.ID); err != nil {
+		return err
+	}
+	if p.State != "open" {
+		return errReason(409, "not_open", nil, "PR is %s", p.State)
+	}
+	if p.HeadSHA != in.ExpectedHeadSHA {
+		return errReason(409, "head_changed", map[string]any{"expected": in.ExpectedHeadSHA, "actual": p.HeadSHA}, "the PR head moved to %s; review it before merging", short7(p.HeadSHA))
+	}
+	baseRef := "refs/heads/" + p.BaseRef
+	base, err := m.RefValue(ctx, baseRef)
+	if err != nil {
+		return err
+	}
+	if in.ExpectedBaseSHA != "" && base != in.ExpectedBaseSHA {
+		return errReason(409, "base_changed", map[string]any{"expected": in.ExpectedBaseSHA, "actual": base}, "%s moved to %s", p.BaseRef, short7(base))
+	}
+	st, err := s.nativeReadiness(ctx, s.DB, p, repo, m, base, p.HeadSHA)
+	if err != nil {
+		return err
+	}
+	if st.Conflicts {
+		return errReason(409, "merge_conflict", map[string]any{"blockers": st.Blockers}, "the PR conflicts with %s", p.BaseRef)
+	}
+	if !st.CanMerge {
+		return errReason(409, "merge_blocked", map[string]any{"blockers": st.Blockers}, "can't merge yet: %s", strings.Join(st.Blockers, "; "))
+	}
+	head := p.HeadSHA
+	who := mergeAuthor(callerID(ctx))
+	var newSHA string
+	switch in.Method {
+	case "fast-forward":
+		if !st.FastForward {
+			return errReason(409, "merge_blocked", map[string]any{"blockers": []string{p.BaseRef + " has commits the PR doesn't; merge or squash instead"}}, "not a fast-forward")
+		}
+		newSHA = head
+	default:
+		tree, err := m.MergeTree(ctx, base, head)
+		if errors.Is(err, gitx.ErrConflict) {
+			return errReason(409, "merge_conflict", nil, "the PR conflicts with %s", p.BaseRef)
+		} else if err != nil {
+			return err
+		}
+		title := strings.TrimSpace(in.Title)
+		parents := []string{base, head}
+		if in.Method == "squash" {
+			parents = []string{base}
+			if title == "" {
+				title = fmt.Sprintf("%s (PR #%d)", p.Title, p.ID)
+			}
+		} else if title == "" {
+			title = fmt.Sprintf("Merge PR #%d: %s", p.ID, p.Title)
+		}
+		msg := strings.ReplaceAll(title, "\n", " ") + "\n"
+		if body := strings.TrimSpace(in.Message); body != "" {
+			msg += "\n" + body + "\n"
+		}
+		if newSHA, err = m.CommitTree(ctx, tree, parents, msg, who); err != nil {
+			return err
+		}
+	}
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO native_merges(tenant_id, repo_id, pr_id, actor_id, method, base_ref, old_base, head_sha, new_sha) VALUES(?,?,?,?,?,?,?,?,?)`,
+		repo.TenantID, repo.ID, p.ID, userIDOf(ctx), in.Method, baseRef, base, head, newSHA)
+	if err != nil {
+		return err
+	}
+	intent, _ := res.LastInsertId()
+	var gateErr error
+	out, err := s.applyRefChanges(ctx, repo, m, nil, []gitx.RefUpdate{{Ref: baseRef, Old: base, New: newSHA}}, refWrite{
+		Source: "merge", Atomic: true, Merge: true,
+		InTx: func(tx *sql.Tx) error {
+			// Final checks with the transaction's view: the PR is still open at this head,
+			// its head branch hasn't moved, and the protection is still satisfied.
+			cur, _, err := s.loadPRTx(ctx, tx, p.ID)
+			if err != nil {
+				return err
+			}
+			if cur.State != "open" || cur.HeadSHA != head {
+				gateErr = errReason(409, "head_changed", map[string]any{"expected": head, "actual": cur.HeadSHA}, "the PR changed meanwhile; reload it")
+				return gateErr
+			}
+			if hv, err := m.RefValue(ctx, "refs/heads/"+strings.TrimPrefix(cur.HeadRef, "refs/heads/")); err == nil && hv != gitx.NullOID && hv != head {
+				gateErr = errReason(409, "head_changed", map[string]any{"expected": head, "actual": hv}, "%s moved to %s; review it before merging", cur.HeadRef, short7(hv))
+				return gateErr
+			}
+			again, err := s.nativeReadiness(ctx, tx, cur, repo, m, base, head)
+			if err != nil {
+				return err
+			}
+			if !again.CanMerge {
+				gateErr = errReason(409, "merge_blocked", map[string]any{"blockers": again.Blockers}, "can't merge: %s", strings.Join(again.Blockers, "; "))
+				return gateErr
+			}
+			return nil
+		},
+		AfterRefs: func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `UPDATE prs SET state='merged', merged_sha=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND state='open'`, newSHA, p.ID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE native_merges SET state='done', finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, intent); err != nil {
+				return err
+			}
+			s.auditTx(ctx, tx, "pr.merged", fmt.Sprintf("pr:%d", p.ID), map[string]any{"method": in.Method, "base": p.BaseRef, "from": base, "to": newSHA, "head": head})
+			return nil
+		},
+	})
+	if err != nil || refusal(out) != nil {
+		// This request owns the intent, so it settles it: refused outcomes mean the ref
+		// was never moved; an error may have come after the ref update, so the
+		// repository decides.
+		s.settleOwnIntent(context.WithoutCancel(ctx), intent, err != nil)
+		if gateErr != nil {
+			return gateErr
+		}
+		if err != nil {
+			return err
+		}
+		e := refusal(out)
+		if out[0].Reason == "stale_ref" {
+			return errReason(409, "stale_ref", nil, "%s changed during the merge; reload and try again", p.BaseRef)
+		}
+		return e
+	}
+	s.Events.Publish(Event{Type: "pr", PR: p.ID})
+	s.Events.Publish(Event{Type: "status", PR: p.ID})
+	merged, _, err := s.loadPR(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	return ok(w, map[string]any{"sha": newSHA, "method": in.Method, "baseRef": p.BaseRef, "previousBaseSha": base, "headSha": head, "pr": merged})
+}
+
+func (s *Server) loadPRTx(ctx context.Context, tx *sql.Tx, id int64) (PR, Repo, error) {
+	p, err := scanPR(tx.QueryRowContext(ctx, `SELECT `+prCols+` FROM prs p JOIN repos r ON r.id=p.repo_id WHERE p.id=?`, id))
+	if err != nil {
+		return p, Repo{}, err
+	}
+	repo, err := scanRepo(tx.QueryRowContext(ctx, `SELECT `+repoCols+` FROM repos WHERE id=(SELECT repo_id FROM prs WHERE id=?)`, id))
+	return p, repo, err
+}
+
+// recoverNativeMerges completes merge intents whose result has landed: the base branch
+// contains the merge result, so the PR is marked merged. It runs while requests are being
+// served (before each native merge), so it never abandons an intent: a pending intent
+// whose ref update hasn't happened may belong to a merge still running in another request.
+// pr 0 means every PR.
+func (s *Server) recoverNativeMerges(ctx context.Context, pr int64) {
+	s.settleIntents(ctx, pr, 0, false)
+}
+
+// recoverNativeMergesAtStartup settles every pending intent before requests are served:
+// landed ones are completed and the rest, left by a process that ended before moving the
+// base branch, are abandoned.
+func (s *Server) recoverNativeMergesAtStartup(ctx context.Context) {
+	s.settleIntents(ctx, 0, 0, true)
+}
+
+// settleOwnIntent settles the intent of a merge that just failed in this request. When the
+// failure happened before any ref update (refsUnknown false) it is abandoned at once;
+// otherwise the base branch decides.
+func (s *Server) settleOwnIntent(ctx context.Context, intent int64, refsUnknown bool) {
+	if !refsUnknown {
+		if _, err := s.DB.ExecContext(ctx, `UPDATE native_merges SET state='abandoned', finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND state='pending'`, intent); err != nil {
+			slog.ErrorContext(ctx, "abandon native merge intent; it stays pending", "intent", intent, "err", err)
+		}
+		return
+	}
+	s.settleIntents(ctx, 0, intent, true)
+}
+
+// completeIntent marks a landed merge's PR merged and its intent done in one transaction:
+// on any failure neither changes and the intent stays pending for the next recovery.
+func (s *Server) completeIntent(ctx context.Context, intent, pr int64, sha string) (bool, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE native_merges SET state='done', finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND state='pending'`, intent)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err // settled meanwhile
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE prs SET state='merged', merged_sha=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND state='open'`, sha, pr); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// settleIntents completes landed pending intents (of one PR, or one intent, or all) and,
+// when abandon is set, abandons the ones that haven't landed. Each is decided under the
+// repository's ref lock, so a merge holding it finishes first.
+func (s *Server) settleIntents(ctx context.Context, pr, only int64, abandon bool) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, repo_id, pr_id, base_ref, new_sha FROM native_merges
+		WHERE state='pending' AND (?=0 OR pr_id=?) AND (?=0 OR id=?) ORDER BY id`, pr, pr, only, only)
+	if err != nil {
+		return
+	}
+	type intent struct {
+		id, repo, pr int64
+		ref, newSHA  string
+	}
+	var items []intent
+	for rows.Next() {
+		var it intent
+		rows.Scan(&it.id, &it.repo, &it.pr, &it.ref, &it.newSHA)
+		items = append(items, it)
+	}
+	rows.Close()
+	for _, it := range items {
+		repo, err := s.loadRepo(ctx, "id=?", it.repo)
+		if err != nil {
+			continue
+		}
+		unlock := s.refLock.lock(repo.ID)
+		m, err := s.mirror(repo)
+		if err != nil {
+			unlock()
+			continue
+		}
+		cur, err := m.RefValue(ctx, it.ref)
+		landed := err == nil && cur != gitx.NullOID && (cur == it.newSHA || m.SafeIsAncestor(ctx, it.newSHA, cur))
+		switch {
+		case landed:
+			if completed, err := s.completeIntent(ctx, it.id, it.pr, it.newSHA); err != nil {
+				slog.ErrorContext(ctx, "complete native merge; it stays pending and is retried", "pr", it.pr, "intent", it.id, "err", err)
+			} else if completed {
+				slog.Info("completed an interrupted native merge", "pr", it.pr, "sha", it.newSHA)
+				s.Events.Publish(Event{Type: "pr", PR: it.pr})
+			}
+		case err == nil && abandon:
+			if _, err := s.DB.ExecContext(ctx, `UPDATE native_merges SET state='abandoned', finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND state='pending'`, it.id); err != nil {
+				slog.ErrorContext(ctx, "abandon native merge intent; it stays pending", "intent", it.id, "err", err)
+			}
+		}
+		unlock()
+	}
+}

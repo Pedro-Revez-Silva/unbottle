@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Line } from "./api";
 import type { Token } from "./highlight.worker";
 
@@ -57,6 +57,13 @@ function highlight(key: string, lang: string, lines: Line[]): Promise<Token[][] 
     inflight.set(key, p);
   }
   return p;
+}
+
+// Highlights a whole text file (the code browser). key must change with the content, e.g.
+// the blob's object ID; files beyond the line cap stay plain.
+export function useHighlightFile(key: string, path: string, text: string[] | undefined): Token[][] | null {
+  const lines = useMemo(() => text?.map((t): Line => ({ k: " ", t })), [text]);
+  return useHighlight(`file:${key}`, path, lines);
 }
 
 export function useHighlight(hunkId: string, path: string, lines: Line[] | undefined): Token[][] | null {

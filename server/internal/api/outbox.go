@@ -299,6 +299,9 @@ func (s *Server) StartSync(ctx context.Context, workers int) {
 	} else if n > 0 {
 		slog.Info("resuming sync jobs interrupted by a restart", "jobs", n)
 	}
+	// Native merges interrupted by the previous process: completed when their result
+	// landed, abandoned otherwise. This runs before requests are served (see main).
+	s.recoverNativeMergesAtStartup(auth.System(context.Background(), "recover native merges"))
 	if n, err := s.adoptLegacyFailures(context.Background()); err != nil {
 		slog.Error("adopt earlier sync failures", "err", err)
 	} else if n > 0 {

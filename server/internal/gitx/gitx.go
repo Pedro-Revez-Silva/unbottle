@@ -37,8 +37,9 @@ func Open(root, name, source string) (*Mirror, error) {
 		{"config", "gc.auto", "0"},
 	}
 	if source == "" {
-		// Hosted by Unbottle: no remote; content arrives as bundles (FetchBundle).
-		steps = [][]string{{"init", "--bare", "-q"}, {"config", "gc.auto", "0"}}
+		// Hosted by Unbottle: no remote; content arrives by Git push or bundle upload,
+		// through a quarantine (see ingest.go).
+		steps = [][]string{{"init", "--bare", "-q"}, {"config", "gc.auto", "0"}, {"symbolic-ref", "HEAD", "refs/heads/main"}}
 	}
 	for _, s := range steps {
 		if _, err := m.run(context.Background(), s...); err != nil {
@@ -64,34 +65,6 @@ func (m *Mirror) FetchFrom(ctx context.Context, source string, env []string) err
 	_, err := m.runEnv(ctx, env, "fetch", "--prune", "--quiet", source,
 		"+refs/heads/*:refs/heads/*", "+refs/pull/*/head:refs/pull/*/head")
 	return err
-}
-
-// FetchBundle imports the branches of an uploaded git bundle (refs/heads/* only, forced
-// like a push --force) after git has verified it against this repository. It returns the
-// branches updated. The bundle is untrusted data read by git; nothing in it runs.
-func (m *Mirror) FetchBundle(ctx context.Context, path string) ([]string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, err := m.run(ctx, "bundle", "verify", "--quiet", path); err != nil {
-		return nil, fmt.Errorf("not a usable git bundle for this repository: %w", err)
-	}
-	out, err := m.run(ctx, "bundle", "list-heads", path)
-	if err != nil {
-		return nil, err
-	}
-	var heads []string
-	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if f := strings.Fields(l); len(f) == 2 && strings.HasPrefix(f[1], "refs/heads/") {
-			heads = append(heads, strings.TrimPrefix(f[1], "refs/heads/"))
-		}
-	}
-	if len(heads) == 0 {
-		return nil, fmt.Errorf("the bundle contains no branches (create it with git bundle create FILE BRANCH...)")
-	}
-	if _, err := m.run(ctx, "fetch", "--quiet", "--no-tags", path, "+refs/heads/*:refs/heads/*"); err != nil {
-		return nil, err
-	}
-	return heads, nil
 }
 
 func (m *Mirror) ResolveRef(ctx context.Context, ref string) (string, error) {

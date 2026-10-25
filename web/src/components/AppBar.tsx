@@ -19,7 +19,13 @@ export function AppBar() {
         <Link to="/" activeProps={{ className: "active" }} activeOptions={{ exact: true }}>
           Inbox
         </Link>
-        <Link to="/settings" activeProps={{ className: "active" }}>
+        <Link to="/repos" activeProps={{ className: "active" }} activeOptions={{ includeSearch: false }} aria-label="Repositories">
+          <span className="nav-long">Repositories</span>
+          <span className="nav-short" aria-hidden>
+            Repos
+          </span>
+        </Link>
+        <Link to="/settings" className="nav-settings" activeProps={{ className: "nav-settings active" }}>
           Settings
         </Link>
       </nav>

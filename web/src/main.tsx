@@ -171,8 +171,33 @@ const repoAccessRoute = createRoute({
   path: "/repos/$name/access",
   component: lazyRouteComponent(() => import("./routes/RepoAccess"), "RepoAccessPage"),
 });
+// Repository pages share one chunk. Code locations live in the query string (rev, path or
+// file) so branch names with slashes stay unambiguous; a full commit ID pins a permalink.
+const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+const loadRepo = (page: "RepoDirectoryPage" | "RepoCodePage" | "RepoHistoryPage") => lazyRouteComponent(() => import("./routes/Repo"), page);
+const loadRepoSettings = (page: "RepoBranchesPage" | "RepoSettingsPage") => lazyRouteComponent(() => import("./routes/RepoSettings"), page);
+const reposRoute = createRoute({ getParentRoute: () => rootRoute, path: "/repos", component: loadRepo("RepoDirectoryPage") });
+const repoRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/repos/$name",
+  validateSearch: (s: Record<string, unknown>): { rev?: string; path?: string; file?: string } => {
+    const file = text(s.file);
+    return { rev: text(s.rev), ...(file ? { file } : { path: text(s.path) }) };
+  },
+  component: loadRepo("RepoCodePage"),
+});
+const repoHistoryRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/repos/$name/history",
+  validateSearch: (s: Record<string, unknown>): { rev?: string; path?: string } => ({ rev: text(s.rev), path: text(s.path) }),
+  component: loadRepo("RepoHistoryPage"),
+});
+const repoBranchesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/repos/$name/branches", component: loadRepoSettings("RepoBranchesPage") });
+const repoSettingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/repos/$name/settings", component: loadRepoSettings("RepoSettingsPage") });
 const router = createRouter({
-  routeTree: rootRoute.addChildren([homeRoute, newRoute, prRoute, settingsRoute, repoAccessRoute]),
+  routeTree: rootRoute.addChildren([
+    homeRoute, newRoute, prRoute, settingsRoute, reposRoute, repoRoute, repoHistoryRoute, repoBranchesRoute, repoSettingsRoute, repoAccessRoute,
+  ]),
   defaultPreload: "intent",
   // React Query owns data freshness; let every preload reach the loader.
   defaultPreloadStaleTime: 0,

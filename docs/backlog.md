@@ -4,6 +4,49 @@ This is the current implementation and trial-validation backlog. Feature scope
 lives in [trial-goals.md](trial-goals.md); available automated coverage lives in
 [testing.md](testing.md). Priorities express a suggested order, not a release date.
 
+## Product phases
+
+1. **Review experience:** the current PR review application, including durable
+   discussions and attachments. Built, with live manual acceptance outstanding.
+2. **Git repository platform:** repository administration, code/history browsing,
+   authenticated Git hosting, protected writes and native merges. GitHub remains
+   an optional publishing and community integration. The first hosting milestone is implemented;
+   the first milestone below is not yet a claim of GitHub feature parity.
+3. **Continuous centralized versioning:** workspaces, stable logical changes,
+   immutable revisions, concurrent agents and promotion of validated candidates.
+   The workflow is defined in [architecture.md](architecture.md#phase-three-continuous-centralized-versioning);
+   no replacement versioning engine has been chosen or implemented.
+
+### Phase-two first milestone: repository work without GitHub
+
+Implemented with synthetic integration and browser coverage; live deployment
+acceptance is tracked separately:
+
+- Browse repository directories, bounded file contents and paginated history at
+  an immutable revision, for both existing GitHub mirrors and hosted repositories.
+- Clone, fetch and push hosted repositories through authenticated Git smart HTTP
+  using tenant-bound, revocable Unbottle API tokens.
+- Administer native repository metadata, default branch and branches, with
+  expected-revision checks and audited protection policy.
+- Create a native PR, review it as another authorized member, and merge its exact
+  reviewed head under the target's policy without a GitHub account.
+- Offer responsive repository screens and the same server-side boundaries for
+  browser and agent operations.
+
+Acceptance: a real Git client pushes to a synthetic WorkOS user's native repo;
+another member reviews a PR; a protected native merge lands code visible to a
+fresh clone. Verify tenant isolation, read-only and revoked actors, stale refs,
+multi-ref push protection, bundle-import protection and existing GH flows.
+Repository read APIs must not execute revision expressions, follow symlinks on
+the host, render active file contents or leak another repository's cached data.
+Freeze revisions for browsing, review and merge; no unreviewed head may replace
+the head whose evidence authorized the merge.
+
+Subsequent phase-two scope includes external code publication and divergence
+handling, repository metadata and stars/community integration, and a defined
+issues/project-management scope. GitHub mirrors are not writable native copies
+merely because the server now hosts other repositories.
+
 ## P0: tenant security before company testing
 
 Internal testing with company data requires WorkOS identity and organization
@@ -72,8 +115,8 @@ The polish pass now covers API token creation/revocation, PR metadata edits,
 comment edit/delete/reply/resolution, auto-merge, stack navigation, comparisons
 against earlier pushes, proposal preview/accept/dismiss, video chapters,
 comparison sliders, recording lifecycle, and the remaining loading/error screens.
-The combined suite has 71 browser tests, including nine mobile/foldable
-regressions. A 32-viewport screenshot pass and a focused WebKit engine pass add
+The combined suite has 75 browser tests, including nine mobile/foldable
+regressions and four repository-platform scenarios. A 32-viewport screenshot pass and a focused WebKit engine pass add
 emulated mobile coverage; WebKit is not yet a separate required CI job.
 See [testing.md](testing.md) for the simulated-provider boundaries. Still add
 real-device recording/capture coverage, Firefox and real Safari checks,
@@ -128,7 +171,8 @@ by default. Stable account IDs drive ownership-sensitive UI and reviewer status.
 
 Remaining: live installation-token scoping and bot-copy validation; native
 reviewer requests still use GitHub-shaped candidate/metadata fields. Native
-clone/fetch/push, protected branches and merges remain platform work below.
+clone/fetch/push, protected branches and merges are implemented in the first
+hosting milestone above; further repository policies remain phase-two work.
 
 ## P2: close scope and reliability gaps
 
@@ -167,8 +211,10 @@ do not establish browser performance.
 ## P3: evaluate after the pilot
 
 - Optional external permission providers beyond GitHub inheritance and native grants.
-- Repository management and authenticated clone/fetch/push, protected branches,
-  local merge execution, and outward code mirrors.
+- Complete phase-two repository management and outward code mirrors beyond the
+  first hosting milestone; add SSH, Git LFS, native checks/CI, code-owner and
+  signed-commit policies, source-storage quotas and maintenance, and a defined
+  GitHub social/project integration scope.
 - Additional versioning backends once one is selected: preserve review identity
   and history through migration and define capabilities around that backend's
   revision and change model. See [platform stages](architecture.md#stages-toward-an-independent-platform).

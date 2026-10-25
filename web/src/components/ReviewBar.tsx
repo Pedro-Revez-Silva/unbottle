@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { api, owns, type Check, type Comment, type PR, type Status } from "../lib/api";
+import { ApiError, api, owns, type Check, type Comment, type NativeMergeMethod, type NativeMergeStatus, type PR, type Status } from "../lib/api";
+import { short } from "../lib/util";
 import { useKeepOnScreen } from "../lib/util";
 
 // Merge-readiness in the header: reviewers, CI, blockers, and the review/merge actions.
@@ -74,7 +75,8 @@ export function ReviewBar({ pr, me, comments, canMerge }: { pr: PR; me: number; 
           {open === "review" && <ReviewPopover pr={pr} me={me} pending={pending} onDone={() => close(true)} />}
         </span>
       )}
-      {pr.state === "open" && pr.githubNumber > 0 && canMerge && (
+      {/* GitHub PRs merge on GitHub; PRs in hosted repositories merge here (status.native). */}
+      {pr.state === "open" && canMerge && (pr.githubNumber > 0 || !!st?.native) && (
         <span className="popover-anchor">
           <button
             ref={(b) => void (triggers.current.merge = b)}
@@ -85,7 +87,7 @@ export function ReviewBar({ pr, me, comments, canMerge }: { pr: PR; me: number; 
           >
             {st?.autoMerge?.enabled ? "Auto-merge on ⏱" : "Merge…"}
           </button>
-          {open === "merge" && st && <MergePopover pr={pr} st={st} onDone={() => close(true)} />}
+          {open === "merge" && st && (st.native ? <NativeMergePopover pr={pr} n={st.native} onDone={() => close(true)} /> : <MergePopover pr={pr} st={st} onDone={() => close(true)} />)}
         </span>
       )}
       {pr.state === "merged" && <span className="state state-merged">Merged</span>}
@@ -278,6 +280,108 @@ function MergePopover({ pr, st, onDone }: { pr: PR; st: Status; onDone: () => vo
       {update.error && (
         <p className="field-error" role="alert">
           Couldn't update the branch: {update.error.message}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const METHOD_LABEL: Record<NativeMergeMethod, string> = { merge: "Merge commit", squash: "Squash", "fast-forward": "Fast-forward" };
+
+// Merges a PR of a repository hosted by Unbottle: exactly the head and base shown here. If
+// either moved, nothing is merged and the status refreshes. Protection rules have no bypass.
+function NativeMergePopover({ pr, n, onDone }: { pr: PR; n: NativeMergeStatus; onDone: () => void }) {
+  const pop = useRef<HTMLDivElement>(null);
+  useKeepOnScreen(pop);
+  const qc = useQueryClient();
+  const all: NativeMergeMethod[] = ["merge", "squash", "fast-forward"];
+  const [method, setMethod] = useState<NativeMergeMethod>(() => (n.methods.includes("merge") ? "merge" : n.methods[0] ?? "merge"));
+  const defaultTitle = (m: NativeMergeMethod) => (m === "squash" ? `${pr.title} (PR #${pr.id})` : `Merge PR #${pr.id}: ${pr.title}`);
+  const [title, setTitle] = useState("");
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["pr", pr.id] });
+    qc.invalidateQueries({ queryKey: ["status", pr.id] });
+    qc.invalidateQueries({ queryKey: ["prs"] });
+    qc.invalidateQueries({ queryKey: ["repos", pr.repo] });
+  };
+  const merge = useMutation({
+    mutationFn: () =>
+      api.mergeNative(pr.id, {
+        method,
+        expectedHeadSha: n.headSha,
+        expectedBaseSha: n.baseSha,
+        title: method === "fast-forward" ? undefined : title.trim() || defaultTitle(method),
+      }),
+    onSuccess: () => {
+      refresh();
+      onDone();
+    },
+    onError: (e) => e instanceof ApiError && e.status === 409 && refresh(),
+  });
+  const available = n.methods.includes(method);
+  const why = (m: NativeMergeMethod) =>
+    n.conflicts && m !== "fast-forward"
+      ? "conflicts with the base branch"
+      : m === "fast-forward" && !n.fastForward
+        ? `${n.baseRef} has moved on since this branch started`
+        : "";
+  const err = merge.error instanceof ApiError ? merge.error : null;
+  const reason = err?.data.reason as string | undefined;
+  return (
+    <div ref={pop} className="popover merge-pop" id="merge-popover" role="dialog" aria-labelledby="native-merge-title">
+      <strong id="native-merge-title">Merge into {n.baseRef}</strong>
+      {n.blockers.length > 0 ? (
+        <ul className="blockers" aria-label="Blocking the merge">
+          {n.blockers.map((b) => (
+            <li key={b}>{b}</li>
+          ))}
+        </ul>
+      ) : (
+        <p className="good-text">Ready to merge.</p>
+      )}
+      {n.protection && (
+        <p className="muted small">
+          {n.baseRef} is protected
+          {n.requiredApprovals > 0 && (
+            <>
+              : {n.approvalsAtHead} of {n.requiredApprovals} required approval{n.requiredApprovals === 1 ? "" : "s"} on the latest commit
+            </>
+          )}
+          {n.changesRequested > 0 && <>, {n.changesRequested} reviewer{n.changesRequested === 1 ? "" : "s"} requested changes</>}
+          {n.unresolvedThreads > 0 && <>, {n.unresolvedThreads} unresolved thread{n.unresolvedThreads === 1 ? "" : "s"}</>}.
+        </p>
+      )}
+      <fieldset className="merge-methods">
+        <legend className="small muted">Method</legend>
+        {all.map((m) => (
+          <label key={m} className={`check ${n.methods.includes(m) ? "" : "disabled"}`}>
+            <input type="radio" name="native-merge-method" checked={method === m} disabled={!n.methods.includes(m)} onChange={() => (setMethod(m), merge.reset())} />{" "}
+            {METHOD_LABEL[m]}
+            {!n.methods.includes(m) && why(m) && <span className="muted small"> ({why(m)})</span>}
+          </label>
+        ))}
+      </fieldset>
+      {method !== "fast-forward" && (
+        <input aria-label="Commit title" value={title} placeholder={defaultTitle(method)} onChange={(e) => setTitle(e.target.value)} />
+      )}
+      <div className="row-end">
+        <span className="muted small spacer">
+          Merges exactly {short(n.headSha)} into {n.baseRef} at {short(n.baseSha)}.
+        </span>
+        <button className="primary" disabled={!n.canMerge || !available || merge.isPending} onClick={() => merge.mutate()}>
+          {merge.isPending ? "Merging…" : "Merge"}
+        </button>
+      </div>
+      {n.conflicts && <p className="muted small">The branch conflicts with {n.baseRef}. Merge or rebase it in a checkout and push again.</p>}
+      {merge.error && (
+        <p className="field-error" role="alert">
+          {reason === "head_changed"
+            ? `Nothing was merged: new commits were pushed to ${pr.headRef} (now ${short(String(err?.data.actual ?? ""))}). Review them first; the status above is refreshed.`
+            : reason === "base_changed" || reason === "stale_ref"
+              ? `Nothing was merged: ${n.baseRef} moved meanwhile. The status above is refreshed; check it and merge again.`
+              : reason === "merge_blocked"
+                ? `Nothing was merged: ${((err?.data.blockers as string[] | undefined) ?? [merge.error.message]).join("; ")}.`
+                : `Couldn't merge: ${merge.error.message}`}
         </p>
       )}
     </div>

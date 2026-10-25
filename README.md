@@ -1,11 +1,12 @@
 # Unbottle
 
 A development and review platform for humans and agents. Unbottle is intended to
-be the home for PRs, discussions, and reviews, with GitHub initially providing
-code hosting and an external copy of selected review records. Developers push
-code to GitHub and review it in Unbottle. The direction is independent review,
-then repository administration and hosting; see the [architecture and platform
-stages](docs/architecture.md).
+be the home for repositories, PRs, discussions and reviews. Connect GitHub for
+existing repositories, or host Git repositories directly in Unbottle without a
+GitHub account. GitHub can receive selected review records in the background.
+The [three-phase roadmap](docs/architecture.md#stages-toward-an-independent-platform)
+separates the review experience, Git repository platform and future continuous
+versioning for agents.
 
 The review experience includes:
 
@@ -29,8 +30,13 @@ The review experience includes:
   bounded outage access. See the [security contract](docs/architecture.md#identity-tenants-and-repository-authorization).
 - **Native repository permissions and bot copies**: repository administrators
   manage grants and can explicitly choose bot delivery for GitHub copies.
-  Authorized WorkOS members can review without linking GitHub; native repositories
-  accept branch content as Git bundles. See [repository permissions](docs/repository-permissions.md).
+  Authorized WorkOS members can review without linking GitHub.
+  See [repository permissions](docs/repository-permissions.md).
+- **Git repository hosting**: browse code and history at a pinned revision,
+  clone/fetch/push hosted repositories over authenticated HTTPS, administer branches
+  and protection, and merge native PRs at their reviewed head. CLI and MCP reads
+  use the same repository permissions. GitHub mirrors remain read-only source
+  copies here. See [repository hosting](docs/repository-hosting.md).
 - **Media from CI**: CI uploads screenshots and recordings with an API token, tied to the commit they were made for and grouped per run. Before/after image comparisons are shown with a slider. Videos can be transcribed: captions, a clickable transcript, and search over what was said.
 - **Agent-friendly**: an MCP server at `/mcp` gives agents a PR's full context in walkthrough order (with hunk IDs, review state, failing checks and video transcripts), plus comments, reviews, metadata and suggestions, and lets them propose walkthroughs for the author to accept. `unbottle pr context <id>` prints the same context. See [Agents](#agents).
 
@@ -38,8 +44,9 @@ Status: trial prototype. See [trial goals](docs/trial-goals.md) for feature scop
 [testing](docs/testing.md) for the automated coverage and local commands, and the
 [backlog](docs/backlog.md) for the remaining work before a live pilot.
 The WorkOS security layer has synthetic regression coverage. Company testing
-still requires a real WorkOS/GitHub pilot; the existing GitHub-only demo does
-not establish that readiness. See [security setup and migration](docs/security.md).
+still requires live identity, permission and recovery acceptance; GitHub-backed
+repositories additionally need a real GitHub pilot. An older GitHub-only demo
+does not establish that readiness. See [security setup and migration](docs/security.md).
 
 ## Self-hosting
 
@@ -124,14 +131,16 @@ revalidate. Failures never extend the last successful verification time.
 
 Webhooks record durable incoming work. Periodic reconciliation also refreshes
 known GitHub PRs and lists linked repositories to discover new or reopened PRs
-whose webhook was missed, by default every ten minutes. Repository discovery
-requires a GitHub App or bot token. While a local operation is
+whose webhook was missed, by default every ten minutes. Without an App/bot,
+reads use the member who explicitly connected the repository, with their access
+rechecked; disconnecting that member pauses background reads. While a local operation is
 pending or blocked, its intent takes precedence over incoming GitHub data;
 concurrent external edits are not merged automatically. Discarding a sync job
 stops delivery and lets later incoming data replace the affected local field.
 
-Merging, auto-merge, suggestion commits, and branch updates still require live
-GitHub checks. A locally saved review may not yet satisfy GitHub's merge rules;
+GitHub-backed merging, auto-merge, suggestion commits, and branch updates require
+live GitHub checks. Native repositories merge locally under Unbottle protection.
+A locally saved review may not yet satisfy GitHub's merge rules;
 the merge panel shows synchronization lag separately from merge readiness.
 
 GitHub holds only selected mirrored records. Back up the Unbottle database,
@@ -346,14 +355,18 @@ In the walkthrough panel, each proposal shows as a banner ("@bot proposed a walk
 
 ## Current limits
 
-- Automated integration tests use synthetic provider fixtures. A dedicated real
-  WorkOS environment, GitHub App installation, offboarding and webhook delivery,
-  and deployment/restore rehearsal still need a live pilot.
+- Automated integration tests use synthetic provider fixtures. Live WorkOS
+  offboarding/webhook delivery and deployment/restore acceptance remain pilot
+  gates. GitHub integration needs its own live OAuth pilot, and optional App/bot
+  transport needs a separate installation-token pilot.
 - Run a single Unbottle server process against each database. Sync recovery and
   worker coordination currently assume one process.
-- GitHub still hosts code and performs merges and suggestion commits. Independent
-  repository roles and administration, clone/push hosting, and additional
-  versioning backends are future [platform stages](docs/architecture.md).
+- Hosted repositories support Git smart HTTP, branch administration and native
+  protected merges. GitHub mirrors still use GitHub for code writes and merges.
+  SSH Git hosting, Git LFS, native CI/required checks, native auto-merge, code-owner
+  and signed-commit policies, external code publication and social integration
+  remain phase-two work. Alternative versioning is phase three; Git is the only
+  implemented backend. See [hosting limits](docs/repository-hosting.md).
 - Existing markerless comments that failed delivery before the durable queue was
   introduced are blocked for explicit review; automatically posting them could
   duplicate an earlier remote success.

@@ -299,6 +299,8 @@ export type Status = {
   mergeError?: string;
   syncPending: number;
   syncBlocked: number;
+  // PRs in repositories hosted by Unbottle: merged here, under the base branch's protection.
+  native?: NativeMergeStatus;
 };
 
 export type AuthMode = "workos" | "github-compat" | "dev";
@@ -327,6 +329,73 @@ export type Me = {
 export type GitHubRepoChoice = { id: number; fullName: string; private: boolean; permission: RepoPermission; registered: boolean };
 export type GitHubRepoPage = { repositories: GitHubRepoChoice[]; nextPage: number };
 export type APIToken = { id: number; name: string; prefix: string; createdAt: string; lastUsedAt?: string; expiresAt: string };
+
+// Code browsing and repository management. Every read pins one immutable revision and
+// reports it; see the server's repository API.
+export type RevisionId = { backend: "git"; id: string };
+export type BranchProtection = {
+  id: number;
+  pattern: string;
+  requirePullRequest: boolean;
+  requiredApprovals: number;
+  blockOnChangesRequested: boolean;
+  requireResolvedThreads: boolean;
+  allowForcePush: boolean;
+  allowDeletion: boolean;
+  updatedAt?: string;
+};
+export type ProtectionInput = Omit<BranchProtection, "id" | "updatedAt">;
+export type RepoInfo = Repo & {
+  description: string;
+  defaultBranch: string;
+  head: RevisionId | null;
+  empty: boolean;
+  // GitHub mirrors: browsing only; Git writes and branch administration happen on GitHub.
+  readOnly: boolean;
+  permission: RepoPermission;
+  canWrite: boolean;
+  canAdmin: boolean;
+  clone: { http: string | null; enabled: boolean };
+  protections?: BranchProtection[];
+  githubUrl?: string;
+};
+export type TreeEntry = { name: string; path: string; type: "tree" | "blob" | "symlink" | "submodule"; mode: string; oid: string; size?: number };
+export type Tree = { revision: RevisionId; ref: string | null; path: string; entries: TreeEntry[]; truncated: boolean };
+export type RepoBlob = {
+  revision: RevisionId;
+  ref: string | null;
+  path: string;
+  name: string;
+  oid: string;
+  mode: string;
+  size: number;
+  kind: "text" | "binary" | "symlink" | "submodule";
+  text?: string;
+  truncated?: boolean;
+  target?: string;
+  rawUrl?: string;
+};
+export type HistoryCommit = { sha: string; parents: string[]; authorName: string; authorDate: string; subject: string };
+export type History = { revision: RevisionId; ref: string | null; path: string; commits: HistoryCommit[]; nextCursor: string | null };
+export type BranchRef = { name: string; ref: string; revision: RevisionId; default: boolean; protected: boolean; protectionId?: number; updatedAt?: string };
+export type TagRef = { name: string; ref: string; revision: RevisionId };
+export type Refs = { defaultBranch: string; head: RevisionId | null; branches: BranchRef[]; tags: TagRef[]; truncated: boolean };
+export type NativeMergeMethod = "merge" | "squash" | "fast-forward";
+export type NativeMergeStatus = {
+  methods: NativeMergeMethod[];
+  fastForward: boolean;
+  conflicts: boolean;
+  baseRef: string;
+  baseSha: string;
+  headSha: string;
+  protection: BranchProtection | null;
+  requiredApprovals: number;
+  approvalsAtHead: number;
+  changesRequested: number;
+  unresolvedThreads: number;
+  canMerge: boolean;
+  blockers: string[];
+};
 
 // owns reports whether something belongs to the viewer, by stable account ID only: never by
 // a name or login (two people can share one), and never for unowned content (no ID). The
@@ -409,6 +478,21 @@ export const api = {
   fetchRepo: (name: string) => req<{ refreshed: number }>("POST", `/api/repos/${name}/fetch`),
   importRepo: (name: string) => req<{ imported: number; open: number }>("POST", `/api/repos/${name}/import`),
   branches: (name: string) => req<string[]>("GET", `/api/repos/${name}/branches`),
+  repo: (name: string) => req<RepoInfo>("GET", `/api/repos/${encodeURIComponent(name)}`),
+  updateRepo: (name: string, body: { description?: string; defaultBranch?: string }) => req<RepoInfo>("PATCH", `/api/repos/${encodeURIComponent(name)}`, body),
+  refs: (name: string) => req<Refs>("GET", `/api/repos/${encodeURIComponent(name)}/refs`),
+  tree: (name: string, revision: string, path: string) => req<Tree>("GET", `/api/repos/${encodeURIComponent(name)}/tree${q({ revision, path })}`),
+  blob: (name: string, revision: string, path: string) => req<RepoBlob>("GET", `/api/repos/${encodeURIComponent(name)}/blob${q({ revision, path })}`),
+  history: (name: string, revision: string, path: string, cursor?: string) =>
+    req<History>("GET", `/api/repos/${encodeURIComponent(name)}/history${q({ revision, path, cursor })}`),
+  createBranch: (name: string, branch: string, revision: string) => req<BranchRef>("POST", `/api/repos/${encodeURIComponent(name)}/branches`, { name: branch, revision }),
+  // Names the commit the person saw: a branch that moved since is not deleted (409 stale_ref).
+  deleteBranch: (name: string, branch: string, expectedRevision: string) =>
+    req<void>("DELETE", `/api/repos/${encodeURIComponent(name)}/branches/${branch.split("/").map(encodeURIComponent).join("/")}${q({ expectedRevision })}`),
+  protections: (name: string) => req<BranchProtection[]>("GET", `/api/repos/${encodeURIComponent(name)}/protections`),
+  createProtection: (name: string, p: ProtectionInput) => req<BranchProtection>("POST", `/api/repos/${encodeURIComponent(name)}/protections`, p),
+  updateProtection: (name: string, id: number, p: ProtectionInput) => req<BranchProtection>("PUT", `/api/repos/${encodeURIComponent(name)}/protections/${id}`, p),
+  deleteProtection: (name: string, id: number) => req<void>("DELETE", `/api/repos/${encodeURIComponent(name)}/protections/${id}`),
   createHostedRepo: (name: string) => req<Repo>("POST", "/api/repos/native", { name }),
   repoAccess: (name: string) => req<RepoAccess>("GET", `/api/repos/${encodeURIComponent(name)}/access`),
   setGrant: (name: string, userId: number, permission: RepoPermission) =>
@@ -480,6 +564,9 @@ export const api = {
   status: (id: number) => req<Status>("GET", `/api/prs/${id}/status`),
   merge: (id: number, method: "merge" | "squash" | "rebase", title?: string, message?: string) =>
     req<{ sha: string }>("POST", `/api/prs/${id}/merge`, { method, title, message }),
+  // Merges exactly the head and base the person saw; either moving refuses it (409).
+  mergeNative: (id: number, body: { method: NativeMergeMethod; expectedHeadSha: string; expectedBaseSha: string; title?: string }) =>
+    req<{ sha: string; method: NativeMergeMethod; baseRef: string; previousBaseSha: string; headSha: string; pr: PR }>("POST", `/api/prs/${id}/merge`, body),
   setAutoMerge: (id: number, enabled: boolean, method?: string, title?: string) =>
     req<{ enabled: boolean; method?: string; enabledBy?: string }>("PUT", `/api/prs/${id}/auto-merge`, { enabled, method, title }),
   updateBranch: (id: number) => req<{ status: string }>("POST", `/api/prs/${id}/update-branch`),
