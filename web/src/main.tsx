@@ -38,7 +38,7 @@ function Root() {
       <div className="state-card" role="alert">
         <h1>Can't verify your workspace access</h1>
         <p className="muted">
-          Unbottle checks with your company's identity provider that you still belong to this workspace. It can't reach it right now, and your last
+          Unbottle checks with its sign-in provider that you still belong to this workspace. It can't reach it right now, and your last
           confirmation is too old to rely on. Nothing is shown until it can be confirmed.
         </p>
         <button onClick={() => me.refetch()} disabled={me.isFetching}>
@@ -97,11 +97,11 @@ function SignIn({ mode, reason }: { mode?: AuthMode; reason?: string }) {
           </p>
         )}
         <a className="button primary big" href={`/auth/login?return_to=${next}`}>
-          {workos ? "Sign in with your company account" : "Sign in with GitHub"}
+          {workos ? "Sign in to Unbottle" : "Sign in with GitHub"}
         </a>
         <p className="muted small">
           {workos
-            ? "Sign-in uses your company's identity provider (WorkOS). Each repository uses its own access policy: GitHub permissions or grants in Unbottle."
+            ? "Use any sign-in method this server offers. Workspace membership is checked after sign-in, and each repository keeps its own permissions: GitHub's or grants in Unbottle."
             : "Unbottle acts on GitHub as you, with your repository permissions."}
         </p>
       </div>

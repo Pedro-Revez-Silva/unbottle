@@ -67,6 +67,7 @@ type Fake struct {
 	// TokenClientID overrides the client_id claim (to simulate another application's token).
 	TokenClientID string
 	calls         map[string]int
+	loggedOut     []string
 }
 
 type codeGrant struct {
@@ -169,6 +170,13 @@ func (f *Fake) Called(key string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls[key]
+}
+
+// LoggedOut lists the sessions ended through the browser logout URL, in order.
+func (f *Fake) LoggedOut() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.loggedOut...)
 }
 
 // Authorize simulates the hosted AuthKit page: user signs in, and the browser is sent to
@@ -411,6 +419,21 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(200)
 		w.Write([]byte("{}"))
+	case r.Method == "GET" && r.URL.Path == "/user_management/sessions/logout":
+		// The browser-facing logout: ends the session (and, at WorkOS, the hosted sign-in)
+		// and returns to return_to.
+		s := f.sessions[r.URL.Query().Get("session_id")]
+		if s == nil {
+			http.Error(w, "unknown session", http.StatusBadRequest)
+			return
+		}
+		s.revoked = true
+		f.loggedOut = append(f.loggedOut, s.id)
+		if to := r.URL.Query().Get("return_to"); to != "" {
+			http.Redirect(w, r, to, http.StatusFound)
+			return
+		}
+		w.WriteHeader(200)
 	case r.Method == "GET" && r.URL.Path == "/events":
 		after := r.URL.Query().Get("after")
 		types := map[string]bool{}

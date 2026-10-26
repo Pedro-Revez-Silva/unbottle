@@ -108,7 +108,7 @@ for (const variant of ["desktop", "phone"] as const) {
       if (demo && record) cap.actor(email.split("@")[0]);
       page.on("pageerror", (e) => errors.push(e.message));
       await page.goto(url);
-      await page.getByRole("link", { name: "Sign in with your company account" }).click();
+      await page.getByRole("link", { name: "Sign in to Unbottle" }).click();
       await page.getByRole("button", { name: email }).click();
       await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
       return page;

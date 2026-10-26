@@ -112,7 +112,7 @@ async function lab(info: TestInfo) {
       if (demo && opts.record) opts.cap?.actor(who);
       page.on("pageerror", (e) => errors.push(e.message));
       await page.goto(url);
-      await page.getByRole("link", { name: "Sign in with your company account" }).click();
+      await page.getByRole("link", { name: "Sign in to Unbottle" }).click();
       await page.getByRole("button", { name: email }).click();
       await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
       return page;

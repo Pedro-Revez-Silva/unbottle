@@ -251,7 +251,7 @@ test("without GitHub linking the inbox, panel and new-PR page offer only working
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.message));
     await page.goto(url);
-    await page.getByRole("link", { name: "Sign in with your company account" }).click();
+    await page.getByRole("link", { name: "Sign in to Unbottle" }).click();
     await page.getByRole("button", { name: "pat@acme.example" }).click();
 
     // The workspace chooser uses the app's dark theme.
@@ -547,7 +547,7 @@ test("Settings reconnects a linked GitHub account through the same link flow", a
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.message));
     await page.goto(url);
-    await page.getByRole("link", { name: "Sign in with your company account" }).click();
+    await page.getByRole("link", { name: "Sign in to Unbottle" }).click();
     await page.getByRole("button", { name: "alice@acme.example" }).click();
     await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
     expect((await fetch(`${github}/_fake/login?as=alice`, { method: "POST" })).ok).toBe(true);

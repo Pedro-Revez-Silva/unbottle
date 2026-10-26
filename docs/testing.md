@@ -113,6 +113,15 @@ destination check before queued work), `server/internal/db/migrate_test.go` and
   ambiguous logins left unbound, per-PR GitHub IDs, append-only audit log),
   fail-closed start-up configuration and the `adopt-repo` command.
 
+`signin_recovery_test.go` covers the refused-sign-in escape: the refusal page's
+single-use sign-out refused from another browser, cross-site, after use and after
+expiry; ending only the browser's own earlier session (another browser of that account
+keeps its session); no session, membership, grant or token for the refused WorkOS user
+and no email matching; the logout URL carrying no credential; signing in with another
+account afterwards; organization-selection refusals that have no WorkOS session; and the
+unchanged `POST /auth/logout` JSON. `server/internal/auth/pages_test.go` checks the
+refusal page's escaping and that the sign-out page continues without a form or script.
+
 `review_regression_test.go` keeps the independent review's regressions (2026-10-23):
 cross-tenant diff and checks caches, mirror collisions between legacy and new
 repositories, the explicit legacy-account claim (history, drafts and queued work kept),
@@ -160,7 +169,9 @@ and production frontend. It exercises:
 - WorkOS mode (`workos.spec.ts`, against `unbottle-fakeworkos`): sign-in through the
   simulated hosted page and workspace chooser, the "link your GitHub account" state with
   no repositories, repositories after linking, the selected workspace, a second tab
-  switching workspace (the first follows), and a refused non-member;
+  switching workspace (the first follows), and a refused non-member who, at phone width
+  and by keyboard, signs out through the fixture's logout URL, lands on the neutral
+  sign-in page (no automatic sign-in), cannot replay the sign-out, and signs in as a member;
 - two tabs (`identity.spec.ts`): another account signing in or signing out in one tab
   clears and updates the other.
 

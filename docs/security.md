@@ -60,7 +60,9 @@ instead of falling back to a weaker mode.
 
 - A **local user** is a stable Unbottle account (`users.id`). In WorkOS mode it is
   found by WorkOS user ID only; email addresses are stored for display and never used
-  to match or merge accounts.
+  to match or merge accounts. Any sign-in method enabled in AuthKit can be used, but
+  each method may produce a different WorkOS user (for example GitHub versus an invited
+  email address). Only that WorkOS user's own active membership admits it.
 - A **GitHub account link** is separate: the user starts it from a browser session and
   completes GitHub OAuth; Unbottle records the numeric GitHub ID it verified. One GitHub
   account links to at most one local user, and a user must disconnect before linking a
@@ -232,6 +234,20 @@ access only through a later authoritative read, when they sign in again.
 - Every sign-in and link flow (WorkOS, GitHub) uses a single-use, ten-minute state bound
   to the initiating browser by a flow cookie; WorkOS sign-in also uses PKCE. A callback
   opened in another browser is refused. A GitHub link must return to the same session.
+- A refused WorkOS sign-in (no active membership of a served workspace, a disabled local
+  account or impersonation) creates no session, membership or grant. When WorkOS issued
+  a session, the refusal page offers **Sign out and use another account**, a form post to
+  `POST /auth/workos/denied-signout` carrying a single-use, ten-minute state bound to the
+  same flow cookie. Only the WorkOS session and user IDs are stored, and they are sealed.
+  Another browser, a cross-site `Origin`, an expired state or a replay is refused. The post
+  ends this browser's own earlier Unbottle session, if it has one, and clears the
+  session and flow cookies. It then shows a same-site page that continues to the
+  WorkOS logout URL for the refused session, with the same `return_to` as
+  `POST /auth/logout`. That page uses a meta refresh plus a link, because the pages' CSP
+  `form-action 'self'` blocks redirecting a form post to another origin. The refused
+  session is not revoked through the API first. A refusal at organization selection has
+  no WorkOS session, so the page offers no provider sign-out and says so. `POST /auth/logout`
+  is unchanged.
 - WorkOS access tokens are verified by the SDK (RS256 against the client's JWKS,
   issuer, audience when present, expiry); Unbottle also requires the subject to be the
   returned user, the `client_id` claim (when present) to be this application, and the
@@ -433,6 +449,10 @@ Provider acceptance:
    account can read appear.
 3. Sign in as a WorkOS user with no membership, with an inactive membership, and as a
    member of an organization not in `UNBOTTLE_WORKOS_TENANTS`: each is refused.
+   From the refusal, **Sign out and use another account** returns to Unbottle's sign-in
+   page (the sign-out redirect must land on `https://<host>/`, and the environment needs a
+   working app homepage URL), and the next sign-in offers the hosted page again rather than
+   the refused account.
 4. Confirm a real access token's claims (`iss`, `sub`, `sid`, `org_id`, `client_id`)
    verify (sign-in succeeds) and that the issuer matches `UNBOTTLE_WORKOS_ISSUER` if a
    custom domain is used.

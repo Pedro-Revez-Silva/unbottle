@@ -196,7 +196,7 @@ test("rendered GitHub legacy claim preserves account identity and revokes its ol
     await stop(server.child);
     Object.assign(env, { UNBOTTLE_AUTH_MODE: "workos", UNBOTTLE_WORKOS_API_KEY: "sk_test_fixture", UNBOTTLE_WORKOS_CLIENT_ID: "client_edge", UNBOTTLE_WORKOS_BASE_URL: workos, UNBOTTLE_WORKOS_TENANTS: "acme=org_acme01" });
     server = start(resolve(bin, "unbottle-server"), [], env, info.outputPath("claim-company.log")); await server.ready(`${url}/readyz`);
-    await page.goto(url); await page.getByRole("link", { name: "Sign in with your company account", exact: true }).click();
+    await page.goto(url); await page.getByRole("link", { name: "Sign in to Unbottle", exact: true }).click();
     await page.getByRole("button", { name: "alice@acme.example", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Link GitHub account", exact: true }).click();

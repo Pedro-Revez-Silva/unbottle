@@ -8,7 +8,8 @@ import { port, start, stop } from "./fixtures";
 
 // WorkOS mode end to end in a browser, against the WorkOS protocol fixture (not live
 // WorkOS): sign-in through the (simulated) hosted page, the GitHub link required before any
-// repository is visible, the selected workspace, and a refused non-member.
+// repository is visible, the selected workspace, and a refused non-member who signs out to
+// use another account.
 test("WorkOS scopes GitHub-authority repositories through linking and refuses non-members", async ({ browser }, info) => {
   const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const bin = process.env.UNBOTTLE_E2E_BIN;
@@ -82,9 +83,9 @@ test("WorkOS scopes GitHub-authority repositories through linking and refuses no
     const aliceContext = await browser.newContext();
     const alice = await aliceContext.newPage();
     await alice.goto(url);
-    await expect(alice.getByRole("link", { name: "Sign in with your company account" })).toBeVisible();
+    await expect(alice.getByRole("link", { name: "Sign in to Unbottle", exact: true })).toBeVisible();
     await shot(alice, "1-sign-in");
-    await alice.getByRole("link", { name: "Sign in with your company account" }).click();
+    await alice.getByRole("link", { name: "Sign in to Unbottle", exact: true }).click();
     await expect(alice.getByRole("heading", { name: "Fake AuthKit" })).toBeVisible();
     await alice.getByRole("button", { name: "alice@acme.example" }).click();
     // Alice belongs to two workspaces: she chooses one.
@@ -121,14 +122,45 @@ test("WorkOS scopes GitHub-authority repositories through linking and refuses no
     await expect(alice.locator(".home-side")).not.toContainText("project");
     await shot(alice, "4b-other-tab-followed-switch");
 
-    // A member of an organization this server doesn't serve gets a clear refusal.
-    const nina = await (await browser.newContext()).newPage();
+    // A member of an organization this server doesn't serve gets a clear refusal, and can sign
+    // out of the identity provider to use another account (keyboard only, phone width).
+    const nina = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
     await nina.goto(url);
-    await nina.getByRole("link", { name: "Sign in with your company account" }).click();
+    await expect(nina.getByText("Use any sign-in method this server offers.")).toBeVisible();
+    await expect(nina.getByText(/company/i)).toHaveCount(0);
+    await nina.getByRole("link", { name: "Sign in to Unbottle", exact: true }).click();
     await nina.getByRole("button", { name: "nina@other.example" }).click();
     await expect(nina.getByRole("heading", { name: "No workspace access" })).toBeVisible();
     expect((await nina.request.get(`${url}/api/me`)).status()).toBe(401);
+    const signOut = nina.getByRole("button", { name: "Sign out and use another account" });
+    const box = await signOut.boundingBox();
+    expect(box && box.x >= 0 && box.x + box.width <= 390 && box.height >= 24).toBe(true);
     await shot(nina, "5-non-member-refused");
+    const flow = await nina.locator('form[action="/auth/workos/denied-signout"] input[name="flow"]').inputValue();
+    expect(flow.length).toBeGreaterThan(20);
+    await signOut.focus();
+    await expect(signOut).toBeFocused();
+    const logout = nina.waitForRequest((r) => r.url().startsWith(`${workos}/user_management/sessions/logout?`));
+    await nina.keyboard.press("Enter");
+    const logoutURL = new URL((await logout).url());
+    expect(logoutURL.searchParams.get("return_to")).toBe(`${url}/`);
+    expect([...logoutURL.searchParams.keys()].sort()).toEqual(["return_to", "session_id"]);
+    // Back on Unbottle's neutral sign-in, not signed in again automatically.
+    await expect(nina.getByRole("link", { name: "Sign in to Unbottle", exact: true })).toBeVisible();
+    expect(new URL(nina.url()).pathname).toBe("/");
+    expect((await nina.request.get(`${url}/api/me`)).status()).toBe(401);
+    await shot(nina, "5b-refused-account-signed-out");
+    // The used sign-out can't be replayed.
+    const replay = await nina.request.post(`${url}/auth/workos/denied-signout`, { form: { flow }, headers: { Origin: url }, maxRedirects: 0 });
+    expect(replay.status()).toBe(400);
+    expect(await replay.text()).toContain("Sign-out link expired");
+    // Another account works in the same browser.
+    await nina.goto(url);
+    await nina.getByRole("link", { name: "Sign in to Unbottle", exact: true }).click();
+    await nina.getByRole("button", { name: "alice@acme.example" }).click();
+    await nina.getByRole("button", { name: "acme" }).click();
+    await expect(nina.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
+    await shot(nina, "5c-other-account-signed-in");
 
     succeeded = true;
   } finally {

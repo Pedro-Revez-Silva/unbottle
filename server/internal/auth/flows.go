@@ -31,6 +31,7 @@ const (
 	purposeWorkOSSignIn = "workos_signin"
 	purposeWorkOSSelect = "workos_select"
 	purposeGitHubClaim  = "github_claim"
+	purposeWorkOSDenied = "workos_denied"
 )
 
 func (s *Service) flowCookieName() string {
@@ -137,9 +138,10 @@ const pageStyle = `<style>:root{color-scheme:dark}body{margin:0;min-height:100vh
 const pageBrand = `<div class="brand"><span class="mark" aria-hidden="true">U</span>Unbottle</div>`
 
 // page renders a small self-contained result page (errors, organization choice).
-var pageTmpl = template.Must(template.New("p").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Title}} · Unbottle</title>
+var pageTmpl = template.Must(template.New("p").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Title}} · Unbottle</title>{{if .Continue}}<meta http-equiv="refresh" content="0;url={{.Continue}}">{{end}}
 ` + pageStyle + `</head>
-<body><main class="box">` + pageBrand + `<h1>{{.Title}}</h1><p>{{.Message}}</p>{{if .Choices}}<form method="post" action="/auth/workos/select"><input type="hidden" name="flow" value="{{.Flow}}">{{range .Choices}}<button class="choice" name="tenant" value="{{.Slug}}"><span>{{.Name}}</span>{{if ne .Name .Slug}}<span class="slug">{{.Slug}}</span>{{end}}</button>{{end}}</form>{{end}}
+<body><main class="box">` + pageBrand + `<h1>{{.Title}}</h1>{{if .Account}}<p>You signed in as <strong>{{.Account}}</strong>.</p>{{end}}<p>{{.Message}}</p>{{if .Choices}}<form method="post" action="/auth/workos/select"><input type="hidden" name="flow" value="{{.Flow}}">{{range .Choices}}<button class="choice" name="tenant" value="{{.Slug}}"><span>{{.Name}}</span>{{if ne .Name .Slug}}<span class="slug">{{.Slug}}</span>{{end}}</button>{{end}}</form>{{end}}
+{{if .SignOut}}<form method="post" action="/auth/workos/denied-signout"><input type="hidden" name="flow" value="{{.SignOut}}"><button>Sign out and use another account</button></form>{{end}}{{if .Note}}<p class="muted">{{.Note}}</p>{{end}}{{if .Continue}}<p><a href="{{.Continue}}">Continue signing out</a></p>{{end}}
 <p class="muted"><a href="/">Back to Unbottle</a></p></main></body></html>`))
 
 type choice struct{ Slug, Name string }
@@ -486,9 +488,121 @@ func (s *Service) signInFailed(w http.ResponseWriter, r *http.Request, err error
 	page(w, http.StatusBadGateway, "Sign-in unavailable", "Unbottle couldn't reach the identity provider. Try again shortly.")
 }
 
-func (s *Service) denyNoWorkspace(w http.ResponseWriter, r *http.Request, workosUser string) {
+const noWorkspaceMsg = "The account you signed in with isn't an active member of any workspace this Unbottle server serves. An administrator can add it, or you can use another account."
+
+// denyNoWorkspace refuses a sign-in whose WorkOS session was verified (a is non-nil) or that
+// stopped at organization selection, before WorkOS issued any session (a is nil).
+func (s *Service) denyNoWorkspace(w http.ResponseWriter, r *http.Request, f flowState, a *Authenticated) {
+	workosUser := ""
+	if a != nil {
+		workosUser = a.UserID
+	}
 	s.audit(r.Context(), audit.Entry{ActorKind: audit.KindWorkOS, Action: "session.sign_in_refused", Detail: map[string]any{"reason": "no allowed workspace", "workosUser": workosUser}})
-	page(w, http.StatusForbidden, "No workspace access", "Your account isn't an active member of any workspace this Unbottle server serves. Ask your administrator to add you to the organization.")
+	s.denySignIn(w, r, f, a, "No workspace access", noWorkspaceMsg)
+}
+
+type deniedSignIn struct {
+	SessionID string `json:"sid"`
+	User      string `json:"user"`
+}
+
+// denySignIn renders a refused sign-in. No Unbottle session exists for it, so POST
+// /auth/logout can't end the identity provider's session and signing in again would return
+// the same account. When WorkOS issued a session, the page offers a sign-out bound to this
+// browser by a single-use state (only the session and user IDs are kept, sealed); without
+// one there is nothing at WorkOS for Unbottle to end, and the page says so.
+func (s *Service) denySignIn(w http.ResponseWriter, r *http.Request, f flowState, a *Authenticated, title, msg string) {
+	if a == nil || a.SessionID == "" || s.WorkOS == nil {
+		renderPage(w, http.StatusForbidden, map[string]any{"Title": title, "Message": msg,
+			"Note": "Unbottle didn't start a session with your identity provider for this sign-in. To use another account, sign out at your identity provider if it signs you in automatically, then sign in to Unbottle again."})
+		return
+	}
+	b, _ := json.Marshal(deniedSignIn{SessionID: a.SessionID, User: a.UserID})
+	sealed, err := s.seal(string(b))
+	next := flowState{state: randToken(24), purpose: purposeWorkOSDenied, browserHash: f.browserHash, pending: sealed}
+	if err == nil {
+		err = s.saveState(r.Context(), next)
+	}
+	if err != nil {
+		slog.Error("save denied sign-in", "err", err)
+		page(w, http.StatusForbidden, title, msg)
+		return
+	}
+	renderPage(w, http.StatusForbidden, map[string]any{"Title": title, "Message": msg, "SignOut": next.state, "Account": a.Email})
+}
+
+// WorkOSDeniedSignOut ends a refused sign-in's WorkOS session so another account can be used.
+// It accepts only the single-use state from denySignIn, in the browser that signed in, from
+// this site, and continues to the identity provider's logout. It never creates a session or
+// membership. The browser's own Unbottle session, if it still had one from an earlier
+// sign-in, ends too; no other session is touched.
+func (s *Service) WorkOSDeniedSignOut(w http.ResponseWriter, r *http.Request) {
+	if s.mode() != ModeWorkOS || s.WorkOS == nil {
+		http.NotFound(w, r)
+		return
+	}
+	ctx := r.Context()
+	if o := r.Header.Get("Origin"); o != "" && !s.sameSite(o) {
+		page(w, http.StatusForbidden, "Sign-out refused", "Sign out from Unbottle itself.")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if err := r.ParseForm(); err != nil {
+		page(w, http.StatusBadRequest, "Start again", "The request couldn't be read.")
+		return
+	}
+	f, err := s.takeState(ctx, r.PostForm.Get("flow"))
+	if err != nil || f.purpose != purposeWorkOSDenied {
+		page(w, http.StatusBadRequest, "Sign-out link expired", "This sign-out link has expired or was already used. Sign in again to get a new one.")
+		return
+	}
+	if !s.flowMatches(r, f.browserHash) {
+		s.audit(ctx, audit.Entry{ActorKind: audit.KindUser, Action: "auth.flow_rejected", Detail: map[string]any{"purpose": f.purpose, "reason": "browser mismatch"}})
+		page(w, http.StatusBadRequest, "Start again", "This sign-out was started in a different browser.")
+		return
+	}
+	raw, err := s.open(f.pending)
+	var d deniedSignIn
+	if err != nil || json.Unmarshal([]byte(raw), &d) != nil || d.SessionID == "" {
+		page(w, http.StatusBadRequest, "Start again", "This sign-out can't be completed.")
+		return
+	}
+	if c, err := r.Cookie(s.cookieName()); err == nil {
+		if sess, err := s.loadSession(ctx, hash(c.Value)); err == nil {
+			s.DB.ExecContext(ctx, `DELETE FROM sessions WHERE id_hash=?`, sess.hash)
+			// The refused session itself is ended by the browser's logout below; revoking it
+			// first could leave the identity provider's own sign-in in place.
+			if sess.workosSID != "" && sess.workosSID != d.SessionID {
+				cctx, cancel := context.WithTimeout(ctx, upstreamTimeout)
+				if err := s.WorkOS.RevokeSession(cctx, sess.workosSID); err != nil {
+					slog.Warn("revoke WorkOS session at sign-out", "err", err)
+				}
+				cancel()
+			}
+			s.audit(ctx, audit.Entry{TenantID: sess.tenant, ActorID: sess.uid, ActorKind: audit.KindUser, Action: "session.signed_out"})
+		}
+	}
+	s.clearSessionCookie(w)
+	http.SetCookie(w, &http.Cookie{Name: s.flowCookieName(), Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: s.secureCookies(), SameSite: http.SameSiteLaxMode})
+	s.audit(ctx, audit.Entry{ActorKind: audit.KindWorkOS, Action: "session.refused_signed_out", Detail: map[string]any{"workosUser": d.User}})
+	// The page's CSP (form-action 'self') would block a redirect from this form post to the
+	// identity provider, so a same-site page continues there; a link covers browsers that
+	// don't follow the refresh.
+	logout := s.WorkOS.LogoutURL(d.SessionID, strings.TrimRight(s.PublicURL, "/")+"/")
+	if u, err := url.Parse(logout); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		slog.Error("WorkOS logout URL unusable")
+		logout = "/"
+	}
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	renderPage(w, http.StatusOK, map[string]any{"Title": "Signing you out", "Continue": logout,
+		"Message": "Unbottle is ending this sign-in with your identity provider, then returns to the Unbottle sign-in page, where you can use another account."})
+}
+
+// sameSite reports whether origin is this server's public origin.
+func (s *Service) sameSite(origin string) bool {
+	pu, err1 := url.Parse(s.PublicURL)
+	ou, err2 := url.Parse(origin)
+	return err1 == nil && err2 == nil && s.PublicURL != "" && strings.EqualFold(pu.Scheme+"://"+pu.Host, ou.Scheme+"://"+ou.Host)
 }
 
 // allowedTenants: usable tenants, optionally limited to one requested tenant.
@@ -546,7 +660,7 @@ func (s *Service) resolveTenant(w http.ResponseWriter, r *http.Request, f flowSt
 	}
 	switch len(candidates) {
 	case 0:
-		s.denyNoWorkspace(w, r, a.UserID)
+		s.denyNoWorkspace(w, r, f, a)
 	case 1:
 		s.scopeAndFinish(w, r, f, a.RefreshToken, a.UserID, candidates[0])
 	default:
@@ -599,7 +713,7 @@ func (s *Service) chooseFromSelection(w http.ResponseWriter, r *http.Request, f 
 	}
 	switch len(candidates) {
 	case 0:
-		s.denyNoWorkspace(w, r, "")
+		s.denyNoWorkspace(w, r, f, nil)
 	case 1:
 		s.selectAndFinish(w, r, f, sel.PendingToken, candidates[0])
 	default:
@@ -716,7 +830,7 @@ func (s *Service) finishWorkOS(w http.ResponseWriter, r *http.Request, f flowSta
 	ctx := r.Context()
 	if a.Impersonated && !s.AllowImpersonation {
 		s.audit(ctx, audit.Entry{TenantID: t.ID, ActorKind: audit.KindWorkOS, Action: "session.sign_in_refused", Detail: map[string]any{"reason": "impersonation", "workosUser": a.UserID}})
-		page(w, http.StatusForbidden, "Impersonation not allowed", "This server doesn't accept impersonated sessions.")
+		s.denySignIn(w, r, f, a, "Impersonation not allowed", "This server doesn't accept impersonated sessions.")
 		return
 	}
 	var uid int64
@@ -728,7 +842,7 @@ func (s *Service) finishWorkOS(w http.ResponseWriter, r *http.Request, f flowSta
 		  last_seen_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
 		RETURNING id, status`, a.UserID, a.Email, a.Name, a.AvatarURL).Scan(&uid, &status)
 	if err != nil || status != "active" {
-		page(w, http.StatusForbidden, "Sign-in refused", "This account can't sign in to Unbottle.")
+		s.denySignIn(w, r, f, a, "Sign-in refused", "This account can't sign in to Unbottle.")
 		return
 	}
 	active, err := s.verifyMembership(ctx, t, uid)
@@ -737,7 +851,7 @@ func (s *Service) finishWorkOS(w http.ResponseWriter, r *http.Request, f flowSta
 		s.signInFailed(w, r, err)
 		return
 	case !active:
-		s.denyNoWorkspace(w, r, a.UserID)
+		s.denyNoWorkspace(w, r, f, a)
 		return
 	}
 	// Record memberships of the server's other workspaces too, so the user can switch to

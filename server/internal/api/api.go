@@ -215,6 +215,7 @@ func (s *Server) Routes() http.Handler {
 	root.HandleFunc("GET /auth/callback", s.Auth.Callback)
 	root.HandleFunc("GET /auth/workos/callback", s.Auth.WorkOSCallback)
 	root.HandleFunc("POST /auth/workos/select", s.Auth.WorkOSSelect)
+	root.HandleFunc("POST /auth/workos/denied-signout", s.Auth.WorkOSDeniedSignOut)
 	root.HandleFunc("POST /auth/github/claim", s.Auth.GitHubClaim)
 	root.HandleFunc("POST /auth/logout", s.logout)
 	root.HandleFunc("POST /webhooks/workos", s.Auth.WorkOSWebhook)

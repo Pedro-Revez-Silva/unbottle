@@ -57,7 +57,7 @@ test("Unbottle repository permissions: grant, live revocation, last admin, hoste
   };
   const signIn = async (page: Page, email: string) => {
     await page.goto(url);
-    await page.getByRole("link", { name: "Sign in with your company account" }).click();
+    await page.getByRole("link", { name: "Sign in to Unbottle" }).click();
     await page.getByRole("button", { name: email }).click();
     await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
   };
