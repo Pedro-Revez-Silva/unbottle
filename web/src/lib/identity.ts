@@ -74,3 +74,10 @@ export function watchIdentity(qc: Cache, key: string) {
 export function announce() {
   channel?.postMessage({ kind: "changed" });
 }
+
+// Whether this document still shows the identity key named (and its view hasn't ended).
+// In-page drafts check it before each request, so they are never sent under a session that
+// another tab switched to a different account.
+export function stillShowing(key: string) {
+  return !ended && current === key;
+}

@@ -12,10 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/audit"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/continuous"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/diff"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/logx"
@@ -70,6 +72,11 @@ type Server struct {
 	reach         reachCache
 	refLock       refLocks
 	gitSlots      chan struct{}
+
+	// lab is the experimental Continuous Lab's object store; nil while the lab is off (see
+	// SetContinuousLab). labHook is a test hook run at named points of lab writes.
+	lab     atomic.Pointer[continuous.Objects]
+	labHook atomic.Pointer[func(ctx context.Context, stage string) error]
 }
 
 // Routes returns the full HTTP surface. Everything under /api, /media and /mcp requires a
@@ -193,6 +200,8 @@ func (s *Server) Routes() http.Handler {
 	h("PUT /api/media/{mid}/chapters", s.putChapters)
 	h("GET /api/media/{mid}/transcript", s.getTranscript)
 	mux.HandleFunc("GET /media/{mid}/{variant}", s.serveMedia)
+
+	s.labRoutes(h)
 
 	h("GET /api/prs/{id}/agent-context", s.agentContext)
 	mux.Handle("/mcp", s.mcpHandler())

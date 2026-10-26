@@ -105,6 +105,11 @@ GitHub tokens. Proxy/tunnel body and request-duration limits may be lower than
 the server's 512 MiB incoming-pack and 30-minute request limits. SSH Git is not
 implemented. See [hosting, branch protection and native merges](repository-hosting.md).
 
+The optional [Continuous Lab POC](continuous-lab.md) is off by default. Enable
+`UNBOTTLE_CONTINUOUS_POC=1` explicitly to try it with synthetic data. Its default
+object directory is inside `/data`; include it with SQLite in every consistent
+backup. A custom `UNBOTTLE_CONTINUOUS_DIR` needs its own persistent mount and backup.
+
 ## 3. Connect GitHub
 
 Basic mode uses a GitHub **OAuth App**: developers authorize once, and Unbottle

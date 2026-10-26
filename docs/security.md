@@ -9,6 +9,29 @@ A successful live sign-in does not establish the complete isolation, offboarding
 transport and recovery matrix. Record the applicable live acceptance results
 before company use (see [Live verification](#live-verification-required-before-company-use)).
 
+## Experimental Continuous Lab
+
+The [Continuous Lab](continuous-lab.md) is disabled by default and uses the same
+tenant membership and native repository grants as its host repository. A change's
+unsent browser draft and private saved revisions belong to its owner; repository
+administration does not expose another user's private workspace. Sharing or
+integrating makes one exact snapshot available to authorized repository readers.
+Revision IDs and object hashes confer no access. Lab file downloads are served
+as source data, and configured validation rules never execute repository code.
+
+Each agent should have a separate change and managed directory. Agents using one
+person's token share that person's authority; this POC does not issue independent
+agent identities or reduced delegated scopes. Keep tokens out of source files.
+The managed checkout stores no credentials, but its source and pending journals
+can contain private data. Browser drafts remain in memory until acknowledged;
+closing or reloading a page can lose unsent work. Follow the lab's complete-data
+backup procedure: a database-only restore cannot recover its source objects.
+
+Use synthetic data first. The lab is a single-process POC with bounded manifests,
+no object garbage collection or global storage quota, and no independent approval
+or executable CI attestation requirement. It does not change ordinary Git branch
+protection or imply that a passing declarative check proves code is safe.
+
 ## Modes
 
 `UNBOTTLE_AUTH_MODE` selects how people sign in. Configuration problems stop the server

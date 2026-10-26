@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -278,5 +279,42 @@ func TestBindGitHubRepoCommand(t *testing.T) {
 	d.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action IN ('repo.adopted','repo.github_bound')`).Scan(&n)
 	if n != 2 {
 		t.Fatalf("operator actions not audited: %d", n)
+	}
+}
+
+// The Continuous Lab is off unless UNBOTTLE_CONTINUOUS_POC turns it on; any other value, or
+// a store that can't be prepared, refuses to start.
+func TestContinuousLabFlag(t *testing.T) {
+	data := t.TempDir()
+	for _, v := range []string{"", "0", "off", "false", "OFF"} {
+		t.Setenv("UNBOTTLE_CONTINUOUS_POC", v)
+		if o, err := continuousLab(data); err != nil || o != nil {
+			t.Fatalf("%q: %v %v", v, o, err)
+		}
+	}
+	for _, v := range []string{"yes", "2", "enabled", " on"} {
+		t.Setenv("UNBOTTLE_CONTINUOUS_POC", v)
+		if _, err := continuousLab(data); err == nil {
+			t.Fatalf("%q accepted", v)
+		}
+	}
+	t.Setenv("UNBOTTLE_CONTINUOUS_POC", "on")
+	o, err := continuousLab(data)
+	if err != nil || o == nil || o.Root() != filepath.Join(data, "continuous") {
+		t.Fatalf("on: %v %v", o, err)
+	}
+	if fi, err := os.Stat(o.Root()); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("store dir: %v %v", fi, err)
+	}
+	custom := filepath.Join(t.TempDir(), "lab")
+	t.Setenv("UNBOTTLE_CONTINUOUS_DIR", custom)
+	if o, err := continuousLab(data); err != nil || o.Root() != custom {
+		t.Fatalf("custom dir: %v %v", o, err)
+	}
+	blocker := filepath.Join(t.TempDir(), "file")
+	os.WriteFile(blocker, []byte("x"), 0o600)
+	t.Setenv("UNBOTTLE_CONTINUOUS_DIR", filepath.Join(blocker, "sub"))
+	if _, err := continuousLab(data); err == nil {
+		t.Fatal("unusable store accepted")
 	}
 }

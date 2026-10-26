@@ -115,12 +115,17 @@ jobs:
       - name: Verify non-root runtime and local readiness
         run: |
           test "$(docker image inspect --format '{{.Config.User}}' unbottle:ci)" = unbottle
-          docker run --detach --name unbottle-ci-smoke \
+          docker run --detach --name unbottle-ci-smoke --network none \
             --env UNBOTTLE_AUTH_MODE=dev --env UNBOTTLE_ADDR=127.0.0.1:7420 \
+            --env UNBOTTLE_CONTINUOUS_POC=1 \
+            --env GITHUB_TOKEN=synthetic-ci-token \
+            --env UNBOTTLE_GITHUB_API_URL=http://127.0.0.1:9 \
             --env UNBOTTLE_STORAGE_DIR=/data/media unbottle:ci
           for attempt in $(seq 1 30); do
             if docker exec unbottle-ci-smoke unbottle-server healthcheck; then
               docker exec unbottle-ci-smoke wget -q -O - http://127.0.0.1:7420/readyz
+              docker exec unbottle-ci-smoke wget -q -O - http://127.0.0.1:7420/api/continuous \
+                | grep -q '"enabled":true'
               exit 0
             fi
             sleep 1

@@ -4,6 +4,25 @@ The Go suite covers the diff engine, walkthroughs, access control, GitHub review
 and comment integration, media processing, MCP, setup, health checks, logging and
 backups. Integration tests use `server/internal/api/ghfake`, not github.com.
 
+The opt-in [Continuous Lab](continuous-lab.md) adds tests in
+`server/internal/continuous`, `server/internal/api/lab*_test.go`,
+`continuous_parent_acceptance_test.go`, and `cli/cmd/unbottle/lab*_test.go`.
+They cover immutable source objects, atomic expected-head saves and idempotent
+retries, private/shared visibility across users and tenants, declared checkpoint
+dependencies, chronological concurrent integration, retained conflicts and explicit
+rebase, frozen candidates, server validation and release promotion. Fault tests
+check object/metadata boundaries, missing content, transaction rollback and restart.
+The configured validator runs declarative rules, not arbitrary build commands.
+
+Managed-directory tests exercise checkout, add/edit/delete/mode sync, ignored
+files, pending requests after a lost response, pull/restart, symlink refusal,
+historical restore and watch. Browser tests in `web/e2e/lab*.spec.ts` cover editing,
+autosave failures and stale heads, conflict resolution, exact candidates and
+permission-dependent controls. `web/unit/autosave.test.ts` exercises request
+serialization, retries and retained drafts. These use owned synthetic fixtures;
+process-restart checks do not certify physical power-loss behavior, and viewport
+emulation does not establish real-device or Safari compatibility.
+
 Review actions are saved in Unbottle first and copied to GitHub by a durable sync
 queue. Integration tests run that queue deterministically with `drainAll`, which
 also fails the test if any job is left queued, blocked or failing; assertions about

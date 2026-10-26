@@ -21,6 +21,7 @@ import (
 
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/api"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/continuous"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/db"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/diff"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
@@ -151,6 +152,14 @@ func run() error {
 	if srv.PullInterval == 0 {
 		srv.PullInterval = -1 // explicitly disabled: webhooks and manual sync only
 	}
+	lab, err := continuousLab(dataDir)
+	if err != nil {
+		return err
+	}
+	if lab != nil {
+		srv.SetContinuousLab(lab)
+		slog.Warn("the experimental Continuous Lab is on; back up its object store with the database", "dir", lab.Root())
+	}
 
 	// Without a sign-in mode, Unbottle only runs single-user on loopback. On a public address
 	// it serves just /setup and health checks until sign-in is configured.
@@ -275,6 +284,25 @@ func run() error {
 }
 
 // duration reads a Go duration (e.g. 168h, 10m) from the environment.
+// continuousLab opens the experimental Continuous Lab's object store when
+// UNBOTTLE_CONTINUOUS_POC is on (UNBOTTLE_CONTINUOUS_DIR, default <data>/continuous). Any value
+// other than on/off, or a store that can't be prepared, stops the server.
+func continuousLab(dataDir string) (*continuous.Objects, error) {
+	switch v := strings.ToLower(os.Getenv("UNBOTTLE_CONTINUOUS_POC")); v {
+	case "", "off", "0", "false":
+		return nil, nil
+	case "on", "1", "true":
+	default:
+		return nil, fmt.Errorf("UNBOTTLE_CONTINUOUS_POC must be on or off, not %q", v)
+	}
+	dir := env("UNBOTTLE_CONTINUOUS_DIR", filepath.Join(dataDir, "continuous"))
+	o, err := continuous.OpenObjects(dir)
+	if err != nil {
+		return nil, fmt.Errorf("UNBOTTLE_CONTINUOUS_DIR: %w", err)
+	}
+	return o, nil
+}
+
 func duration(k string, def time.Duration) (time.Duration, error) {
 	v := os.Getenv(k)
 	if v == "" {

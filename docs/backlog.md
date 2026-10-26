@@ -15,7 +15,26 @@ lives in [trial-goals.md](trial-goals.md); available automated coverage lives in
 3. **Continuous centralized versioning:** workspaces, stable logical changes,
    immutable revisions, concurrent agents and promotion of validated candidates.
    The workflow is defined in [architecture.md](architecture.md#phase-three-continuous-centralized-versioning);
-   no replacement versioning engine has been chosen or implemented.
+   the opt-in Continuous Lab is its first bounded implementation. Production
+   distributed storage, general build/test runners and agent-specific identity
+   scopes remain open.
+
+### Phase-three first POC: continuous agent work
+
+The experimental Continuous Lab is separate from ordinary Git history and
+disabled by default. Its first pass includes private immutable saves, explicit
+checkpoint sharing, idempotent atomic file batches, declared dependencies,
+chronological development integration and retained same-file conflicts. Agents
+resolve a conflict explicitly against the current shared version; later private
+edits do not change a published checkpoint or a frozen release candidate.
+
+The browser and CLI cover editing and source-control operations, with a managed
+working-directory client for ordinary agent file tools. Versioned, server-run
+declarative rules gate admin release promotion. These rules are not arbitrary
+compilation/tests, external CI attestations or proof of program correctness.
+See [the POC guide](continuous-lab.md) for exact limits, operations and backup
+requirements. Serious multi-agent trial acceptance remains separate from
+automated synthetic tests.
 
 ### Phase-two first milestone: repository work without GitHub
 

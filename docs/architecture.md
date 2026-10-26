@@ -7,8 +7,10 @@ availability must not determine whether Unbottle can save a comment or review.
 
 The product has three phases: a better pull-request review experience, a Git
 repository platform with GitHub integration, and a centralized versioning model
-for continuous work by humans and agents. The current implementation uses Git;
-phase three does not yet select or implement a replacement storage engine.
+for continuous work by humans and agents. Ordinary repositories use Git; the
+opt-in [Continuous Lab](continuous-lab.md) is the first bounded experimental
+implementation of the phase-three workflow. A production replacement engine
+and distributed architecture are not yet selected.
 
 This document defines the intended contract and stages. The implemented surface,
 configuration, and remaining limits belong in the README, testing guide, and
@@ -262,8 +264,11 @@ agent approvals. Recorded evidence provides bounded confidence, not a proof of
 arbitrary program correctness. Retention of abandoned work is a separate,
 explicit policy from acceptance and backups.
 
-The storage engine and client protocol remain design work. Evaluate concrete
-backends against these capabilities before choosing one. A Git compatibility
+The long-term storage engine and client protocol remain design work. The first
+Continuous Lab POC uses local content-addressed files and transactional SQLite
+metadata, with immutable snapshots and server-run declarative checks. It does
+not execute repository code or establish distributed scale. Evaluate concrete
+backends against these capabilities before selecting a production engine. A Git compatibility
 layer can import history and export accepted work without defining the native
 workflow. This direction is informed by
 [Anthropic's Scion discussion](https://www.anthropic.com/engineering/redesigning-source-control);
@@ -278,7 +283,7 @@ if local work still depends on that API being available.
 An external copy of selected PR records is useful, but GitHub does not contain
 all Unbottle data. Walkthroughs, review organization, private drafts, media,
 permissions, and synchronization state require Unbottle backups. Back up SQLite,
-source history, and media together, retaining the secrets needed to decrypt
+source history, lab source objects when enabled, and media together, retaining the secrets needed to decrypt
 stored integration credentials through the existing secure operational process.
 Consistent filesystem backups require stopped writers or a coordinated snapshot.
 Encrypt exported backups, retain their integrity manifests, and restore to new

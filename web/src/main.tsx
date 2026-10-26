@@ -194,9 +194,31 @@ const repoHistoryRoute = createRoute({
 });
 const repoBranchesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/repos/$name/branches", component: loadRepoSettings("RepoBranchesPage") });
 const repoSettingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/repos/$name/settings", component: loadRepoSettings("RepoSettingsPage") });
+// The experimental Continuous Lab is its own chunk, loaded only when opened.
+const loadLab = (page: "LabOverviewPage" | "LabChangePage" | "LabCandidatePage" | "LabIntegrationPage") => lazyRouteComponent(() => import("./routes/Lab"), page);
+const labRoute = createRoute({ getParentRoute: () => rootRoute, path: "/repos/$name/lab", component: loadLab("LabOverviewPage") });
+const labChangeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/repos/$name/lab/changes/$change",
+  validateSearch: (s: Record<string, unknown>): { rev?: string; file?: string } => ({ rev: text(s.rev), file: text(s.file) }),
+  component: loadLab("LabChangePage"),
+});
+const labIntegrationRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/repos/$name/lab/integration",
+  validateSearch: (s: Record<string, unknown>): { rev?: string; file?: string } => ({ rev: text(s.rev), file: text(s.file) }),
+  component: loadLab("LabIntegrationPage"),
+});
+const labCandidateRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/repos/$name/lab/candidates/$candidate",
+  validateSearch: (s: Record<string, unknown>): { file?: string } => ({ file: text(s.file) }),
+  component: loadLab("LabCandidatePage"),
+});
 const router = createRouter({
   routeTree: rootRoute.addChildren([
     homeRoute, newRoute, prRoute, settingsRoute, reposRoute, repoRoute, repoHistoryRoute, repoBranchesRoute, repoSettingsRoute, repoAccessRoute,
+    labRoute, labChangeRoute, labCandidateRoute, labIntegrationRoute,
   ]),
   defaultPreload: "intent",
   // React Query owns data freshness; let every preload reach the loader.

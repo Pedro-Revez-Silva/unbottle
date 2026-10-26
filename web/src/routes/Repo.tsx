@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "rea
 import { AppBar } from "../components/AppBar";
 import { CodeView } from "../components/CodeView";
 import { ApiError, api, type RepoBlob, type RepoInfo, type Refs, type TreeEntry } from "../lib/api";
+import { labApi } from "../lib/lab";
 import { ago, bytes, short } from "../lib/util";
 import "./repo.css";
 
@@ -72,7 +73,7 @@ export function RepoDirectoryPage() {
   );
 }
 
-export type RepoTab = "code" | "history" | "branches" | "settings" | "access";
+export type RepoTab = "code" | "history" | "branches" | "settings" | "access" | "lab";
 
 // The frame shared by every page of one repository: name, origin, clone instructions and tabs.
 // Children render only once the repository has loaded.
@@ -123,8 +124,17 @@ export function RepoShell({ name, tab, children }: { name: string; tab: RepoTab;
   );
 }
 
+// The experimental Continuous Lab is offered only when the server enables it, and only on
+// repositories hosted by Unbottle with Unbottle's own access grants.
+function useLabTab(name: string) {
+  const cap = useQuery({ queryKey: ["continuous"], queryFn: labApi.capability, staleTime: Infinity, retry: false });
+  const repo = useQuery({ queryKey: ["repos", name, "info"], queryFn: () => api.repo(name), enabled: !!cap.data?.enabled });
+  return !!cap.data?.enabled && !!repo.data?.native && repo.data.authority === "local";
+}
+
 export function RepoTabs({ name, tab }: { name: string; tab: RepoTab }) {
   const nav = useRef<HTMLElement>(null);
+  const lab = useLabTab(name) || tab === "lab";
   // On phones the tabs scroll sideways; keep the current one in view (e.g. Access).
   useEffect(() => {
     const el = nav.current;
@@ -148,6 +158,11 @@ export function RepoTabs({ name, tab }: { name: string; tab: RepoTab }) {
       <TabLink name={name} tab="access" current={tab}>
         Access
       </TabLink>
+      {lab && (
+        <TabLink name={name} tab="lab" current={tab}>
+          Lab <span className="tag">experimental</span>
+        </TabLink>
+      )}
     </nav>
   );
 }

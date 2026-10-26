@@ -49,6 +49,7 @@ Usage:
   unbottle auth git-credential get               Git credential helper (used by repo clone)
   unbottle auth login | logout | status         sign in through your browser (company account or GitHub)
   unbottle mcp                                  MCP server URL and client config for agents
+  unbottle lab <command> ...                    experimental Continuous Lab, JSON output (unbottle lab help)
 
 Environment:
   UNBOTTLE_URL    server address (default: saved by "auth login", else http://127.0.0.1:7420)
@@ -59,6 +60,20 @@ var cfg = loadConfig()
 var base = strings.TrimRight(envOr("UNBOTTLE_URL", firstOf(cfg.URL, "http://127.0.0.1:7420")), "/")
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "lab" {
+		if err := labMain(os.Args[2:]); err != nil {
+			// Agents read the refusal as JSON on stdout; people read the message on stderr.
+			var le *labError
+			if errors.As(err, &le) {
+				printJSON(le)
+			} else {
+				printJSON(map[string]string{"error": err.Error()})
+			}
+			fmt.Fprintln(os.Stderr, "unbottle:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "mcp" {
 		os.Args = append(os.Args, "")
 	}

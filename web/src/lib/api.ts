@@ -424,7 +424,7 @@ export class ApiError extends Error {
   }
 }
 
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   const init: RequestInit = { method, headers: method === "GET" ? {} : { "X-CSRF-Token": csrf } };
   if (body instanceof FormData) {
     init.body = body;

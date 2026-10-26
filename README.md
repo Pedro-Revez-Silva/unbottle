@@ -37,6 +37,11 @@ The review experience includes:
   and protection, and merge native PRs at their reviewed head. CLI and MCP reads
   use the same repository permissions. GitHub mirrors remain read-only source
   copies here. See [repository hosting](docs/repository-hosting.md).
+- **Continuous Lab (experimental)**: an opt-in, independent versioning POC with
+  private workspaces, immutable saves, exact shared checkpoints, concurrent
+  development integration, explicit retained conflicts and checked release snapshots.
+  It includes browser and agent interfaces; its configured declarative checks do not
+  execute repository code. Off by default. See [the POC guide](docs/continuous-lab.md).
 - **Media from CI**: CI uploads screenshots and recordings with an API token, tied to the commit they were made for and grouped per run. Before/after image comparisons are shown with a slider. Videos can be transcribed: captions, a clickable transcript, and search over what was said.
 - **Agent-friendly**: an MCP server at `/mcp` gives agents a PR's full context in walkthrough order (with hunk IDs, review state, failing checks and video transcripts), plus comments, reviews, metadata and suggestions, and lets them propose walkthroughs for the author to accept. `unbottle pr context <id>` prints the same context. See [Agents](#agents).
 
@@ -365,8 +370,10 @@ In the walkthrough panel, each proposal shows as a banner ("@bot proposed a walk
   protected merges. GitHub mirrors still use GitHub for code writes and merges.
   SSH Git hosting, Git LFS, native CI/required checks, native auto-merge, code-owner
   and signed-commit policies, external code publication and social integration
-  remain phase-two work. Alternative versioning is phase three; Git is the only
-  implemented backend. See [hosting limits](docs/repository-hosting.md).
+  remain phase-two work. Ordinary repositories use Git. The opt-in Continuous Lab
+  is an experimental independent backend with bounded snapshots and no claim of
+  production scale or arbitrary CI validation. See [hosting limits](docs/repository-hosting.md)
+  and [Continuous Lab](docs/continuous-lab.md).
 - Existing markerless comments that failed delivery before the durable queue was
   introduced are blocked for explicit review; automatically posting them could
   duplicate an earlier remote success.
