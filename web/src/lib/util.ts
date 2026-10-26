@@ -1,8 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { endView } from "./identity";
+import { applyLiveEvent, type LiveEvent } from "./live";
 
-// One EventSource for the app; server events invalidate exactly the queries they affect.
+// One EventSource for the app; server events refresh exactly the queries they affect (live.ts).
 export function useLiveUpdates() {
   const qc = useQueryClient();
   useEffect(() => {
@@ -13,50 +14,7 @@ export function useLiveUpdates() {
       es.close();
       endView(qc);
     });
-    es.onmessage = (e) => {
-      const ev = JSON.parse(e.data) as { type: string; pr?: number };
-      switch (ev.type) {
-        case "repos":
-          qc.invalidateQueries({ queryKey: ["repos"] });
-          qc.invalidateQueries({ queryKey: ["prs"] });
-          break;
-        case "pr":
-          qc.invalidateQueries({ queryKey: ["prs"] });
-          qc.invalidateQueries({ queryKey: ["pr", ev.pr] });
-          qc.invalidateQueries({ queryKey: ["status", ev.pr] });
-          qc.invalidateQueries({ queryKey: ["sync", ev.pr] });
-          break;
-        case "status":
-          qc.invalidateQueries({ queryKey: ["status", ev.pr] });
-          break;
-        case "comments":
-          qc.invalidateQueries({ queryKey: ["comments", ev.pr] });
-          qc.invalidateQueries({ queryKey: ["reviews", ev.pr] });
-          qc.invalidateQueries({ queryKey: ["status", ev.pr] });
-          break;
-        case "media":
-          qc.invalidateQueries({ queryKey: ["media", ev.pr] });
-          break;
-        case "sync":
-          // A sync job changed state: refresh the PR's sync summary and the badges on its
-          // comments and reviews. Completed jobs also send the specific event.
-          qc.invalidateQueries({ queryKey: ["sync", ev.pr] });
-          qc.invalidateQueries({ queryKey: ["comments", ev.pr] });
-          qc.invalidateQueries({ queryKey: ["reviews", ev.pr] });
-          qc.invalidateQueries({ queryKey: ["syncOverview"] });
-          break;
-        case "access":
-          // Repository access changed for this person: nothing fetched under the old
-          // access may stay on screen. Every query refetches from scratch (a revoked
-          // review becomes "not found").
-          qc.resetQueries();
-          break;
-        case "walkthrough":
-          qc.invalidateQueries({ queryKey: ["walkthrough", ev.pr] });
-          qc.invalidateQueries({ queryKey: ["proposals", ev.pr] });
-          break;
-      }
-    };
+    es.onmessage = (e) => void applyLiveEvent(qc, JSON.parse(e.data) as LiveEvent);
     return () => es.close();
   }, [qc]);
 }

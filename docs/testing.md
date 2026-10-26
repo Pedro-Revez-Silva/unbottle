@@ -321,9 +321,18 @@ handling, branch creation/protection, stale deletion refusal, reader denial,
 PR creation, another member's approval and a protected merge verified by Git
 fetch. `repositories-mirror.spec.ts` covers read-only GitHub mirror pages,
 keyboard folder navigation and layouts from 320 px to foldable widths. These
-four tests bring the Chromium suite to 75 tests. Native squash/fast-forward and
+four repository tests and the publication-race test bring the Chromium suite to
+76 tests. Native squash/fast-forward and
 stale merge refusals are covered server-side, not by these browser scenarios.
 No live WorkOS/GitHub, public TLS Git transport or real devices are implied.
+
+`live-updates.spec.ts` holds the first PR response until publication and its
+server events have completed, then delivers the stale response. The page must
+show the GitHub copy without a reload and preserve an unsent review summary
+across a later update. `unit/live-updates.test.ts` exercises a real QueryClient
+with held reads: initial loading, unobserved route prefetch, preserved displayed
+data and cancellation scoped to the event's keys. The unit suite has seven cases
+(three identity and four live-update cases).
 
 `repo_permissions_test.go` and `migrate12_test.go` cover native grants, last-admin
 protection, admin recovery without self-appointment, native bundles, per-user
