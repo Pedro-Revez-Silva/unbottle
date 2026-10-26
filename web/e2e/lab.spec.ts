@@ -1067,3 +1067,78 @@ test("review regression: revoked access still clears the workspace and its draft
     if (succeeded) rmSync(L.dir, { recursive: true, force: true });
   }
 });
+
+// Elements whose box ends past the right edge of a viewport `width` CSS pixels wide, outside
+// any element that scrolls or clips sideways: what makes the page itself scroll. Measured
+// against the device width, not innerWidth: mobile emulation widens the layout viewport to
+// fit overflowing content. Names the offenders for the failure message.
+async function overflowing(page: Page, width: number) {
+  return page.evaluate((width) => {
+    const limit = width + 0.5;
+    const clipped = (el: Element) => {
+      for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+        const x = getComputedStyle(p).overflowX;
+        if (x === "auto" || x === "scroll" || x === "hidden" || x === "clip") return true;
+      }
+      return false;
+    };
+    const out: string[] = [];
+    for (const el of Array.from(document.body.querySelectorAll("*"))) {
+      const r = el.getBoundingClientRect();
+      if (r.width && r.right > limit && !clipped(el)) out.push(`${el.tagName.toLowerCase()}.${(el as HTMLElement).className || ""} right=${Math.round(r.right)} "${(el.textContent || "").trim().slice(0, 60)}"`);
+    }
+    return out;
+  }, width);
+}
+
+// The conflict resolver's long actions and labels wrap inside narrow phones, including with
+// a wider text face. The "wider text" variant is a labelled stress (letter-spacing added
+// in the test only), standing in for hosts whose default fonts are wider than ours.
+test("lab conflict resolver fits 390 and 320 px phones, also with wider text", async ({ browser }, info) => {
+  test.setTimeout(120_000);
+  const L = await lab(info);
+  let succeeded = false;
+  try {
+    const seed = await hostedRepo(L, browser, "notes");
+    const alice = await L.open(browser, "alice@acme.example", { context: { ...phone } });
+    await seed(alice);
+    await L.call(alice, "POST", "/api/repos/notes/lab", {});
+    const make = async (title: string, content: string) => {
+      const ch = await L.call(alice, "POST", "/api/repos/notes/lab/changes", { title, baseIntegrationVersion: 1 }) as ChangeJSON;
+      const s = await L.call(alice, "POST", `/api/repos/notes/lab/changes/${ch.id}/saves`, {
+        expectedHead: ch.head!.id, idempotencyKey: `seed-${ch.id}`, message: title, operations: [{ op: "put", path: "web/client.json", mode: "file", content }],
+      });
+      return { ch, rev: s.revision.id.id as string };
+    };
+    const first = await make("Client: use API v2", FIXED_UI);
+    const mine = await make("UI: search screen", SAMPLE_UI.replace('"screens": ["list", "editor"]', '"screens": ["list", "editor", "search"]'));
+    await L.call(alice, "POST", "/api/repos/notes/lab/integrate", { revision: first.rev, idempotencyKey: "first" });
+    await alice.goto(`${L.url}/repos/notes/lab/changes/${mine.ch.id}`);
+    await alice.getByRole("button", { name: /^Integrate lrev_\w+ into development$/ }).click();
+    const conflict = alice.getByRole("group", { name: "Integration conflict" });
+    await conflict.getByRole("radio", { name: /Write the combined version/ }).check();
+    await expect(conflict.getByLabel("Combined version of web/client.json")).toBeVisible();
+    for (const wider of [false, true]) {
+      if (wider) await alice.addStyleTag({ content: "body, button, input, select, textarea { letter-spacing: 0.06em !important; }" });
+      for (const width of [390, 320]) {
+        await alice.setViewportSize({ width, height: 844 });
+        const label = `${width}px${wider ? " with wider text (stress)" : ""}`;
+        const rebase = conflict.getByRole("button", { name: "Rebase onto development v2 with these choices" });
+        await rebase.scrollIntoViewIfNeeded();
+        expect(await overflowing(alice, width), `nothing sticks out past the right edge at ${label}`).toEqual([]);
+        await noPageOverflow(alice);
+        expect(await alice.evaluate(() => document.documentElement.scrollWidth), `page width at ${label}`).toBeLessThanOrEqual(width);
+        // The long actions stay whole and fully on screen (wrapped, not clipped).
+        const box = (await rebase.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width, `rebase button inside the viewport at ${label}`).toBeLessThanOrEqual(width + 0.5);
+        if (evidence) await alice.screenshot({ path: resolve(evidence, `lab-conflict-${width}${wider ? "-wider" : ""}.png`), fullPage: true });
+      }
+    }
+    expect(L.errors).toEqual([]);
+    succeeded = true;
+  } finally {
+    await L.close();
+    if (succeeded) rmSync(L.dir, { recursive: true, force: true });
+  }
+});
