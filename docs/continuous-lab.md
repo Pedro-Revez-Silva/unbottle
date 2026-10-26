@@ -185,6 +185,11 @@ acknowledged source and pending requests, but no token. A save is journaled befo
 it is sent; retry after a lost answer reuses its exact body and key. Later local
 edits remain for the next save. Keep this directory with its checkout.
 
+Claiming a legacy account can change your canonical account ID. Server work follows
+the claim, but managed directories keep their original identity binding. Keep any
+unsynced files, create a fresh checkout of the change and deliberately copy those
+edits over; the client refuses to use a directory belonging to a different ID.
+
 After a server-side rebase, run `unbottle lab pull ./agent-a` to update local files.
 It keeps unrelated local edits and refuses dirty overlaps. Pull journals and
 resumes file-by-file application; other tools can observe a mixture of old and

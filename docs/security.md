@@ -89,6 +89,13 @@ that account is retired. The old account's GitHub sign-in sessions and API token
 repository access is re-verified. Accounts already tied to a WorkOS user can't be claimed.
 It is audited as `account.claimed`.
 
+Continuous Lab ownership, private event visibility, attribution and request-history
+ownership move with the account too. Source revisions, validation receipts and
+releases keep their identities and contents. Saved retry responses retain the
+original acknowledged bytes, including historical account IDs. If both accounts
+recorded the same request key in one lab, the claim stops atomically for operator
+review: both accounts and their histories stay intact.
+
 Where the person can't do that, an operator can, with the server stopped:
 
 ```sh

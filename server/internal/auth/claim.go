@@ -27,6 +27,29 @@ import (
 // already tied to a WorkOS user, isn't active, or doesn't exist).
 var ErrNotClaimable = errors.New("that GitHub account's Unbottle account can't be claimed")
 
+// labUserColumns are the Continuous Lab's user references (migrations 016 and 017). A claim
+// moves them with the rest of the interim account's history, so its private workspaces,
+// shares, validations, promotions, integrations and owner-only events stay its own.
+// lab_events.visible_to holds a user only for owner-only events (0 is public), and
+// lab_idempotency.user_id is part of its key (see labKeyClash).
+var labUserColumns = [][2]string{
+	{"lab_labs", "created_by"}, {"lab_revisions", "created_by"}, {"lab_changes", "owner_id"}, {"lab_shares", "shared_by"},
+	{"lab_policies", "created_by"}, {"lab_candidates", "created_by"}, {"lab_validations", "run_by"}, {"lab_releases", "promoted_by"},
+	{"lab_events", "actor_id"}, {"lab_events", "visible_to"}, {"lab_integration_history", "author_id"}, {"lab_integration_history", "integrated_by"},
+	{"lab_idempotency", "user_id"},
+}
+
+// labKeyClash counts the Continuous Lab request keys both accounts recorded in the same lab.
+// Each is an acknowledged, different write: merged, one key would name two results, so a
+// retry could be answered with the other account's result, or neither row could be kept
+// without losing the guarantee for the other. Such a claim is refused instead.
+func labKeyClash(ctx context.Context, tx *sql.Tx, legacyID, newID int64) (int, error) {
+	var n int
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM lab_idempotency n JOIN lab_idempotency o ON o.lab_id=n.lab_id AND o.key=n.key AND o.user_id=?
+		WHERE n.user_id=?`, legacyID, newID).Scan(&n)
+	return n, err
+}
+
 // LegacyHolder returns the account that holds githubID if it is claimable: active and not
 // yet tied to any WorkOS user.
 func (s *Service) LegacyHolder(ctx context.Context, githubID int64) (int64, bool) {
@@ -67,6 +90,12 @@ func (s *Service) ClaimLegacyAccount(ctx context.Context, legacyID, newID, githu
 		if ngid.Valid {
 			return fmt.Errorf("%w: the WorkOS account already has a GitHub account linked; disconnect it first", ErrNotClaimable)
 		}
+		switch n, err := labKeyClash(ctx, tx, legacyID, newID); {
+		case err != nil:
+			return fmt.Errorf("claim account: %w", err)
+		case n > 0:
+			return fmt.Errorf("%w: both accounts recorded the same Continuous Lab request key (%d), so their retries can't be told apart; nothing was changed", ErrNotClaimable, n)
+		}
 	} else {
 		var other int64
 		if tx.QueryRowContext(ctx, `SELECT id FROM users WHERE workos_user_id=?`, workosUser).Scan(&other) == nil {
@@ -96,6 +125,11 @@ func (s *Service) ClaimLegacyAccount(ctx context.Context, legacyID, newID, githu
 			add(`UPDATE `+col[0]+` SET `+col[1]+`=? WHERE `+col[1]+`=?`, legacyID, newID)
 		}
 		add(`UPDATE sync_jobs SET actor_github_id=? WHERE actor_id=? AND actor_github_id=0`, githubID, legacyID)
+		// Continuous Lab ownership and attribution. IDs, manifests, objects, checks and
+		// releases are unchanged; saved replay responses keep the bytes first acknowledged.
+		for _, col := range labUserColumns {
+			add(`UPDATE `+col[0]+` SET `+col[1]+`=? WHERE `+col[1]+`=?`, legacyID, newID)
+		}
 		// Memberships: the new account's (verified with WorkOS) replace the old account's.
 		add(`DELETE FROM tenant_members WHERE user_id=? AND tenant_id IN (SELECT tenant_id FROM tenant_members WHERE user_id=?)`, legacyID, newID)
 		add(`UPDATE tenant_members SET user_id=? WHERE user_id=?`, legacyID, newID)

@@ -32,6 +32,32 @@ type parentLab struct {
 	path          string
 }
 
+func TestParentContinuousAccountClaimKeepsPrivateWorkspace(t *testing.T) {
+	p := newParentLabWorkflow(t, "integration")
+	change := p.intChange(p.admin, "Private work before account claim", 1)
+	id := change["id"].(string)
+	head, _ := p.save(p.admin, id, parentLabRevision(t, change["head"]), "parent-claim-save", parentLabPut("private.txt", "retained private source"))
+	uid := p.e.uid("user_carol")
+	const githubID = 8811223344
+	res, err := p.e.srv.DB.Exec(`INSERT INTO users(github_id, login) VALUES(?, 'parent-legacy')`, githubID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This is the supported operator claim entry point, after ownership confirmation.
+	if err := p.e.srv.Auth.ClaimLegacyAccount(context.Background(), legacy, uid, githubID, "user_carol", "operator", map[string]any{"confirmation": "owned synthetic fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	got := p.req(p.admin, "GET", "/changes/"+id, nil, 200)
+	if got["isOwner"] != true || parentLabRevision(t, got["head"]) != head {
+		t.Fatalf("account claim lost private ownership or head: %v", got)
+	}
+	p.req(p.admin, "GET", "/revisions/"+head+"/file?path=private.txt", nil, 200)
+}
+
 func parentEnableLab(t *testing.T, e *wenv) {
 	t.Helper()
 	o, err := continuous.OpenObjects(filepath.Join(e.tmp, "parent-lab-objects"))

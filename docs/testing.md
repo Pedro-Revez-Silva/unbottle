@@ -23,6 +23,14 @@ serialization, retries and retained drafts. These use owned synthetic fixtures;
 process-restart checks do not certify physical power-loss behavior, and viewport
 emulation does not establish real-device or Safari compatibility.
 
+`lab_account_claim_test.go` and the parent account-claim acceptance test cover
+private workspace access and editing after a verified legacy-account claim,
+ownership and event visibility, idempotent replay, unchanged content/receipts,
+and atomic refusal when request histories would collide. The browser fixture
+uses exclusive per-run port leases outside the outgoing ephemeral range;
+`web/unit/ports.test.ts` checks cross-process allocation, occupied ports and
+bounded exhaustion without retrying failed application servers.
+
 Review actions are saved in Unbottle first and copied to GitHub by a durable sync
 queue. Integration tests run that queue deterministically with `drainAll`, which
 also fails the test if any job is left queued, blocked or failing; assertions about
