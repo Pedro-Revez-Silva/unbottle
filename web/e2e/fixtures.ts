@@ -2,9 +2,9 @@ import { test as base, expect, type Page } from "@playwright/test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { allocatePort } from "./ports";
 
 type PR = { id: number; title: string; headSha: string; githubNumber: number };
 type App = {
@@ -18,16 +18,12 @@ type App = {
   setGitHubDown: (down: boolean) => Promise<void>;
 };
 
+// A loopback port for one test server, leased for the whole run so no other fixture, in any
+// worker, is given it too (see ports.ts). The leases live with the run's binaries.
 export async function port() {
-  const server = createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("No test port allocated");
-  await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
-  return address.port;
+  const bin = process.env.UNBOTTLE_E2E_BIN;
+  if (!bin) throw new Error("Run this suite with the Playwright global setup");
+  return allocatePort(resolve(bin, "ports"));
 }
 
 export async function stop(child: ChildProcess) {
