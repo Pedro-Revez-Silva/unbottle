@@ -45,6 +45,11 @@ func TestParentRecoveryDoesNotLoseAnInFlightMergeIntent(t *testing.T) {
 	}
 	intent, _ := result.LastInsertId()
 	e.srv.recoverNativeMerges(auth.System(context.Background(), "second request pre-merge"), pr.ID)
+	// Since migration 15 a request claims its intent, under the ref lock, right before
+	// moving the ref (added to the staging; the assertions are the parent's).
+	if err := e.srv.claimIntent(context.Background(), intent); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.UpdateRefs(context.Background(), []gitx.RefUpdate{{Ref: "refs/heads/main", Old: base, New: head}}); err != nil {
 		t.Fatal(err)
 	}

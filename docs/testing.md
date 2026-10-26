@@ -326,6 +326,13 @@ four repository tests and the publication-race test bring the Chromium suite to
 stale merge refusals are covered server-side, not by these browser scenarios.
 No live WorkOS/GitHub, public TLS Git transport or real devices are implied.
 
+`native_recovery_ownership_test.go` covers concurrent intents with the same
+resulting commit: recovery must preserve the request that claimed the branch
+update, including a crash after the ref moved but before the database record
+committed. An ordinary push must not complete an unclaimed merge intent.
+The concurrent HTTP merge test still requires exactly one successful
+request and one completed intent.
+
 `live-updates.spec.ts` holds the first PR response until publication and its
 server events have completed, then delivers the stale response. The page must
 show the GitHub copy without a reload and preserve an unsent review summary

@@ -28,6 +28,9 @@ var migration13 string
 //go:embed migrations/014_repository_hosting.sql
 var migration14 string
 
+//go:embed migrations/015_merge_intent_claim.sql
+var migration15 string
+
 // migrations run in order after the baseline schema; user_version records how many
 // have been applied. Append only, never edit an applied entry.
 var migrations = []string{
@@ -215,6 +218,9 @@ var migrations = []string{
 	// 14: repository description, branch protection and native merge intents; see
 	// migrations/014_repository_hosting.sql.
 	migration14,
+	// 15: which request claimed a native merge's ref update; see
+	// migrations/015_merge_intent_claim.sql.
+	migration15,
 }
 
 func Open(path string) (*sql.DB, error) {

@@ -154,6 +154,10 @@ Repository storage quotas and automatic source-object garbage collection remain
 future work; monitor disk space and keep writes limited to trusted members.
 
 Migration 014 adds descriptions, branch protection and native merge intents.
+Migration 015 records which intent claimed a merge's branch update, so recovery
+can distinguish concurrent requests that compute the same commit.
+Pending intents saved before that migration retain the earlier commit-based
+recovery; their original update ownership cannot be reconstructed.
 Back up the database, complete repository storage and media consistently before
 upgrading. Hosted code has no upstream copy to reconstruct it from. Litestream
 replicates SQLite only. Use the stopped-writer full backup/restore procedure in

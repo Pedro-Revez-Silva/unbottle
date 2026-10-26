@@ -121,6 +121,12 @@ type refWrite struct {
 	Merge     bool
 	InTx      func(tx *sql.Tx) error
 	AfterRefs func(tx *sql.Tx) error
+	// Claim records, under the ref lock and before the update, that this write is about
+	// to apply its changes (every old value still matches); Release undoes the claim
+	// when the update then didn't happen. Both run with the ref lock held. A claim left
+	// in place means the update happened or its outcome is unknown.
+	Claim   func() error
+	Release func()
 }
 
 var errRefusedWrite = errors.New("ref write refused")
@@ -267,6 +273,31 @@ func (s *Server) applyRefChanges(ctx context.Context, repo Repo, m *gitx.Mirror,
 	// computation) is over, with any network check outside the database lock; the
 	// transaction below then re-checks the local state so a revocation committed
 	// meanwhile still wins.
+	// Claim the update when it can still apply (the compare-and-swap below re-checks).
+	// Deferred after the ref lock, so a release runs while it is still held.
+	claimed, moved, unknown := false, false, false
+	if w.Claim != nil {
+		matches := true
+		for _, c := range changes {
+			cur, exists := current[c.Ref]
+			if !exists {
+				cur = gitx.NullOID
+			}
+			matches = matches && cur == c.Old
+		}
+		if matches {
+			if err := w.Claim(); err != nil {
+				return nil, err
+			}
+			claimed = true
+			defer func() {
+				if claimed && !moved && !unknown && w.Release != nil {
+					w.Release()
+				}
+			}()
+		}
+	}
+
 	ctx, err := s.reverifyWriter(ctx)
 	if err != nil {
 		return nil, err
@@ -350,6 +381,7 @@ func (s *Server) applyRefChanges(ctx context.Context, repo Repo, m *gitx.Mirror,
 	if w.Atomic || len(accepted) == 1 {
 		if err := m.UpdateRefs(ctx, accepted); err != nil {
 			if !errors.Is(err, gitx.ErrStale) {
+				unknown = len(accepted) > 0
 				return nil, err
 			}
 			for i := range out {
@@ -359,6 +391,7 @@ func (s *Server) applyRefChanges(ctx context.Context, repo Repo, m *gitx.Mirror,
 			}
 		} else {
 			applied = accepted
+			moved = len(accepted) > 0
 		}
 	} else {
 		for _, c := range accepted {

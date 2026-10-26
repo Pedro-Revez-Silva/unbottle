@@ -355,8 +355,12 @@ func TestNativeMergeRecovery(t *testing.T) {
 	repo := mustRepo(t, e, "notes")
 	m, _ := e.srv.mirror(repo)
 	// Simulate the crash: intent recorded, main fast-forwarded, PR still open.
-	e.srv.DB.Exec(`INSERT INTO native_merges(tenant_id, repo_id, pr_id, method, base_ref, old_base, head_sha, new_sha) VALUES(?,?,?,?,?,?,?,?)`,
+	res, _ := e.srv.DB.Exec(`INSERT INTO native_merges(tenant_id, repo_id, pr_id, method, base_ref, old_base, head_sha, new_sha) VALUES(?,?,?,?,?,?,?,?)`,
 		repo.TenantID, repo.ID, pr.ID, "fast-forward", "refs/heads/main", base, head, head)
+	landedIntent, _ := res.LastInsertId()
+	if err := e.srv.claimIntent(context.Background(), landedIntent); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.UpdateRefs(context.Background(), []gitx.RefUpdate{{Ref: "refs/heads/main", Old: base, New: head}}); err != nil {
 		t.Fatal(err)
 	}

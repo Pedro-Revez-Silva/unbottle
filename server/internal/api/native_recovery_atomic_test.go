@@ -32,6 +32,11 @@ func TestParentRecoveryCompletionIsAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	intent, _ := res.LastInsertId()
+	// Since migration 15 the request claims its intent right before moving the ref (added
+	// to the staging; the assertions are the parent's).
+	if err := e.srv.claimIntent(context.Background(), intent); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.UpdateRefs(context.Background(), []gitx.RefUpdate{{Ref: "refs/heads/main", Old: base, New: head}}); err != nil {
 		t.Fatal(err)
 	}

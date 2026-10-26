@@ -287,6 +287,8 @@ func (s *Server) mergeNative(w http.ResponseWriter, r *http.Request, p PR, repo 
 	var gateErr error
 	out, err := s.applyRefChanges(ctx, repo, m, nil, []gitx.RefUpdate{{Ref: baseRef, Old: base, New: newSHA}}, refWrite{
 		Source: "merge", Atomic: true, Merge: true,
+		Claim:   func() error { return s.claimIntent(ctx, intent) },
+		Release: func() { s.releaseIntent(context.WithoutCancel(ctx), intent) },
 		InTx: func(tx *sql.Tx) error {
 			// Final checks with the transaction's view: the PR is still open at this head,
 			// its head branch hasn't moved, and the protection is still satisfied.
@@ -313,10 +315,11 @@ func (s *Server) mergeNative(w http.ResponseWriter, r *http.Request, p PR, repo 
 			return nil
 		},
 		AfterRefs: func(tx *sql.Tx) error {
-			if _, err := tx.ExecContext(ctx, `UPDATE prs SET state='merged', merged_sha=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND state='open'`, newSHA, p.ID); err != nil {
+			// This request moved the branch with its claimed intent: record exactly that.
+			if err := execOne(ctx, tx, `UPDATE prs SET state='merged', merged_sha=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND state='open'`, newSHA, p.ID); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE native_merges SET state='done', finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, intent); err != nil {
+			if err := execOne(ctx, tx, `UPDATE native_merges SET state='done', finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND state='pending' AND claimed_at<>''`, intent); err != nil {
 				return err
 			}
 			s.auditTx(ctx, tx, "pr.merged", fmt.Sprintf("pr:%d", p.ID), map[string]any{"method": in.Method, "base": p.BaseRef, "from": base, "to": newSHA, "head": head})
@@ -358,18 +361,65 @@ func (s *Server) loadPRTx(ctx context.Context, tx *sql.Tx, id int64) (PR, Repo, 
 	return p, repo, err
 }
 
-// recoverNativeMerges completes merge intents whose result has landed: the base branch
-// contains the merge result, so the PR is marked merged. It runs while requests are being
-// served (before each native merge), so it never abandons an intent: a pending intent
-// whose ref update hasn't happened may belong to a merge still running in another request.
-// pr 0 means every PR.
+// Merge intent lifecycle. A request records a pending intent, then, holding the ref lock,
+// claims it once its compare-and-swap can still apply, and only then updates the base
+// branch. A losing request (the base moved first) never claims, even when it computed the
+// same SHA as the winner (a fast-forward, or a byte-identical merge commit), so the claim,
+// not the SHA, identifies the request that moved the branch. At most one intent per PR can
+// be claimed and unsettled, and a PR completes at most once.
+
+var errIntentBusy = errReason(409, "busy", nil, "an earlier merge of this PR is still being settled; try again shortly")
+
+// execOne runs a statement that must change exactly one row.
+func execOne(ctx context.Context, q execer, query string, args ...any) error {
+	res, err := q.ExecContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("expected one row to change, %d did", n)
+	}
+	return nil
+}
+
+// claimIntent records that this request is about to apply intent's ref update. It is
+// refused while another intent of the same PR is claimed and unsettled, or done.
+func (s *Server) claimIntent(ctx context.Context, intent int64) error {
+	res, err := s.DB.ExecContext(ctx, `UPDATE native_merges SET claimed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+		WHERE id=? AND state='pending' AND claimed_at=''
+		AND NOT EXISTS (SELECT 1 FROM native_merges o WHERE o.pr_id=native_merges.pr_id AND o.id<>native_merges.id
+			AND (o.state='done' OR (o.state='pending' AND o.claimed_at<>'')))`, intent)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errIntentBusy
+	}
+	return nil
+}
+
+// releaseIntent abandons a claimed intent whose ref update didn't happen. If that fails
+// the claim stays and recovery, seeing the branch without the result, abandons it.
+func (s *Server) releaseIntent(ctx context.Context, intent int64) {
+	if _, err := s.DB.ExecContext(ctx, `UPDATE native_merges SET state='abandoned', finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND state='pending'`, intent); err != nil {
+		slog.ErrorContext(ctx, "release native merge intent; recovery will settle it", "intent", intent, "err", err)
+	}
+}
+
+// recoverNativeMerges completes merge intents whose result has landed and abandons claimed
+// intents that never moved the branch. It runs while requests are being served (before
+// each native merge), so it never abandons an unclaimed intent: that may belong to a merge
+// still running in another request. pr 0 means every PR.
 func (s *Server) recoverNativeMerges(ctx context.Context, pr int64) {
 	s.settleIntents(ctx, pr, 0, false)
 }
 
 // recoverNativeMergesAtStartup settles every pending intent before requests are served:
-// landed ones are completed and the rest, left by a process that ended before moving the
-// base branch, are abandoned.
+// landed ones are completed (the claimed one first) and the rest are abandoned.
 func (s *Server) recoverNativeMergesAtStartup(ctx context.Context) {
 	s.settleIntents(ctx, 0, 0, true)
 }
@@ -379,41 +429,62 @@ func (s *Server) recoverNativeMergesAtStartup(ctx context.Context) {
 // otherwise the base branch decides.
 func (s *Server) settleOwnIntent(ctx context.Context, intent int64, refsUnknown bool) {
 	if !refsUnknown {
-		if _, err := s.DB.ExecContext(ctx, `UPDATE native_merges SET state='abandoned', finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND state='pending'`, intent); err != nil {
-			slog.ErrorContext(ctx, "abandon native merge intent; it stays pending", "intent", intent, "err", err)
-		}
+		s.releaseIntent(ctx, intent)
 		return
 	}
 	s.settleIntents(ctx, 0, intent, true)
 }
 
-// completeIntent marks a landed merge's PR merged and its intent done in one transaction:
-// on any failure neither changes and the intent stays pending for the next recovery.
-func (s *Server) completeIntent(ctx context.Context, intent, pr int64, sha string) (bool, error) {
+// completeIntent marks a landed merge's PR merged and its intent done in one transaction.
+// superseded reports an intent that can't be its PR's completion: the PR is no longer open
+// or another intent already completed it (a loser with the same SHA as the winner). On a
+// failure nothing changes and the intent stays pending for the next recovery.
+func (s *Server) completeIntent(ctx context.Context, intent, pr int64, sha string) (completed, superseded bool, err error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE native_merges SET state='done', finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND state='pending'`, intent)
+	var state string
+	var others int
+	if err := tx.QueryRowContext(ctx, `SELECT state FROM native_merges WHERE id=?`, intent).Scan(&state); err != nil {
+		return false, false, err
+	}
+	if state != "pending" {
+		return false, false, nil // settled meanwhile
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM native_merges WHERE pr_id=? AND id<>? AND state='done'`, pr, intent).Scan(&others); err != nil {
+		return false, false, err
+	}
+	if others > 0 {
+		return false, true, nil
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE prs SET state='merged', merged_sha=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND state='open'`, sha, pr)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		return false, err // settled meanwhile
+	if n, err := res.RowsAffected(); err != nil {
+		return false, false, err
+	} else if n == 0 {
+		return false, true, nil
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE prs SET state='merged', merged_sha=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND state='open'`, sha, pr); err != nil {
-		return false, err
+	if err := execOne(ctx, tx, `UPDATE native_merges SET state='done', finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND state='pending'`, intent); err != nil {
+		return false, false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return false, err
+		return false, false, err
 	}
-	return true, nil
+	return true, false, nil
 }
 
-// settleIntents completes landed pending intents (of one PR, or one intent, or all) and,
-// when abandon is set, abandons the ones that haven't landed. Each is decided under the
-// repository's ref lock, so a merge holding it finishes first.
+// settleIntents settles pending intents (of one PR, one intent, or all), each decided
+// under the repository's ref lock from its state read again there:
+//   - unclaimed: never completed; abandoned when abandon is set (startup, or its own
+//     request), otherwise left for the request that may still own it;
+//   - claimed (including 'legacy' rows from before claims) and landed (the branch
+//     contains the result) and its PR's first completion: done;
+//   - claimed but not landed, or superseded: abandoned (the claiming request no longer
+//     holds the lock, so the claim is orphaned).
 func (s *Server) settleIntents(ctx context.Context, pr, only int64, abandon bool) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id, repo_id, pr_id, base_ref, new_sha FROM native_merges
 		WHERE state='pending' AND (?=0 OR pr_id=?) AND (?=0 OR id=?) ORDER BY id`, pr, pr, only, only)
@@ -437,26 +508,50 @@ func (s *Server) settleIntents(ctx context.Context, pr, only int64, abandon bool
 			continue
 		}
 		unlock := s.refLock.lock(repo.ID)
-		m, err := s.mirror(repo)
-		if err != nil {
-			unlock()
-			continue
-		}
-		cur, err := m.RefValue(ctx, it.ref)
-		landed := err == nil && cur != gitx.NullOID && (cur == it.newSHA || m.SafeIsAncestor(ctx, it.newSHA, cur))
-		switch {
-		case landed:
-			if completed, err := s.completeIntent(ctx, it.id, it.pr, it.newSHA); err != nil {
-				slog.ErrorContext(ctx, "complete native merge; it stays pending and is retried", "pr", it.pr, "intent", it.id, "err", err)
-			} else if completed {
-				slog.Info("completed an interrupted native merge", "pr", it.pr, "sha", it.newSHA)
-				s.Events.Publish(Event{Type: "pr", PR: it.pr})
-			}
-		case err == nil && abandon:
-			if _, err := s.DB.ExecContext(ctx, `UPDATE native_merges SET state='abandoned', finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND state='pending'`, it.id); err != nil {
-				slog.ErrorContext(ctx, "abandon native merge intent; it stays pending", "intent", it.id, "err", err)
-			}
-		}
+		s.settleIntent(ctx, repo, it.id, it.pr, it.ref, it.newSHA, abandon)
 		unlock()
 	}
+}
+
+func (s *Server) settleIntent(ctx context.Context, repo Repo, id, pr int64, ref, newSHA string, abandon bool) {
+	var state, claimedAt string
+	if err := s.DB.QueryRowContext(ctx, `SELECT state, claimed_at FROM native_merges WHERE id=?`, id).Scan(&state, &claimedAt); err != nil || state != "pending" {
+		return
+	}
+	claimed := claimedAt != ""
+	m, err := s.mirror(repo)
+	if err != nil {
+		return
+	}
+	cur, err := m.RefValue(ctx, ref)
+	if err != nil {
+		return
+	}
+	if !claimed {
+		// It never reached its ref update, whatever the branch contains now (another
+		// request's identical result, or a push of the same head): abandoned at startup or
+		// by its own request, never completed.
+		if abandon {
+			s.releaseIntent(ctx, id)
+		}
+		return
+	}
+	landed := cur != gitx.NullOID && (cur == newSHA || m.SafeIsAncestor(ctx, newSHA, cur))
+	if landed {
+		completed, superseded, err := s.completeIntent(ctx, id, pr, newSHA)
+		switch {
+		case err != nil:
+			slog.ErrorContext(ctx, "complete native merge; it stays pending and is retried", "pr", pr, "intent", id, "err", err)
+			return
+		case completed:
+			slog.Info("completed an interrupted native merge", "pr", pr, "sha", newSHA)
+			s.Events.Publish(Event{Type: "pr", PR: pr})
+			return
+		case !superseded:
+			return
+		}
+	}
+	// Claimed but not landed, or superseded: the claiming request no longer holds the
+	// lock, so the claim is orphaned.
+	s.releaseIntent(ctx, id)
 }
