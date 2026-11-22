@@ -425,7 +425,7 @@ func nzk(k []chKept) []chKept {
 
 func printAppliedAll(w io.Writer, d *chDir) {
 	for _, res := range d.applied {
-		if len(res.Written)+len(res.Removed) > 0 {
+		if res.Resumed && len(res.Written)+len(res.Removed) > 0 {
 			fmt.Fprintf(w, "finished an interrupted update: %d written, %d removed\n", len(res.Written), len(res.Removed))
 		}
 		printApplied(w, d, res)

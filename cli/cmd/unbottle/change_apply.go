@@ -50,6 +50,7 @@ type chKept struct {
 }
 
 type chApplyResult struct {
+	Resumed bool              `json:"resumed"`
 	Written []string          `json:"written"`
 	Removed []string          `json:"removed"`
 	Kept    []chKept          `json:"kept"`
@@ -81,7 +82,11 @@ func (d *chDir) resumeApply(ctx context.Context, api *chAPI) (*chApplyResult, er
 	if err := d.readMeta(chApplyJournal, &a); err != nil {
 		return nil, err
 	}
-	return d.runApply(ctx, api, &a)
+	res, err := d.runApply(ctx, api, &a)
+	if res != nil {
+		res.Resumed = true
+	}
+	return res, err
 }
 
 func (d *chDir) runApply(ctx context.Context, api *chAPI, a *chApply) (*chApplyResult, error) {
