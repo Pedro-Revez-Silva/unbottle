@@ -3,10 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/url"
 	"path"
 	"sort"
@@ -87,7 +85,7 @@ func (cp chConflictPath) version(side string) *chEntry {
 }
 
 func versionFile(cp chConflictPath, side string) string {
-	return chConflictDir + "/" + cp.Key + "-" + side
+	return cp.Key + "-" + side
 }
 
 func (d *chDir) currentChange(ctx context.Context, api *chAPI) (*chChange, error) {
@@ -138,7 +136,7 @@ func (d *chDir) startSync(ctx context.Context, api *chAPI, msg string, include m
 		return fmt.Errorf("nothing was synced: saving your edits first failed: %w", err)
 	}
 	if held := d.heldTracked(s); len(held) > 0 {
-		return chFail("unsaved_edits", map[string]any{"paths": held}, "nothing was synced: these edits can't be saved yet, so the directory isn't updated: %s (see status; name a file with -include to send it, or move the edit aside)", strings.Join(held, ", "))
+		return chFail("unsaved_edits", map[string]any{"paths": heldPaths(held)}, "nothing was synced, so the directory isn't updated: these edits can't be saved yet: %s", heldAdvice(held))
 	}
 	for attempt := 0; attempt < 3; attempt++ {
 		ch, err := d.currentChange(ctx, api)
@@ -257,9 +255,6 @@ func (d *chDir) beginConflict(ctx context.Context, api *chAPI, expectTip string)
 	if err := d.saveVersions(ctx, api, c); err != nil {
 		return false, err
 	}
-	if err := d.meta.Mkdir(chObjects, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return false, err
-	}
 	var steps []chStep
 	for _, cp := range c.Paths {
 		if cp.Form != "markers" {
@@ -270,7 +265,7 @@ func (d *chDir) beginConflict(ctx context.Context, api *chAPI, expectTip string)
 			continue
 		}
 		text := markers[cp.Path]
-		if err := replaceFile(d.meta, objectName(cp.Written), text, 0o600, false); err != nil {
+		if err := replaceFile(d.objects, cp.Written, text, 0o600, false); err != nil {
 			return false, err
 		}
 		want := chEntry{Type: "blob", Mode: cp.Change.Mode, OID: cp.Written}
@@ -293,10 +288,7 @@ func (d *chDir) beginConflict(ctx context.Context, api *chAPI, expectTip string)
 }
 
 func (d *chDir) saveVersions(ctx context.Context, api *chAPI, c *chConflict) error {
-	d.meta.RemoveAll(chConflictDir)
-	if err := d.meta.Mkdir(chConflictDir, 0o700); err != nil {
-		return err
-	}
+	clearRoot(d.conflict)
 	revs := map[string]string{"base": c.Base, "change": c.Head, "target": c.Tip}
 	ats := map[string]string{"base": "base", "change": "head", "target": "target"}
 	for _, side := range conflictSides {
@@ -317,7 +309,7 @@ func (d *chDir) saveVersions(ctx context.Context, api *chAPI, c *chConflict) err
 			if x.Skipped != "" {
 				return chFail("unsupported_conflict", map[string]any{"path": x.Path}, "the %s version of %s can't be downloaded (%s)", side, x.Path, x.Skipped)
 			}
-			return replaceFile(d.meta, versionFile(cp, side), x.Data, 0o600, false)
+			return replaceFile(d.conflict, versionFile(cp, side), x.Data, 0o600, false)
 		})
 		if err != nil {
 			return err
@@ -344,7 +336,7 @@ func (d *chDir) conflictView() []chConflictView {
 		v := chConflictView{Path: cp.Path, Form: cp.Form, Versions: map[string]string{}}
 		for _, side := range conflictSides {
 			if cp.version(side) != nil {
-				v.Versions[side] = path.Join(d.shown(), chMetaDir, versionFile(cp, side))
+				v.Versions[side] = path.Join(d.shown(), chMetaDir, chConflictDir, versionFile(cp, side))
 			}
 		}
 		info, err := d.root.Lstat(cp.Path)
@@ -425,7 +417,7 @@ func (d *chDir) resolveSync(ctx context.Context, api *chAPI, allow bool, takes [
 				ops = append(ops, chSaveOp{Op: "delete", Path: cp.Path})
 				continue
 			}
-			data, err := readNoFollow(d.meta, versionFile(cp, side), 1<<30)
+			data, err := readNoFollow(d.conflict, versionFile(cp, side), 1<<30)
 			if err != nil {
 				return err
 			}

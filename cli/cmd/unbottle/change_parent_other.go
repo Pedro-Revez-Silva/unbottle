@@ -15,6 +15,16 @@ type chParent struct {
 	name string
 }
 
+type chHandles struct{}
+
+func (d *chDir) openHandles() error { return nil }
+
+func (d *chDir) closeHandles() {}
+
+func (d *chDir) workToKept(aside, name string) error {
+	return d.meta.Rename(chWork+"/"+aside, chKeptDir+"/"+name)
+}
+
 func metaStat(fi fs.FileInfo) chStat {
 	return chStat{dir: fi.IsDir(), reg: fi.Mode().IsRegular(), perm: fi.Mode().Perm(), size: fi.Size(), mtime: fi.ModTime().UnixNano(), fi: fi}
 }
@@ -58,16 +68,16 @@ func (par *chParent) lstat() (chStat, bool, error) {
 	return metaStat(fi), true, nil
 }
 
-func (par *chParent) toMeta(metaRel string) error {
-	err := par.d.root.Rename(par.full, metaPath(metaRel))
+func (par *chParent) toWork(name string) error {
+	err := par.d.root.Rename(par.full, metaPath(chWork+"/"+name))
 	if absent(err) {
 		return nil
 	}
 	return err
 }
 
-func (par *chParent) fromMeta(metaRel string) error {
-	err := par.d.root.Link(metaPath(metaRel), par.full)
+func (par *chParent) fromWork(name string) error {
+	err := par.d.root.Link(metaPath(chWork+"/"+name), par.full)
 	if os.IsExist(err) {
 		return fs.ErrExist
 	}

@@ -39,6 +39,7 @@ type chApply struct {
 	Conflict      *chConflict        `json:"conflict,omitempty"`
 	ClearConflict bool               `json:"clearConflict,omitempty"`
 	Staged        bool               `json:"staged"`
+	ID            string             `json:"id"`
 }
 
 type chKept struct {
@@ -46,6 +47,7 @@ type chKept struct {
 	Name   string `json:"name"`
 	Reason string `json:"reason"`
 	At     string `json:"at"`
+	Apply  string `json:"apply"`
 }
 
 type chApplyResult struct {
@@ -68,11 +70,6 @@ func applyHook(stage string, i int) error {
 
 func metaPath(name string) string { return chMetaDir + "/" + name }
 
-func (d *chDir) metaExists(name string) bool {
-	_, err := d.meta.Lstat(name)
-	return err == nil
-}
-
 func (d *chDir) resumeApply(ctx context.Context, api *chAPI) (*chApplyResult, error) {
 	if !d.hasMeta(chApplyJournal) {
 		return nil, nil
@@ -89,10 +86,8 @@ func (d *chDir) resumeApply(ctx context.Context, api *chAPI) (*chApplyResult, er
 }
 
 func (d *chDir) runApply(ctx context.Context, api *chAPI, a *chApply) (*chApplyResult, error) {
-	for _, sub := range []string{chObjects, chWork, chKeptDir} {
-		if err := d.meta.Mkdir(sub, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-			return nil, err
-		}
+	if a.ID == "" {
+		a.ID = randHex(8)
 	}
 	if err := d.writeMeta(chApplyJournal, a); err != nil {
 		return nil, err
@@ -147,11 +142,17 @@ func (d *chDir) runApply(ctx context.Context, api *chAPI, a *chApply) (*chApplyR
 		return nil, err
 	}
 	if a.ClearConflict {
-		d.meta.RemoveAll(chConflictDir)
+		clearRoot(d.conflict)
+	}
+	res.Kept = nil
+	for _, k := range d.keptEntries() {
+		if k.Apply == a.ID {
+			res.Kept = append(res.Kept, k)
+		}
 	}
 	d.meta.Remove(chApplyJournal)
-	d.meta.RemoveAll(chObjects)
-	d.meta.RemoveAll(chWork)
+	clearRoot(d.objects)
+	clearRoot(d.work)
 	d.applied = append(d.applied, res)
 	return res, nil
 }
@@ -170,12 +171,10 @@ func stepOrder(steps []chStep) []int {
 	return append(removes, writes...)
 }
 
-func objectName(oid string) string { return chObjects + "/" + oid }
-
 func (d *chDir) stage(ctx context.Context, api *chAPI, a *chApply) error {
 	need := map[string]int{}
 	for i, st := range a.Steps {
-		if st.Want != nil && !d.metaExists(objectName(st.Want.OID)) {
+		if st.Want != nil && !exists(d.objects, st.Want.OID) {
 			need[st.Path] = i
 		}
 	}
@@ -206,7 +205,7 @@ func (d *chDir) stage(ctx context.Context, api *chAPI, a *chApply) error {
 		if x.OID != st.Want.OID {
 			return chFail("revision_moved", map[string]any{"path": x.Path}, "%s arrived as %s, not %s; the change moved on the server meanwhile", x.Path, short(x.OID), short(st.Want.OID))
 		}
-		return replaceFile(d.meta, objectName(x.OID), x.Data, 0o600, false)
+		return replaceFile(d.objects, x.OID, x.Data, 0o600, false)
 	})
 	if reasonOf(err) == "revision_moved" {
 		return chFail("revision_moved", map[string]any{"revision": a.Revision}, "the change moved on the server while this directory was being updated to %s; another writer is saving it", short(a.Revision))
@@ -245,11 +244,11 @@ type chDone struct {
 
 func (d *chDir) markDone(name string, done chDone) error {
 	b, _ := json.Marshal(done)
-	return replaceFile(d.meta, name, b, 0o600, false)
+	return replaceFile(d.work, name, b, 0o600, false)
 }
 
 func (d *chDir) replayDone(st chStep, name string, res *chApplyResult) error {
-	b, err := readNoFollow(d.meta, name, 1<<16)
+	b, err := readNoFollow(d.work, name, 1<<16)
 	if err != nil {
 		return err
 	}
@@ -283,14 +282,14 @@ func (d *chDir) applyStep(a *chApply, i int, res *chApplyResult) error {
 	st := a.Steps[i]
 	p := st.Path
 	n := strconv.Itoa(i)
-	aside, place, doneName := chWork+"/aside-"+n, chWork+"/place-"+n, chWork+"/done-"+n
-	if d.metaExists(doneName) {
+	aside, place, doneName := "aside-"+n, "place-"+n, "done-"+n
+	if exists(d.work, doneName) {
 		return d.replayDone(st, doneName, res)
 	}
 	if reserved(p) {
 		return d.blockStep(st, doneName, chMetaDir+" belongs to this client, so nothing is written there", res)
 	}
-	if err := d.settleAside(aside, st, res, false); err != nil {
+	if err := d.settleAside(a, aside, st, res, false); err != nil {
 		return err
 	}
 	par, blocked, missing, err := d.openParent(p, st.Want != nil)
@@ -298,7 +297,7 @@ func (d *chDir) applyStep(a *chApply, i int, res *chApplyResult) error {
 		return err
 	}
 	if blocked != "" {
-		d.meta.Remove(place)
+		d.work.Remove(place)
 		return d.blockStep(st, doneName, blocked+" isn't a directory (a link, a file or a special file), so nothing below it was touched", res)
 	}
 	if missing {
@@ -307,21 +306,21 @@ func (d *chDir) applyStep(a *chApply, i int, res *chApplyResult) error {
 	}
 	defer par.close()
 	if st.Want != nil {
-		if pi, err := d.meta.Lstat(place); err == nil {
+		if pi, err := d.work.Lstat(place); err == nil {
 			if ts, ok, err := par.lstat(); err == nil && ok && sameObject(metaStat(pi), ts) {
 				return d.finishPlaced(par, st, place, doneName, res)
 			}
 		} else {
-			data, err := readNoFollow(d.meta, objectName(st.Want.OID), 1<<40)
+			data, err := readNoFollow(d.objects, st.Want.OID, 1<<40)
 			if err != nil || blobOID(data) != st.Want.OID {
-				d.meta.Remove(objectName(st.Want.OID))
+				d.objects.Remove(st.Want.OID)
 				a.Staged = false
 				if werr := d.writeMeta(chApplyJournal, a); werr != nil {
 					return werr
 				}
 				return chFail("corrupt_staging", map[string]any{"path": p}, "the staged copy of %s is missing or damaged; nothing in the directory was touched for it; run the command again to download it", p)
 			}
-			if err := replaceFile(d.meta, place, data, filePerm(st.Want.Mode), false); err != nil {
+			if err := replaceFile(d.work, place, data, filePerm(st.Want.Mode), false); err != nil {
 				return err
 			}
 		}
@@ -332,23 +331,23 @@ func (d *chDir) applyStep(a *chApply, i int, res *chApplyResult) error {
 	if err := applyHook("aside", i); err != nil {
 		return err
 	}
-	if err := par.toMeta(aside); err != nil {
+	if err := par.toWork(aside); err != nil {
 		return err
 	}
 	if err := applyHook("settle", i); err != nil {
 		return err
 	}
-	if err := d.settleAside(aside, st, res, false); err != nil {
+	if err := d.settleAside(a, aside, st, res, false); err != nil {
 		return err
 	}
 	if st.Want == nil {
 		if err := applyHook("emptied", i); err != nil {
 			return err
 		}
-		if err := par.toMeta(aside); err != nil {
+		if err := par.toWork(aside); err != nil {
 			return err
 		}
-		if err := d.settleAside(aside, st, res, true); err != nil {
+		if err := d.settleAside(a, aside, st, res, true); err != nil {
 			return err
 		}
 		delete(d.St.Present, p)
@@ -360,17 +359,17 @@ func (d *chDir) applyStep(a *chApply, i int, res *chApplyResult) error {
 		return err
 	}
 	for try := 0; ; try++ {
-		err := par.fromMeta(place)
+		err := par.fromWork(place)
 		if err == nil {
 			break
 		}
 		if !errors.Is(err, fs.ErrExist) || try >= 3 {
 			return err
 		}
-		if err := par.toMeta(aside); err != nil {
+		if err := par.toWork(aside); err != nil {
 			return err
 		}
-		if err := d.settleAside(aside, st, res, true); err != nil {
+		if err := d.settleAside(a, aside, st, res, true); err != nil {
 			return err
 		}
 	}
@@ -381,7 +380,7 @@ func (d *chDir) applyStep(a *chApply, i int, res *chApplyResult) error {
 }
 
 func (d *chDir) finishPlaced(par *chParent, st chStep, place, doneName string, res *chApplyResult) error {
-	d.meta.Remove(place)
+	d.work.Remove(place)
 	b, s, err := par.read()
 	if err != nil {
 		return err
@@ -395,8 +394,8 @@ func (d *chDir) finishPlaced(par *chParent, st chStep, place, doneName string, r
 	return d.markDone(doneName, chDone{Written: true, Rec: &rec})
 }
 
-func (d *chDir) settleAside(aside string, st chStep, res *chApplyResult, appeared bool) error {
-	info, err := d.meta.Lstat(aside)
+func (d *chDir) settleAside(a *chApply, aside string, st chStep, res *chApplyResult, appeared bool) error {
+	info, err := d.work.Lstat(aside)
 	if absent(err) {
 		return nil
 	}
@@ -409,21 +408,21 @@ func (d *chDir) settleAside(aside string, st chStep, res *chApplyResult, appeare
 	case !info.Mode().IsRegular():
 		reason = "replaced"
 	case st.Expect != nil:
-		data, err := readNoFollow(d.meta, aside, 1<<40)
+		data, err := readNoFollow(d.work, aside, 1<<40)
 		if err != nil {
 			return err
 		}
 		if blobOID(data) == st.Expect.OID && localMode(info) == st.Expect.Mode {
-			return d.meta.Remove(aside)
+			return d.work.Remove(aside)
 		}
 		reason = "edited"
 	}
-	k := chKept{Path: st.Path, Name: randHex(12), Reason: reason, At: time.Now().UTC().Format(time.RFC3339)}
+	k := chKept{Path: st.Path, Name: randHex(12), Reason: reason, At: time.Now().UTC().Format(time.RFC3339), Apply: a.ID}
 	b, _ := json.Marshal(k)
-	if err := writeAtomic(d.meta, chKeptDir+"/"+k.Name+".json", b, 0o600); err != nil {
+	if err := writeAtomic(d.kept, k.Name+".json", b, 0o600); err != nil {
 		return err
 	}
-	if err := d.meta.Rename(aside, chKeptDir+"/"+k.Name); err != nil {
+	if err := d.workToKept(aside, k.Name); err != nil {
 		return err
 	}
 	res.Kept = append(res.Kept, k)
@@ -440,7 +439,7 @@ func (d *chDir) prune(p string) {
 }
 
 func (d *chDir) keptEntries() []chKept {
-	des, err := fs.ReadDir(d.meta.FS(), chKeptDir)
+	des, err := fs.ReadDir(d.kept.FS(), ".")
 	if err != nil {
 		return nil
 	}
@@ -450,12 +449,12 @@ func (d *chDir) keptEntries() []chKept {
 		if !ok {
 			continue
 		}
-		if !d.metaExists(chKeptDir + "/" + name) {
-			d.meta.Remove(chKeptDir + "/" + de.Name())
+		if !exists(d.kept, name) {
+			d.kept.Remove(de.Name())
 			continue
 		}
 		var k chKept
-		if b, err := readNoFollow(d.meta, chKeptDir+"/"+de.Name(), 1<<16); err == nil && json.Unmarshal(b, &k) == nil {
+		if b, err := readNoFollow(d.kept, de.Name(), 1<<16); err == nil && json.Unmarshal(b, &k) == nil {
 			out = append(out, k)
 		}
 	}

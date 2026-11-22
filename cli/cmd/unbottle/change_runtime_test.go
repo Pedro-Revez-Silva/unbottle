@@ -801,7 +801,7 @@ func TestChangeCLISync(t *testing.T) {
 	if resolved["synced"] != true {
 		t.Fatalf("resolved sync: %v", resolved)
 	}
-	if _, err := os.Stat(filepath.Join(dir, chMetaDir, chConflictDir)); err == nil {
+	if des, _ := os.ReadDir(filepath.Join(dir, chMetaDir, chConflictDir)); len(des) != 0 {
 		t.Fatal("the conflict versions stay after the resolution")
 	}
 	ch := e.change(id)

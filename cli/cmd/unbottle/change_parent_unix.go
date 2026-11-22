@@ -17,8 +17,80 @@ import (
 type chParent struct {
 	fds  []int
 	segs []string
-	meta int
+	work int
 	name string
+}
+
+type chHandles struct {
+	root, meta, work, kept int
+	open                   bool
+}
+
+func fdMatches(fd int, fi fs.FileInfo) bool {
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil {
+		return false
+	}
+	sys, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && uint64(sys.Dev) == uint64(st.Dev) && uint64(sys.Ino) == uint64(st.Ino)
+}
+
+func (d *chDir) openHandles() error {
+	flags := unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	var h chHandles
+	var err error
+	closeAll := func() {
+		for _, fd := range []int{h.root, h.meta, h.work, h.kept} {
+			if fd > 0 {
+				unix.Close(fd)
+			}
+		}
+	}
+	unsafe := func(what string) error {
+		closeAll()
+		return chFail("metadata_unsafe", map[string]any{"dir": d.Dir}, "%s changed while it was being opened (or is a link); run the command again", what)
+	}
+	if h.root, err = unix.Open(d.Dir, flags, 0); err != nil {
+		return unsafe(d.Dir)
+	}
+	if fi, err := d.root.Stat("."); err != nil || !fdMatches(h.root, fi) {
+		return unsafe(d.Dir)
+	}
+	if h.meta, err = unix.Openat(h.root, chMetaDir, flags, 0); err != nil {
+		return unsafe(chMetaDir)
+	}
+	if fi, err := d.meta.Stat("."); err != nil || !fdMatches(h.meta, fi) {
+		return unsafe(chMetaDir)
+	}
+	for _, sub := range []struct {
+		name string
+		fd   *int
+		root *os.Root
+	}{{chWork, &h.work, d.work}, {chKeptDir, &h.kept, d.kept}} {
+		if *sub.fd, err = unix.Openat(h.meta, sub.name, flags, 0); err != nil {
+			return unsafe(chMetaDir + "/" + sub.name)
+		}
+		if fi, err := sub.root.Stat("."); err != nil || !fdMatches(*sub.fd, fi) {
+			return unsafe(chMetaDir + "/" + sub.name)
+		}
+	}
+	h.open = true
+	d.h = h
+	return nil
+}
+
+func (d *chDir) closeHandles() {
+	if !d.h.open {
+		return
+	}
+	for _, fd := range []int{d.h.root, d.h.meta, d.h.work, d.h.kept} {
+		unix.Close(fd)
+	}
+	d.h = chHandles{}
+}
+
+func (d *chDir) workToKept(aside, name string) error {
+	return unix.Renameat(d.h.work, aside, d.h.kept, name)
 }
 
 func statOf(st *unix.Stat_t) chStat {
@@ -37,16 +109,10 @@ func metaStat(fi fs.FileInfo) chStat {
 func sameObject(a, b chStat) bool { return a.ino != 0 && a.dev == b.dev && a.ino == b.ino }
 
 func (d *chDir) openParent(p string, create bool) (*chParent, string, bool, error) {
-	root, err := unix.Open(d.Dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, "", false, err
+	if !d.h.open {
+		return nil, "", false, chFail("metadata_unsafe", nil, "the directory's handles aren't open")
 	}
-	meta, err := unix.Openat(root, chMetaDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		unix.Close(root)
-		return nil, "", false, err
-	}
-	par := &chParent{fds: []int{root}, meta: meta, name: path.Base(p)}
+	par := &chParent{fds: []int{d.h.root}, work: d.h.work, name: path.Base(p)}
 	dir := path.Dir(p)
 	if dir == "." {
 		return par, "", false, nil
@@ -82,10 +148,9 @@ func (d *chDir) openParent(p string, create bool) (*chParent, string, bool, erro
 func (par *chParent) dir() int { return par.fds[len(par.fds)-1] }
 
 func (par *chParent) close() {
-	for _, fd := range par.fds {
+	for _, fd := range par.fds[1:] {
 		unix.Close(fd)
 	}
-	unix.Close(par.meta)
 }
 
 func (par *chParent) lstat() (chStat, bool, error) {
@@ -100,16 +165,16 @@ func (par *chParent) lstat() (chStat, bool, error) {
 	return statOf(&st), true, nil
 }
 
-func (par *chParent) toMeta(metaRel string) error {
-	err := unix.Renameat(par.dir(), par.name, par.meta, metaRel)
+func (par *chParent) toWork(name string) error {
+	err := unix.Renameat(par.dir(), par.name, par.work, name)
 	if errors.Is(err, unix.ENOENT) {
 		return nil
 	}
 	return err
 }
 
-func (par *chParent) fromMeta(metaRel string) error {
-	err := unix.Linkat(par.meta, metaRel, par.dir(), par.name, 0)
+func (par *chParent) fromWork(name string) error {
+	err := unix.Linkat(par.work, name, par.dir(), par.name, 0)
 	if errors.Is(err, unix.EEXIST) {
 		return fs.ErrExist
 	}

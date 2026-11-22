@@ -89,7 +89,9 @@ including UTF-8 names. `change_apply_test.go` covers the routine that changes th
 interruption at each of its steps followed by a replay that finishes alone,
 files written between staging and applying, between set-aside and placement and
 after a removal (each kept and reported), a directory swapped for a link before
-a first run and before a replay or after the path was checked, an edit made
+a first run and before a replay or after the path was checked, the
+directory's own path swapped for a link mid-command, a link planted at the work
+area, a replay reporting a copy kept before the interruption, an edit made
 in place after a link and before the replay, a damaged staged copy, a path
 under the metadata folder, a file recreated after a finished removal, and
 255-byte names. `change_state_test.go`

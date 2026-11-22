@@ -400,7 +400,7 @@ func TestChangeCLIAMarkerPendingDirectory(t *testing.T) {
 	if !strings.Contains(e.read(app), "return 7") || e.keptIn(dir)["src/app.go edited"] != "package app\n\nfunc App() int { return 16 }\n" {
 		t.Fatal("abort must put the change's version back and keep the edit")
 	}
-	if _, err := os.Stat(filepath.Join(dir, chMetaDir, chConflictDir)); err == nil {
+	if des, _ := os.ReadDir(filepath.Join(dir, chMetaDir, chConflictDir)); len(des) != 0 {
 		t.Fatal("abort left the conflict versions")
 	}
 	e.must("sync", dir)
@@ -421,7 +421,7 @@ func TestChangeCLISyncStopsOnAnEditItCannotSave(t *testing.T) {
 	big := strings.Repeat("g", 9<<20)
 	writeTestFile(t, filepath.Join(dir, "docs/guide.md"), big)
 	before := e.change(id)
-	if m := e.fails("unsaved_edits", "sync", dir); fmt.Sprint(m["paths"]) != "[docs/guide.md]" {
+	if m := e.fails("unsaved_edits", "sync", dir); fmt.Sprint(m["paths"]) != "[docs/guide.md]" || !strings.Contains(fmt.Sprint(m["error"]), "larger than the 8 MiB") || strings.Contains(fmt.Sprint(m["error"]), "-include") {
 		t.Fatalf("sync with an edit too large to save: %v", m)
 	}
 	if after := e.change(id); after.Head != before.Head || after.Base != before.Base || e.read(filepath.Join(dir, "docs/guide.md")) != big {
@@ -433,7 +433,9 @@ func TestChangeCLISyncStopsOnAnEditItCannotSave(t *testing.T) {
 	e.landViaREST("Adds an env file", restPut(".env.local", "X=1\n"))
 	e.must("sync", dir)
 	writeTestFile(t, filepath.Join(dir, ".env.local"), "X=2\n")
-	e.fails("unsaved_edits", "sync", dir)
+	if m := e.fails("unsaved_edits", "sync", dir); !strings.Contains(fmt.Sprint(m["error"]), "-include .env.local") {
+		t.Fatalf("a credential-named edit: %v", m)
+	}
 	e.must("sync", dir, "-include", ".env.local")
 	if e.must("cat", e.repo, id, ".env.local") != "X=2\n" {
 		t.Fatal("-include on sync didn't send the named edit")

@@ -29,11 +29,8 @@ func newApplyFixture(t *testing.T, files map[string]string) *applyFixture {
 
 func (f *applyFixture) stage(contents ...string) {
 	f.t.Helper()
-	if err := f.d.meta.Mkdir(chObjects, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		f.t.Fatal(err)
-	}
 	for _, c := range contents {
-		if err := replaceFile(f.d.meta, objectName(blobOID([]byte(c))), []byte(c), 0o600, false); err != nil {
+		if err := replaceFile(f.d.objects, blobOID([]byte(c)), []byte(c), 0o600, false); err != nil {
 			f.t.Fatal(err)
 		}
 	}
@@ -321,7 +318,7 @@ func TestApplyRecordsAnInPlaceEditAfterTheLinkAsAnEdit(t *testing.T) {
 func TestApplyChecksTheStagedCopyBeforeTouchingTheDirectory(t *testing.T) {
 	f := newApplyFixture(t, applySeed)
 	a := f.plan()
-	os.WriteFile(filepath.Join(f.d.Dir, chMetaDir, objectName(want("a, new\n").OID)), []byte("damaged"), 0o600)
+	os.WriteFile(filepath.Join(f.d.Dir, chMetaDir, chObjects, want("a, new\n").OID), []byte("damaged"), 0o600)
 	if _, err := f.d.runApply(context.Background(), nil, a); reasonOf(err) != "corrupt_staging" {
 		t.Fatalf("a damaged staged copy: %v", err)
 	}
@@ -374,4 +371,85 @@ func TestTakeAcceptsPathsWithEquals(t *testing.T) {
 	if err != nil || got["argument=value.txt"] != "target" {
 		t.Fatalf("%v %v", got, err)
 	}
+}
+
+func TestApplyKeepsWorkingInTheDirectoryItOpenedWhenItsPathIsSwapped(t *testing.T) {
+	f := newApplyFixture(t, applySeed)
+	dir := f.d.Dir
+	victim := filepath.Join(filepath.Dir(dir), "victim")
+	os.MkdirAll(victim, 0o755)
+	os.WriteFile(filepath.Join(victim, "a.txt"), []byte("precious\n"), 0o644)
+	os.WriteFile(filepath.Join(victim, "b.txt"), []byte("b\n"), 0o644)
+	chApplyHook = func(stage string, i int) error {
+		if stage == "staged" {
+			os.Rename(dir, dir+"-moved")
+			os.Symlink(victim, dir)
+		}
+		return nil
+	}
+	if _, err := f.d.runApply(context.Background(), nil, f.plan()); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"a.txt": "precious\n", "b.txt": "b\n"} {
+		if b, err := os.ReadFile(filepath.Join(victim, name)); err != nil || string(b) != want {
+			t.Fatalf("the directory the path now names was touched: %s %q %v", name, b, err)
+		}
+	}
+	if des, _ := os.ReadDir(victim); len(des) != 2 {
+		t.Fatalf("something was added where the path now points: %v", des)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir+"-moved", "a.txt")); string(b) != "a, new\n" {
+		t.Fatalf("the directory opened at the start wasn't updated: %q", b)
+	}
+}
+
+func TestApplyNeverFollowsALinkPlantedAtTheWorkArea(t *testing.T) {
+	f := newApplyFixture(t, applySeed)
+	outside := filepath.Join(filepath.Dir(f.d.Dir), "outside")
+	os.MkdirAll(outside, 0o755)
+	work := filepath.Join(f.d.Dir, chMetaDir, chWork)
+	chApplyHook = func(stage string, i int) error {
+		if stage == "staged" {
+			os.Rename(work, work+"-old")
+			os.Symlink(outside, work)
+		}
+		return nil
+	}
+	if _, err := f.d.runApply(context.Background(), nil, f.plan()); err != nil {
+		t.Fatal(err)
+	}
+	if des, _ := os.ReadDir(outside); len(des) != 0 {
+		t.Fatalf("files went through a link planted at the work area: %v", des)
+	}
+	if f.read("a.txt") != "a, new\n" || !f.absent("b.txt") {
+		t.Fatal("the update didn't finish through the handle it opened")
+	}
+	f.d.Close()
+	if _, err := openDir(f.d.Dir); reasonOf(err) != "metadata_unsafe" {
+		t.Fatalf("a work area that is a link must be refused on the next open: %v", err)
+	}
+}
+
+func TestApplyReplayReportsACopyKeptBeforeTheInterruption(t *testing.T) {
+	f := newApplyFixture(t, applySeed)
+	chApplyHook = func(stage string, i int) error {
+		switch {
+		case stage == "staged":
+			f.write("a.txt", "my edit\n")
+		case stage == "place" && i == 0:
+			return errors.New("interrupted")
+		}
+		return nil
+	}
+	f.d.runApply(context.Background(), nil, f.plan())
+	chApplyHook = nil
+	f.d.reload()
+	res, err := f.d.resumeApply(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Kept) != 1 || res.Kept[0].Path != "a.txt" || res.Kept[0].Reason != "edited" {
+		t.Fatalf("the replay must report the copy kept before the interruption: %+v", res.Kept)
+	}
+	f.checkFinal()
 }

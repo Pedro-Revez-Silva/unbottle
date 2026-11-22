@@ -81,11 +81,16 @@ type chState struct {
 }
 
 type chDir struct {
-	Dir     string
-	root    *os.Root
-	meta    *os.Root
-	St      *chState
-	applied []*chApplyResult
+	Dir      string
+	root     *os.Root
+	meta     *os.Root
+	St       *chState
+	applied  []*chApplyResult
+	work     *os.Root
+	objects  *os.Root
+	kept     *os.Root
+	conflict *os.Root
+	h        chHandles
 }
 
 type chErr struct {
@@ -157,7 +162,12 @@ func createDir(dir string) (*chDir, error) {
 		root.Close()
 		return nil, err
 	}
-	return &chDir{Dir: abs, root: root, meta: meta}, nil
+	d := &chDir{Dir: abs, root: root, meta: meta}
+	if err := d.openSubs(); err != nil {
+		d.Close()
+		return nil, err
+	}
+	return d, nil
 }
 
 func openDir(dir string) (*chDir, error) {
@@ -209,6 +219,10 @@ func openDir(dir string) (*chDir, error) {
 		st.Skipped = map[string]string{}
 	}
 	d.St = &st
+	if err := d.openSubs(); err != nil {
+		d.Close()
+		return nil, err
+	}
 	return d, nil
 }
 
@@ -225,6 +239,7 @@ func (d *chDir) shown() string {
 }
 
 func (d *chDir) Close() {
+	d.closeSubs()
 	if d.meta != nil {
 		d.meta.Close()
 	}

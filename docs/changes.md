@@ -327,8 +327,9 @@ never saved and never holding a token: the token comes from `UNBOTTLE_TOKEN` or
 - `apply.json`, `objects/`, `work/`: an update of the directory in progress
   (below).
 - `kept/`: content the client moved out of the way rather than overwrite or
-  delete, with a small `.json` beside each saying which path it came from and
-  why. `status` lists them until you delete them.
+  delete, with a small `.json` beside each saying which path it came from, why,
+  and which update kept it, so an update finished after an interruption still
+  reports what it kept. `status` lists them until you delete them.
 - `conflict/`: the base, change and target versions of the files a waiting
   sync conflicts in.
 - `lock`: one command at a time; another waits up to 10 seconds and then reads
@@ -348,12 +349,15 @@ conflict files, `sync -abort`) goes through one routine:
 
 1. The new contents are downloaded into `objects/`, named by blob ID and checked
    against it, before anything in the working tree is touched.
-2. Each path is resolved from the directory one component at a time, opening
-   each directory without following links and working relative to the opened
-   directory from then on, so a link swapped in meanwhile is never followed. A
-   component that isn't a real directory (a link, a file, a special file) stops
-   that path, which is reported as `blocked` and left alone, as is everything
-   below it. Paths under `.unbottle-change/` are never written.
+2. At the start of every command the directory, `.unbottle-change/` and its
+   `work/`, `objects/`, `kept/` and `conflict/` folders are each opened once,
+   without following links (a folder that is a link is refused), and held until
+   the command ends. Each path is resolved from that handle one component at a
+   time, opening each directory without following links and working relative
+   to the opened directory from then on. A component that isn't a real
+   directory (a link, a file, a special file) stops that path, which is
+   reported as `blocked` and left alone, as is everything below it. Paths under
+   `.unbottle-change/` are never written.
 3. Whatever is at a path is moved into `work/` before the path is replaced or
    emptied, and compared with what the directory was recorded to hold: if it is
    that, it is discarded; if not (someone wrote to it), it goes to `kept/` and
@@ -366,6 +370,17 @@ conflict files, `sync -abort`) goes through one routine:
    interrupted update by itself, never redoes a finished step, and never leaves
    two copies to sort out by hand. A file placed by a step is hashed when it is
    recorded, so an edit made to it in the meantime shows as an edit.
+
+**What this guarantees, and what it doesn't.** The client resolves every path
+relative to handles it opened once at the start of the command, never follows a
+link it finds at any component, and never overwrites or deletes a file in
+place: what it replaces or removes is moved aside first and kept if it isn't
+exactly what was recorded. If the directory itself is moved or replaced while a
+command runs, the command keeps working in the directory it opened. It does not
+claim to be safe against another process, running as you, that rearranges the
+directory tree while a command runs (moving directories around between the
+client's checks and its operations, beyond what those handles pin): such a
+process can already change those files itself.
 
 Other tools can see a mixture of old and new files while an update runs.
 Working files are not fsynced; the state and journals are. A file whose new
@@ -440,8 +455,9 @@ anything else) already there is refused and named.
 
 `sync` first saves any unsaved edits, as `save` would (`-m` gives the note,
 `-include` names held-back files to send); if that save can't complete, or an
-edit of a file the change has is held back (too large, or named like a
-credential), it stops there and names them. `land` refuses the same way. It then syncs against the tip it
+edit of a file the change has is held back, it stops there and names them:
+an edit over 8 MiB has to be made smaller or moved aside, and one named like a
+credential is sent with `-include`. `land` refuses the same way. It then syncs against the tip it
 read (`expectedTip`) and updates the directory to the new head.
 
 When the merge conflicts, nothing is synced yet and the directory enters a

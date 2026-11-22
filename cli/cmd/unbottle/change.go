@@ -515,14 +515,37 @@ func includeSet(include []string) map[string]bool {
 	return inc
 }
 
-func (d *chDir) heldTracked(s *chScan) []string {
-	var out []string
+func (d *chDir) heldTracked(s *chScan) []chHeld {
+	var out []chHeld
 	for _, h := range s.Held {
 		if _, tracked := d.St.Present[h.Path]; tracked {
-			out = append(out, h.Path)
+			out = append(out, h)
 		}
 	}
 	return out
+}
+
+func heldPaths(held []chHeld) []string {
+	var out []string
+	for _, h := range held {
+		out = append(out, h.Path)
+	}
+	return out
+}
+
+func heldAdvice(held []chHeld) string {
+	var parts []string
+	for _, h := range held {
+		switch h.Reason {
+		case "too_large":
+			parts = append(parts, fmt.Sprintf("%s is larger than the %d MiB a save can carry (make it smaller or move the edit aside)", h.Path, chMaxPut>>20))
+		case "likely_secret":
+			parts = append(parts, h.Path+" is named like a credential (pass -include "+h.Path+" to send it)")
+		default:
+			parts = append(parts, h.Path+" ("+h.Reason+": "+h.Detail+")")
+		}
+	}
+	return strings.Join(parts, "; ")
 }
 
 func (d *chDir) occupied(p string) bool {
@@ -809,7 +832,7 @@ func (d *chDir) applyWrite(ctx context.Context, api *chAPI, w *chWrite, ans *chW
 		if err := d.saveState(); err != nil {
 			return err
 		}
-		d.meta.RemoveAll(chConflictDir)
+		clearRoot(d.conflict)
 		if _, err := d.followHead(ctx, api, ans.Change.Head, ans.Change.Base, w.Force...); err != nil {
 			return fmt.Errorf("the sync was accepted as %s but the directory isn't updated yet; the next command finishes it: %w", short(ans.Change.Head), err)
 		}
@@ -940,7 +963,7 @@ func chLandCmd(ctx context.Context, args []string) error {
 			return err
 		}
 		if held := d.heldTracked(s); len(held) > 0 {
-			return chFail("unsaved_edits", map[string]any{"paths": held}, "these edits can't be saved yet and wouldn't land: %s (see status)", strings.Join(held, ", "))
+			return chFail("unsaved_edits", map[string]any{"paths": heldPaths(held)}, "nothing was landed: these edits can't be saved yet: %s", heldAdvice(held))
 		}
 		if s.dirty() {
 			return chFail("unsaved_edits", map[string]any{"paths": s.changed()}, "these edits aren't saved and wouldn't land: %s; run: unbottle change save %s", strings.Join(s.changed(), ", "), d.shown())
