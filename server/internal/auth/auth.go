@@ -143,6 +143,7 @@ type Service struct {
 	locks         map[string]*sync.Mutex
 	useMu         sync.Mutex
 	useClaimed    map[string]time.Time
+	usePruned     time.Time
 }
 
 const tokenUseInterval = time.Minute
@@ -473,24 +474,26 @@ func (s *Service) fromTokenHash(ctx context.Context, h string) (*Identity, error
 }
 
 func (s *Service) claimTokenUse(h string, last time.Time) (time.Time, time.Time, bool) {
-	now := s.now()
+	now := s.now().Round(0)
 	cutoff := now.Add(-tokenUseInterval).Truncate(time.Second)
-	if !last.Before(cutoff) && !last.After(now) {
+	if !last.Before(cutoff) {
 		return now, cutoff, false
 	}
 	s.useMu.Lock()
 	defer s.useMu.Unlock()
-	if at, ok := s.useClaimed[h]; ok && !at.Before(cutoff) && !at.After(now) {
+	if at, ok := s.useClaimed[h]; ok && !at.Before(cutoff) {
 		return now, cutoff, false
 	}
-	if s.useClaimed == nil || len(s.useClaimed) >= 10000 {
-		kept := map[string]time.Time{}
+	if s.useClaimed == nil {
+		s.useClaimed = map[string]time.Time{}
+	}
+	if len(s.useClaimed) >= 10000 && now.Sub(s.usePruned) >= tokenUseInterval {
 		for k, at := range s.useClaimed {
-			if !at.Before(cutoff) {
-				kept[k] = at
+			if at.Before(cutoff) {
+				delete(s.useClaimed, k)
 			}
 		}
-		s.useClaimed = kept
+		s.usePruned = now
 	}
 	s.useClaimed[h] = now
 	return now, cutoff, true
@@ -511,8 +514,7 @@ func (s *Service) recordTokenUse(h string, last time.Time) {
 }
 
 func (s *Service) writeTokenUse(ctx context.Context, h string, now, cutoff time.Time) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE api_tokens SET last_used_at=? WHERE hash=? AND (last_used_at<? OR last_used_at>?)`,
-		ts(now), h, ts(cutoff), ts(now))
+	_, err := s.DB.ExecContext(ctx, `UPDATE api_tokens SET last_used_at=? WHERE hash=? AND last_used_at<?`, ts(now), h, ts(cutoff))
 	return err
 }
 

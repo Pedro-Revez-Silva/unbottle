@@ -43,12 +43,19 @@ func TestTokenUseClaimsOneWritePerInterval(t *testing.T) {
 		t.Fatal("a value one second before the cutoff was not refreshed")
 	}
 
-	if _, _, ok := s.claimTokenUse("token-c", now.Add(2*time.Hour)); !ok {
-		t.Fatal("a last use recorded in the future was not corrected")
-	}
 	if _, _, ok := s.claimTokenUse("token-c", now.Add(2*time.Hour)); ok {
-		t.Fatal("the correction of a future value was claimed twice")
+		t.Fatal("a last use recorded ahead of the clock was rewritten backward")
 	}
+
+	if _, _, ok := s.claimTokenUse("token-d", stale); !ok {
+		t.Fatal("a stale token-d was not refreshed")
+	}
+	newer := now
+	now = now.Add(-time.Second)
+	if _, _, ok := s.claimTokenUse("token-d", stale); ok {
+		t.Fatal("an older clock sample claimed a second write after a newer one")
+	}
+	now = newer
 
 	now = now.Add(tokenUseInterval + time.Second)
 	if _, _, ok := s.claimTokenUse("token-a", stale); !ok {
@@ -89,5 +96,13 @@ func TestTokenUseWriteFollowsTheTokenNotItsRow(t *testing.T) {
 	d.QueryRow(`SELECT last_used_at FROM api_tokens WHERE id=1`).Scan(&used)
 	if used != "2026-11-22T06:00:00Z" {
 		t.Fatalf("the token's own use: %q", used)
+	}
+	earlier := now.Add(-time.Second)
+	if err := s.writeTokenUse(context.Background(), "hash-new", earlier, earlier.Add(-tokenUseInterval)); err != nil {
+		t.Fatal(err)
+	}
+	d.QueryRow(`SELECT last_used_at FROM api_tokens WHERE id=1`).Scan(&used)
+	if used != "2026-11-22T06:00:00Z" {
+		t.Fatalf("a delayed older write moved the last use backward to %q", used)
 	}
 }

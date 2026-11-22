@@ -517,11 +517,16 @@ Reading them:
 - **API-token use recorded once a minute.** Every API-token request used to
   write the token's `last_used_at`, taking SQLite's single write lock. It is now
   written at most once a minute per token by each server process, off the
-  request's path; the settings screen shows "just now" for anything under a
-  minute. Expiry, revocation, the user, the tenant and the membership are still
-  checked on every request. The write is best-effort: if the process stops
-  before it commits, or it fails, the token keeps its previous value (empty for
-  a token's first use) until its next use a minute later. The same
+  request's path, and only ever forward; the settings screen shows "just now"
+  for anything under a minute. Expiry, revocation, the user, the tenant and the
+  membership are still checked on every request. The write is best-effort: if
+  the process stops before it commits, or it fails, the token keeps its
+  previous value (empty for a token's first use) until its next use a minute
+  later. If the server's clock steps back, a value recorded ahead of it stays,
+  shown as "just now", until the clock passes it. The figures below were
+  measured on `c2af540`, which wrote once a minute keyed by the token's row;
+  the later changes key the write by the token's hash and stop redundant
+  attempts within the minute, so they can only remove writes. The same
   procedure as above, three runs before and three after in the order before,
   after, before, after, before, after, without Litestream:
 
@@ -538,12 +543,12 @@ Reading them:
   |---|---|---|
   | waits for one of the 8 database connections | 341,000-458,000 | 296,000-323,000 |
   | time spent in those waits, summed over requests | 6,200-10,000 s | 5,300-6,700 s |
+  | worst single save | 2.9 s | 2.3 s |
+  | land 95th percentile, three-interval medians | 1.4-3.1 s | 1.3-3.0 s |
 
   The two connection rows are deltas of the pool's counters between the first
   and last five-second samples of each run (which cover all but the first 3.5-4
   and the last 0.6-4.6 seconds).
-  | worst single save | 2.9 s | 2.3 s |
-  | land 95th percentile, three-interval medians | 1.4-3.1 s | 1.3-3.0 s |
 
   Saves held 396 to 524 per second throughout. Comparing the three-run
   averages, connection waits fell by 22% and the time spent in them by 24%, and
