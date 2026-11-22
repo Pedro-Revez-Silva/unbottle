@@ -30,9 +30,10 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const wt = useQuery({ queryKey: ["walkthrough", id, head, rangeKey], queryFn: () => api.walkthrough(id, range), enabled: !!head });
   const comments = useQuery({ queryKey: ["comments", id], queryFn: () => api.comments(id) });
   const media = useQuery({ queryKey: ["media", id], queryFn: () => api.media(id) });
-  const status = useQuery({ queryKey: ["status", id, head], queryFn: () => api.status(id), enabled: !!head });
+  const status = useQuery({ queryKey: ["status", id], queryFn: () => api.status(id), enabled: !!head });
   const proposals = useQuery({ queryKey: ["proposals", id], queryFn: () => api.proposals(id) });
-  const annotations = useMemo(() => (status.data && status.data.headSha === head && manifest.data?.to === head ? status.data.checks.flatMap((c) => c.annotations ?? []) : []), [status.data, head, manifest.data]);
+  const shownHead = manifest.data && (manifest.data.files.length === 0 || wt.data) ? manifest.data.to : null;
+  const annotations = useMemo(() => (status.data && shownHead && status.data.headSha === shownHead ? status.data.checks.flatMap((c) => c.annotations ?? []) : []), [status.data, shownHead]);
   const { lines, request } = useHunkLines(id, range, `${head}:${rangeKey}`);
 
   const [focus, setFocus] = useState<Focus | null>(null);
@@ -262,7 +263,6 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const viewedCount = allHunks.filter((h) => viewed.has(h)).length;
 
   const hasFiles = !!manifest.data && manifest.data.files.length > 0;
-  const shownHead = manifest.data && (!hasFiles || wt.data) ? manifest.data.to : null;
   const diffError = manifest.error && (
     <div className="diff-status" role="alert">
       <span className="warn">Couldn't compute the diff: {manifest.error.message}</span>

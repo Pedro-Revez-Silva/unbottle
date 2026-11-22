@@ -497,7 +497,7 @@ func TestCheckStoredOnlyUnderTheAuthorityItWasAdmittedUnder(t *testing.T) {
 		t.Fatal(err)
 	}
 	admitted := repo
-	admitted.Authority, admitted.Native = "github", false
+	admitted.Authority = "github"
 	tx, err := db.Begin()
 	if err != nil {
 		t.Fatal(err)

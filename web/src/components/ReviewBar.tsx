@@ -27,7 +27,8 @@ export function ReviewBar({ pr, me, comments, canMerge, shown }: ReviewBarProps)
     verdictRevision.start();
   };
   const pending = comments.filter((c) => c.pending && owns(me, c.authorId)).length;
-  const st = status.data?.headSha === pr.headSha ? status.data : undefined;
+  const st = status.data;
+  const checkSt = st && shown && st.headSha === shown ? st : undefined;
   const ref = useRef<HTMLDivElement>(null);
   const triggers = useRef<Partial<Record<Pop, HTMLButtonElement | null>>>({});
   // Escape and finishing close the popover and return focus to the button that opened it;
@@ -57,21 +58,21 @@ export function ReviewBar({ pr, me, comments, canMerge, shown }: ReviewBarProps)
     <div className="review-bar" ref={ref}>
       {pr.change && <ReviewedChange pr={pr} change={pr.change} landed={landed} canClose={canMerge} />}
       {st && <Reviewers st={st} />}
-      {st && st.checks.length > 0 && (
+      {checkSt && checkSt.checks.length > 0 && (
         <span className="popover-anchor">
           <button
             ref={(b) => void (triggers.current.checks = b)}
-            className={`checks-pill ${checkTone(st)}`}
+            className={`checks-pill ${checkTone(checkSt)}`}
             aria-expanded={open === "checks"}
             aria-controls={open === "checks" ? "checks-popover" : undefined}
             onClick={() => toggle("checks")}
           >
-            {checkIcon(st)} {st.checkSummary.total > 0 ? `${st.checkSummary.passed}/${st.checkSummary.total} checks` : "no checks on this revision"}
-            {st.checkSummary.failed > 0 && ` · ${st.checkSummary.failed} failing`}
-            {st.checkSummary.pending > 0 && ` · ${st.checkSummary.pending} running`}
-            {earlierCount(st) > 0 && ` · ${earlierCount(st)} earlier`}
+            {checkIcon(checkSt)} {checkSt.checkSummary.total > 0 ? `${checkSt.checkSummary.passed}/${checkSt.checkSummary.total} checks` : "no checks on this revision"}
+            {checkSt.checkSummary.failed > 0 && ` · ${checkSt.checkSummary.failed} failing`}
+            {checkSt.checkSummary.pending > 0 && ` · ${checkSt.checkSummary.pending} running`}
+            {earlierCount(checkSt) > 0 && ` · ${earlierCount(checkSt)} earlier`}
           </button>
-          {open === "checks" && <ChecksPopover checks={st.checks} error={st.checksError} labelled={pr.githubNumber > 0 || !!pr.githubUrl} />}
+          {open === "checks" && <ChecksPopover checks={checkSt.checks} error={checkSt.checksError} labelled={pr.githubNumber > 0 || !!pr.githubUrl} />}
         </span>
       )}
       {st && st.unresolved > 0 && <span className="muted small">{st.unresolved} unresolved</span>}
