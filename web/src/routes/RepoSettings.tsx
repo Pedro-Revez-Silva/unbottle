@@ -4,6 +4,9 @@ import { useId, useRef, useState } from "react";
 import { ApiError, api, type BranchProtection, type BranchRef, type ProtectionInput, type RepoInfo } from "../lib/api";
 import { ago, short } from "../lib/util";
 import { LoadError, RepoShell, exactly, useRefs } from "./Repo";
+import { PublicationStatus, PublishPanel, PublishedWithoutBranch, WithdrawPanel } from "./Publications";
+
+const notHosted = new ApiError(404, "not found");
 
 // Branches of a repository. Everyone who can read sees them and their protection; on hosted
 // repositories writers create and delete branches and administrators set protection rules.
@@ -13,7 +16,7 @@ export function RepoBranchesPage() {
   const { name } = useParams({ strict: false }) as { name: string };
   return (
     <RepoShell name={name} tab="branches">
-      {(r) => <Branches r={r} />}
+      {(r) => (r.view === "published" ? <LoadError what="branches" error={notHosted} retry={() => {}} busy={false} /> : <Branches r={r} />)}
     </RepoShell>
   );
 }
@@ -30,6 +33,8 @@ function Branches({ r }: { r: RepoInfo }) {
   const protections = useQuery({ queryKey: ["repos", r.name, "protections"], queryFn: () => api.protections(r.name), enabled: r.native });
   const writable = r.native && r.canWrite;
   const branches = refs.data?.branches ?? [];
+  const level = r.visibilityInEffect ?? r.visibility;
+  const publishing = level === "workspace" || level === "public";
   return (
     <>
       <section aria-labelledby="branches-title">
@@ -65,10 +70,18 @@ function Branches({ r }: { r: RepoInfo }) {
             {branches.length > 0 && (
               <ul className="branch-list" aria-label="Branches">
                 {branches.map((b) => (
-                  <BranchRow key={b.name} r={r} b={b} writable={writable} rule={protections.data?.find((p) => p.id === b.protectionId)} />
+                  <BranchRow
+                    key={b.name}
+                    r={r}
+                    b={b}
+                    writable={writable}
+                    publishing={publishing}
+                    rule={protections.data?.find((p) => p.id === b.protectionId)}
+                  />
                 ))}
               </ul>
             )}
+            {publishing && <PublishedWithoutBranch r={r} refs={refs.data} writable={writable} />}
             {refs.data?.truncated && <p className="muted small">Only the 1000 most recently updated branches are listed.</p>}
           </>
         )}
@@ -168,8 +181,17 @@ function CreateBranch({ r, branches }: { r: RepoInfo; branches: BranchRef[] }) {
   );
 }
 
-function BranchRow({ r, b, writable, rule }: { r: RepoInfo; b: BranchRef; writable: boolean; rule?: BranchProtection }) {
-  const [panel, setPanel] = useState<"" | "delete" | "protect">("");
+type BranchRowProps = { r: RepoInfo; b: BranchRef; writable: boolean; publishing: boolean; rule?: BranchProtection };
+
+function BranchRow({ r, b, writable, publishing, rule }: BranchRowProps) {
+  const [panel, setPanel] = useState<"" | "delete" | "protect" | "publish" | "withdraw">("");
+  const [done, setDone] = useState("");
+  const pubBtn = useRef<HTMLButtonElement>(null);
+  const finish = (msg?: string) => {
+    setPanel("");
+    if (msg) setDone(msg);
+    requestAnimationFrame(() => pubBtn.current?.focus());
+  };
   const deleteBtn = useRef<HTMLButtonElement>(null);
   const protectBtn = useRef<HTMLButtonElement>(null);
   const close = (which: "delete" | "protect") => {
@@ -198,10 +220,26 @@ function BranchRow({ r, b, writable, rule }: { r: RepoInfo; b: BranchRef; writab
           {short(b.revision.id)}
         </code>
         {b.updatedAt && <span className="muted small">updated {ago(b.updatedAt)}</span>}
+        {publishing && <PublicationStatus b={b} />}
         <span className="spacer" />
         <Link activeOptions={exactly} className="small" to="/repos/$name/history" params={{ name: r.name }} search={{ rev: b.name }} aria-label={`History of ${b.name}`}>
           History
         </Link>
+        {publishing && writable && (!b.publication || b.publication.moved) && (
+          <button
+            ref={pubBtn}
+            className="small"
+            aria-expanded={panel === "publish"}
+            onClick={() => (setDone(""), setPanel(panel === "publish" ? "" : "publish"))}
+          >
+            {b.publication ? "Publish latest…" : "Publish…"}
+          </button>
+        )}
+        {publishing && writable && b.publication && (
+          <button className="small" aria-expanded={panel === "withdraw"} onClick={() => (setDone(""), setPanel(panel === "withdraw" ? "" : "withdraw"))}>
+            Withdraw…
+          </button>
+        )}
         {r.native && r.canAdmin && (
           <button ref={protectBtn} className="small" aria-expanded={panel === "protect"} onClick={() => setPanel(panel === "protect" ? "" : "protect")}>
             {rule ? "Edit protection" : "Protect…"}
@@ -226,6 +264,13 @@ function BranchRow({ r, b, writable, rule }: { r: RepoInfo; b: BranchRef; writab
           {blocked}
         </span>
       )}
+      {done && (
+        <p className="small ok-text" role="status">
+          {done}
+        </p>
+      )}
+      {panel === "publish" && <PublishPanel r={r} b={b} onClose={finish} />}
+      {panel === "withdraw" && b.publication && <WithdrawPanel r={r} name={b.name} publication={b.publication} onClose={finish} />}
       {panel === "delete" && <DeleteBranch r={r} b={b} onClose={() => close("delete")} />}
       {panel === "protect" && (
         <ProtectionForm r={r} rule={rule} pattern={b.name} onClose={() => close("protect")} />
@@ -508,7 +553,7 @@ export function RepoSettingsPage() {
   const { name } = useParams({ strict: false }) as { name: string };
   return (
     <RepoShell name={name} tab="settings">
-      {(r) => <Settings r={r} />}
+      {(r) => (r.view === "published" ? <LoadError what="settings" error={notHosted} retry={() => {}} busy={false} /> : <Settings r={r} />)}
     </RepoShell>
   );
 }

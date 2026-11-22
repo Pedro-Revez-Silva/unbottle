@@ -5,6 +5,7 @@ import { AppBar } from "../components/AppBar";
 import { CodeView } from "../components/CodeView";
 import { ApiError, api, type RepoBlob, type RepoInfo, type Refs, type TreeEntry } from "../lib/api";
 import { changesApi } from "../lib/changes";
+import { VisibilityBadge } from "./Publications";
 import { labApi } from "../lib/lab";
 import { ago, bytes, short } from "../lib/util";
 import "./repo.css";
@@ -19,6 +20,10 @@ export type HistorySearch = { rev?: string; path?: string };
 // A full commit ID: content addressed by it never changes, so it is cached for good.
 export const isCommit = (rev: string) => /^[0-9a-f]{40}$/.test(rev);
 const staleFor = (rev: string) => (isCommit(rev) ? Infinity : 10_000);
+export const branchRev = (name: string) => (isCommit(name) ? `refs/heads/${name}` : name);
+const defaultRev = (r: RepoInfo) => branchRev(r.defaultBranch);
+const definitive = (e: unknown) => e instanceof ApiError && (e.status === 404 || e.status === 503);
+const notFound = new ApiError(404, "not found");
 
 export function useRepo(name: string) {
   return useQuery({ queryKey: ["repos", name, "info"], queryFn: () => api.repo(name) });
@@ -57,11 +62,12 @@ export function RepoDirectoryPage() {
                 <Link activeOptions={exactly} to="/repos/$name" params={{ name: r.name }}>
                   <span className="repo-name">
                     <strong>{r.name}</strong>
-                    {r.native ? <span className="tag">hosted</span> : <span className="tag">GitHub mirror</span>}
-                    {!r.native && r.authority === "local" && <span className="tag">Unbottle access</span>}
+                    {r.view === "published" ? null : r.native ? <span className="tag">hosted</span> : <span className="tag">GitHub mirror</span>}
+                    {r.view !== "published" && !r.native && r.authority === "local" && <span className="tag">Unbottle access</span>}
+                    <VisibilityBadge visibility={r.visibilityInEffect ?? r.visibility} published={r.view === "published"} />
                   </span>
                   <span className="muted small">
-                    {r.githubOwner ? `${r.githubOwner}/${r.githubRepo}` : "Hosted by Unbottle"}
+                    {r.view === "published" ? "Published branches only" : r.githubOwner ? `${r.githubOwner}/${r.githubRepo}` : "Hosted by Unbottle"}
                     {r.lastFetched && !r.native && ` · fetched ${ago(r.lastFetched)}`}
                   </span>
                 </Link>
@@ -81,7 +87,7 @@ export type RepoTab = "code" | "history" | "branches" | "changes" | "settings" |
 export function RepoShell({ name, tab, children }: { name: string; tab: RepoTab; children: (r: RepoInfo) => ReactNode }) {
   const repo = useRepo(name);
   const [cloneOpen, setCloneOpen] = useState(false);
-  const r = repo.data;
+  const r = definitive(repo.error) ? undefined : repo.data;
   const cloneId = useId();
   useEffect(() => {
     document.title = `${name} · Unbottle`;
@@ -96,22 +102,28 @@ export function RepoShell({ name, tab, children }: { name: string; tab: RepoTab;
         </p>
         <div className="repo-head">
           <h1>{name}</h1>
-          {r && (r.native ? <span className="tag">hosted by Unbottle</span> : <span className="tag">mirror of {r.githubOwner}/{r.githubRepo}</span>)}
-          {r && <span className="tag" title="Your permission in this repository">{r.permission}</span>}
+          {r && r.view !== "published" && (r.native ? <span className="tag">hosted by Unbottle</span> : <span className="tag">mirror of {r.githubOwner}/{r.githubRepo}</span>)}
+          {r && <VisibilityBadge visibility={r.visibilityInEffect ?? r.visibility} published={r.view === "published"} />}
+          {r?.permission && <span className="tag" title="Your permission in this repository">{r.permission}</span>}
           <span className="spacer" />
           {r?.githubUrl && (
             <a className="button small" href={r.githubUrl} target="_blank" rel="noopener noreferrer">
               Open on GitHub ↗
             </a>
           )}
-          {r?.native && (
+          {(r?.native || r?.view === "published") && (
             <button className="small" aria-expanded={cloneOpen} aria-controls={cloneId} onClick={() => setCloneOpen(!cloneOpen)}>
               Clone
             </button>
           )}
         </div>
         {r?.description && <p className="repo-desc muted">{r.description}</p>}
-        {r?.native && cloneOpen && (
+        {r?.view === "published" && (
+          <p className="muted small published-note" role="note">
+            This is the published view of {name}: the branches its writers chose to publish, each at the exact commit they published.
+          </p>
+        )}
+        {(r?.native || r?.view === "published") && cloneOpen && (
           <div id={cloneId} className="inline-panel clone-panel">
             <CloneBox r={r} />
           </div>
@@ -142,6 +154,10 @@ function useChangesTab(name: string, current: boolean) {
 
 export function RepoTabs({ name, tab }: { name: string; tab: RepoTab }) {
   const nav = useRef<HTMLElement>(null);
+  const detail = useRepo(name);
+  const listed = useQuery({ queryKey: ["repos"], queryFn: api.repos, enabled: false }).data?.find((x) => x.name === name);
+  const known = definitive(detail.error) ? undefined : (detail.data ?? listed);
+  const published = known?.view !== "full";
   const lab = useLabTab(name) || tab === "lab";
   const changes = useChangesTab(name, tab === "changes");
   // On phones the tabs scroll sideways; keep the current one in view (e.g. Access).
@@ -158,21 +174,27 @@ export function RepoTabs({ name, tab }: { name: string; tab: RepoTab }) {
       <TabLink name={name} tab="history" current={tab}>
         History
       </TabLink>
-      <TabLink name={name} tab="branches" current={tab}>
-        Branches
-      </TabLink>
-      {changes && (
+      {!published && (
+        <TabLink name={name} tab="branches" current={tab}>
+          Branches
+        </TabLink>
+      )}
+      {!published && changes && (
         <TabLink name={name} tab="changes" current={tab}>
           Changes
         </TabLink>
       )}
-      <TabLink name={name} tab="settings" current={tab}>
-        Settings
-      </TabLink>
-      <TabLink name={name} tab="access" current={tab}>
-        Access
-      </TabLink>
-      {lab && (
+      {!published && (
+        <TabLink name={name} tab="settings" current={tab}>
+          Settings
+        </TabLink>
+      )}
+      {!published && (
+        <TabLink name={name} tab="access" current={tab}>
+          Access
+        </TabLink>
+      )}
+      {!published && lab && (
         <TabLink name={name} tab="lab" current={tab}>
           Lab <span className="tag">experimental</span>
         </TabLink>
@@ -192,10 +214,17 @@ function TabLink({ name, tab, current, children }: { name: string; tab: RepoTab;
 
 export function LoadError({ what, error, retry, busy }: { what: string; error: Error; retry: () => void; busy: boolean }) {
   const missing = error instanceof ApiError && error.status === 404;
+  const unavailable = error instanceof ApiError && error.status === 503 && error.data.reason === "published_view_unavailable";
   return (
     <div className="empty-card" role="alert">
-      <strong>{missing ? "Not found" : `Couldn't load ${what}`}</strong>
-      <span>{missing ? "It doesn't exist here, or you don't have access to it." : error.message}</span>
+      <strong>{missing ? "Not found" : unavailable ? "Temporarily unavailable" : `Couldn't load ${what}`}</strong>
+      <span>
+        {missing
+          ? "It doesn't exist here, or you don't have access to it."
+          : unavailable
+            ? "The published view of this repository can't be served right now. Try again in a moment."
+            : error.message}
+      </span>
       {!missing && (
         <button onClick={retry} disabled={busy}>
           {busy ? "Retrying…" : "Try again"}
@@ -211,6 +240,12 @@ export function LoadError({ what, error, retry, busy }: { what: string; error: E
 export function CloneBox({ r, firstPush }: { r: RepoInfo; firstPush?: boolean }) {
   const url = r.clone.http;
   const branch = r.defaultBranch || "main";
+  if ((!r.clone.enabled || !url) && r.view === "published")
+    return (
+      <div className="clone-box">
+        <p className="small">Git access over HTTPS isn't enabled on this server, so the published branches can be read here but not cloned.</p>
+      </div>
+    );
   if (!r.clone.enabled || !url)
     return (
       <div className="clone-box">
@@ -249,9 +284,11 @@ export function CloneBox({ r, firstPush }: { r: RepoInfo; firstPush?: boolean })
         <>
           <Command text={`git clone ${url}`} />
           <p className="muted small">
-            {r.canWrite
-              ? "Push branches with git push, then open a pull request here. Protected branches only change through merged pull requests."
-              : "You have read access: you can clone and fetch, but not push."}
+            {r.view === "published"
+              ? "This is the published view: you can clone and fetch the published branches, but not push."
+              : r.canWrite
+                ? "Push branches with git push, then open a pull request here. Protected branches only change through merged pull requests."
+                : "You have read access: you can clone and fetch, but not push."}
           </p>
         </>
       )}
@@ -331,14 +368,25 @@ export function useRefs(name: string, enabled = true) {
 
 function Code({ r }: { r: RepoInfo }) {
   const search = useSearch({ strict: false }) as CodeSearch;
-  const rev = search.rev || r.defaultBranch;
+  const rev = search.rev || defaultRev(r);
   const file = search.file;
   const path = file ?? search.path ?? "";
+  if (r.empty && r.view === "published")
+    return search.rev || path ? <LoadError what="this location" error={notFound} retry={() => undefined} busy={false} /> : <NothingPublished />;
   if (r.empty) return <EmptyRepo r={r} />;
   return (
     <section aria-label="Code">
       <CodeToolbar r={r} rev={rev} path={path} file={!!file} />
       {file ? <FileView r={r} rev={rev} path={file} key={`${rev}:${file}`} /> : <TreeView r={r} rev={rev} path={path} />}
+    </section>
+  );
+}
+
+function NothingPublished() {
+  return (
+    <section className="empty-card" aria-labelledby="unpublished-title">
+      <strong id="unpublished-title">Nothing is published</strong>
+      <span>No branch of this repository is published right now. When a writer publishes one, it appears here.</span>
     </section>
   );
 }
@@ -409,19 +457,19 @@ function CodeToolbar({ r, rev, path, file }: { r: RepoInfo; rev: string; path: s
 }
 
 // The default branch stays out of URLs, so shared links follow it unless pinned to a commit.
-const revParam = (r: RepoInfo, rev: string) => (rev === r.defaultBranch ? undefined : rev);
+const revParam = (r: RepoInfo, rev: string) => (rev === defaultRev(r) ? undefined : rev);
 
 function RefSelect({ refs, rev, onChange }: { refs?: Refs; rev: string; onChange: (rev: string) => void }) {
   const branches = refs?.branches ?? [];
   const tags = refs?.tags ?? [];
-  const known = branches.some((x) => x.name === rev) || tags.some((x) => x.name === rev);
+  const known = branches.some((x) => branchRev(x.name) === rev) || tags.some((x) => x.name === rev);
   return (
     <select aria-label="Branch or tag" value={rev} onChange={(e) => onChange(e.target.value)}>
       {!known && <option value={rev}>{isCommit(rev) ? `Commit ${short(rev)}` : rev}</option>}
       {branches.length > 0 && (
         <optgroup label="Branches">
           {branches.map((b) => (
-            <option key={b.name} value={b.name}>
+            <option key={b.name} value={branchRev(b.name)}>
               {b.name}
               {b.default ? " (default)" : ""}
             </option>
@@ -714,8 +762,9 @@ export function RepoHistoryPage() {
 function HistoryList({ r }: { r: RepoInfo }) {
   const search = useSearch({ strict: false }) as HistorySearch;
   const navigate = useNavigate();
-  const rev = search.rev || r.defaultBranch;
+  const rev = search.rev || defaultRev(r);
   const path = search.path ?? "";
+  const published = r.view === "published";
   const refs = useRefs(r.name, !r.empty);
   const history = useInfiniteQuery({
     queryKey: ["repos", r.name, "history", rev, path],
@@ -725,6 +774,8 @@ function HistoryList({ r }: { r: RepoInfo }) {
     enabled: !r.empty,
     staleTime: staleFor(rev),
   });
+  if (r.empty && published)
+    return search.rev || path ? <LoadError what="this location" error={notFound} retry={() => undefined} busy={false} /> : <NothingPublished />;
   if (r.empty)
     return (
       <div className="empty-card">
@@ -734,7 +785,9 @@ function HistoryList({ r }: { r: RepoInfo }) {
         </Link>
       </div>
     );
-  const commits = history.data?.pages.flatMap((p) => p.commits) ?? [];
+  const failed = !!history.error && (!history.isFetchNextPageError || definitive(history.error));
+  const commits = failed ? [] : (history.data?.pages.flatMap((p) => p.commits) ?? []);
+  const none = !failed && !!history.data && commits.length === 0;
   return (
     <section aria-label="History">
       <div className="code-toolbar">
@@ -753,8 +806,9 @@ function HistoryList({ r }: { r: RepoInfo }) {
         )}
       </div>
       {history.isPending && <TreeSkeleton />}
-      {history.error && commits.length === 0 && <LoadError what="the history" error={history.error} retry={() => history.refetch()} busy={history.isFetching} />}
-      {history.data && commits.length === 0 && (
+      {failed && <LoadError what="the history" error={history.error!} retry={() => history.refetch()} busy={history.isFetching} />}
+      {none && published && path && <LoadError what="this path" error={notFound} retry={() => undefined} busy={false} />}
+      {none && !(published && path) && (
         <div className="empty-card">
           <strong>No commits{path ? " change this path" : ""}</strong>
         </div>
@@ -788,14 +842,14 @@ function HistoryList({ r }: { r: RepoInfo }) {
           ))}
         </ul>
       )}
-      {history.hasNextPage && (
+      {!failed && history.hasNextPage && (
         <div className="row-end">
           <button onClick={() => history.fetchNextPage()} disabled={history.isFetchingNextPage}>
             {history.isFetchingNextPage ? "Loading…" : "Load older commits"}
           </button>
         </div>
       )}
-      {history.error && commits.length > 0 && (
+      {history.isFetchNextPageError && !failed && (
         <p className="field-error" role="alert">
           Couldn't load more commits: {history.error.message}{" "}
           <button className="link small" onClick={() => history.fetchNextPage()}>

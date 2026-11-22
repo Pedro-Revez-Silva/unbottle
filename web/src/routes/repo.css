@@ -116,3 +116,25 @@
 .blob-image { max-width: 100%; max-height: 60vh; object-fit: contain; background: repeating-conic-gradient(#222 0 25%, #2c2c2c 0 50%) 0 0 / 16px 16px; border-radius: 4px; }
 button[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
 .first-push .inline-panel { text-align: left; width: min(680px, 100%); }
+
+.vis-tag { display: inline-flex; align-items: center; gap: 2px; }
+.vis-workspace, .vis-public { color: var(--accent); border-color: rgba(76, 141, 255, 0.5); }
+.published-note { margin: 4px 0 0; overflow-wrap: anywhere; }
+.pub-tag { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 100%; white-space: normal; }
+.pub-tag code { font-size: 11px; padding: 0 4px; }
+.pub-yes { color: var(--add); border-color: rgba(63, 185, 80, 0.45); }
+.pub-moved { color: var(--warn); }
+.pub-panel { min-width: 0; }
+.pub-panel p, .pub-panel li { overflow-wrap: anywhere; }
+.pub-readable { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.pub-readable p { margin: 0; }
+.pub-commits { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border-soft); border-radius: 6px; max-height: 320px; overflow: auto; }
+.pub-commit { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; min-width: 0; }
+.pub-commit + .pub-commit, .pub-gap + .pub-commit, .pub-commit + .pub-gap { border-top: 1px solid var(--border-soft); }
+.pub-gap { padding: 4px 10px; }
+.pub-subject { font-weight: 600; overflow-wrap: anywhere; }
+.pub-orphans { margin-top: 16px; }
+.pub-orphans h3 { font-size: 14px; margin: 0 0 4px; }
+.visibility p, .visibility li { overflow-wrap: anywhere; }
+.visibility-confirm ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.visibility-confirm form input { flex: 1 1 200px; min-width: 0; }

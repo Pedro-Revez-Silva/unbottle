@@ -421,12 +421,61 @@ and a plain-text `503` beginning `published_view_unavailable:` over Git, until a
 read or a restart repairs it.
 Per-address rate limiting is the reverse proxy's job; see [security](security.md).
 
+### In the web app
+
+- **Access page, "Who can read it":** the repository's level in effect in words (Private,
+  Readable by the workspace, or Public) and what it means, for everyone who can open the
+  page, and the recorded level when a server setting keeps it from applying. For
+  administrators, one switch per other level in the pattern of the authority switch: what
+  becomes readable and to whom (for `public`, anyone with or without an account, including
+  the authors' and committers' names and addresses), what stays invisible, and for the
+  switch back to private that every publication is removed and clones can't be recalled,
+  confirmed by typing the repository's name. Everything the confirmation says comes from
+  the switch preview fetched when it opened, as of that moment, which it states: the
+  exact branch and commit opening publishes and the branches already published. The
+  switch names that branch and commit, so if it would now publish something else it is
+  refused. After any refusal nothing can be confirmed until a fresh preview has loaded,
+  and if that fails the confirmation says so and offers Try again. When the server has the feature off, the
+  repository isn't hosted by Unbottle with Unbottle permissions, or (for `public`)
+  `UNBOTTLE_PUBLIC_REPOS` is off, the switch is shown disabled with that reason.
+- **Badges:** the repository header, the repositories list and the Inbox's list say the
+  level in effect, and "published view" for a member without a grant, whose Inbox entry
+  offers no Fetch or Access.
+- **Branches page (full view, while the repository is workspace-readable or public in
+  effect):** each branch says whether it is published, at which commit, and whether the
+  branch moved since; publications whose branch is gone are
+  listed below so they can be withdrawn. Writers get **Publish…**, **Publish latest…** on
+  a published branch that moved, and **Withdraw…**. The publish confirmation names the
+  branch and commit and lists what becomes readable: the commits not readable yet (all of
+  them when ten or fewer; otherwise the count, the newest ten and the oldest), for a first
+  publication the size of the whole history at that commit, and that authors' and
+  committers' names and addresses become readable, and who can then read it. Every value
+  comes from the one preview fetched when the confirmation opened, never from the
+  branch list, and the confirmation says it is as of opening it; it doesn't follow live
+  changes; each opening fetches its own preview and ignores a late answer for an earlier
+  one. Publish sends that preview's branch and commit: if the branch moved, nothing is
+  published. After any refusal the refusal stays shown and nothing can be published until
+  a fresh preview has loaded; if that fails, the confirmation says so and offers Try
+  again.
+  Each refusal (`stale_ref`, `publication_conflict`, shown before
+  submitting, `published_commit_missing` with a recovery that works for one or several
+  missing commits, `not_workspace_visible`, the feature off, a branch that's gone) has its
+  own message saying what to do.
+- **Published view (member without a grant):** the repository is listed as a published
+  view; it opens with Code and History of the published branches, the clone address and
+  a line saying it is the published view, and no other tabs, also while it loads or can't
+  be served. An unpublished or missing branch, commit or path shows the same not-found
+  page, also once nothing is published, when the plain Code and History pages say
+  "Nothing is published"; a store that can't be served shows "Temporarily unavailable"
+  with Try again. A withdrawal or a switch to private reaches an open page through the
+  live event stream, which ends on not-found without the withdrawn content. A branch named
+  like a full commit ID is browsed through its `refs/heads/` name.
+
 ### Not built yet
 
-There is no UI for visibility or publishing, no public web pages, no listing or search of
-public repositories, no automatic following of a branch, no PR visibility for the published
-view, no published tags, no rate limiting of anonymous callers in the server, and no copy
-of published branches to GitHub.
+There are no public web pages, no listing or search of public repositories, no automatic
+following of a branch, no PR visibility for the published view, no published tags, no rate
+limiting of anonymous callers in the server, and no copy of published branches to GitHub.
 
 ## Repositories hosted by Unbottle
 

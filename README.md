@@ -36,7 +36,9 @@ The review experience includes:
   clone/fetch/push hosted repositories over authenticated HTTPS, administer branches
   and protection, and merge native PRs at their reviewed head. CLI and MCP reads
   use the same repository permissions. GitHub mirrors remain read-only source
-  copies here. See [repository hosting](docs/repository-hosting.md).
+  copies here. Administrators can make a hosted repository readable by its whole
+  workspace, and writers publish and withdraw branches from the Branches page, seeing
+  exactly what becomes readable. See [repository hosting](docs/repository-hosting.md).
 - **Continuous Lab (experimental)**: an opt-in, independent versioning POC with
   private workspaces, immutable saves, exact shared checkpoints, concurrent
   development integration, explicit retained conflicts and checked release snapshots.

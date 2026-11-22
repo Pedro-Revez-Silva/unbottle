@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { AppBar } from "../components/AppBar";
 import { RepoTabs } from "./Repo";
-import { ApiError, api, getCSRF, type RepoAccess, type RepoGrant, type RepoPermission, type WorkspaceMember } from "../lib/api";
+import { VisibilityBadge, visibilityWords } from "./Publications";
+import { ApiError, api, getCSRF, type RepoAccess, type RepoGrant, type VisibilityPreview, type RepoPermission, type Visibility as VisibilityLevel, type WorkspaceMember } from "../lib/api";
+import { short } from "../lib/util";
 
 // Repository access settings: who decides access (GitHub or Unbottle), Unbottle's grants,
 // and whose GitHub credentials copy review work. Everything is enforced by the server;
@@ -40,6 +42,7 @@ export function RepoAccessPage() {
         {a && (
           <>
             <Summary a={a} />
+            <Visibility name={name} a={a} />
             {a.canAdmin && <Authority name={name} a={a} />}
             {a.canAdmin && a.authority === "local" && <Grants name={name} a={a} />}
             {a.canAdmin && a.github && <Transport name={name} a={a} />}
@@ -85,7 +88,21 @@ function Summary({ a }: { a: RepoAccess }) {
 }
 
 // Confirm asks for the repository name before a consequential change.
-function Confirm({ name, label, danger, pending, onConfirm }: { name: string; label: string; danger?: boolean; pending: boolean; onConfirm: (typed: string) => void }) {
+function Confirm({
+  name,
+  label,
+  danger,
+  pending,
+  blocked,
+  onConfirm,
+}: {
+  name: string;
+  label: string;
+  danger?: boolean;
+  pending: boolean;
+  blocked?: boolean;
+  onConfirm: (typed: string) => void;
+}) {
   const [typed, setTyped] = useState("");
   return (
     <form
@@ -96,7 +113,7 @@ function Confirm({ name, label, danger, pending, onConfirm }: { name: string; la
       }}
     >
       <input value={typed} aria-label={`Type ${name} to confirm`} placeholder={`Type ${name} to confirm`} onChange={(e) => setTyped(e.target.value)} />
-      <button className={danger ? "danger" : "primary"} disabled={typed !== name || pending}>
+      <button className={danger ? "danger" : "primary"} disabled={typed !== name || pending || blocked}>
         {pending ? "Saving…" : label}
       </button>
     </form>
@@ -141,6 +158,290 @@ function Authority({ name, a }: { name: string; a: RepoAccess }) {
       {change.error && (
         <p className="warn" role="alert">
           {change.error.message}
+        </p>
+      )}
+    </section>
+  );
+}
+
+const reasonOf = (e: unknown) => (e instanceof ApiError ? (e.data.reason as string | undefined) : undefined);
+
+function visibilityRefusal(e: Error) {
+  const reason = e instanceof ApiError ? (e.data.reason as string | undefined) : undefined;
+  if (reason === "repo_visibility_disabled") return "Nothing changed: repository visibility is turned off on this server.";
+  if (reason === "first_publication_changed")
+    return "Nothing changed: switching now would publish a different branch or commit than the confirmation named. Check what it shows now and confirm again.";
+  if (reason === "public_repos_disabled") return "Nothing changed: public repositories are turned off on this server.";
+  if (e instanceof ApiError && e.status === 409) return `Nothing changed: ${e.message}. Reload the page to see its current visibility.`;
+  return `Nothing changed: ${e.message}`;
+}
+
+const actionWords: Record<VisibilityLevel, string> = {
+  private: "Make private",
+  workspace: "Make readable by the workspace",
+  public: "Make public",
+};
+
+function Consequences({ name, preview, at }: { name: string; preview: VisibilityPreview; at: number }) {
+  const { level: from, audience, target: to, firstPublication: first } = preview;
+  const published = [...preview.published].sort();
+  const names = published.length ? (
+    <>
+      {" "}(
+      {published.map((n, i) => (
+        <span key={n}>
+          {i > 0 && ", "}
+          <code className="branch-name">{n}</code>
+        </span>
+      ))}
+      )
+    </>
+  ) : null;
+  const firstPublication = first ? (
+    <li>
+      <code className="branch-name">{first.branch}</code> is published at <code>{short(first.revision.id)}</code>, with its whole history up to that commit,
+      including the names and email addresses of its authors. Other branches stay unpublished until a writer publishes them.
+    </li>
+  ) : (
+    <li>No branch is published yet, because the default branch has no commits. Writers can publish branches once they are pushed.</li>
+  );
+  const invisible = <li>Unpublished branches and commits, pull requests, changes, comments and media stay invisible to people without a grant.</li>;
+  const pushing = <li>Pushing never publishes: writers publish again to show newer commits, and can withdraw a branch.</li>;
+  const snapshot = (
+    <p className="muted small" data-testid="as-of">
+      As of opening this dialog ({new Date(at).toLocaleTimeString()}).{" "}
+      {first ? (
+        <>
+          Switching publishes only <code className="branch-name">{first.branch}</code> at <code>{short(first.revision.id)}</code>; the rest is how things stood
+          then.
+        </>
+      ) : (
+        "This is how things stood then."
+      )}
+    </p>
+  );
+  return (
+    <>
+      <Consequence name={name} from={from} audience={audience} to={to} names={names} firstPublication={firstPublication} invisible={invisible} pushing={pushing} />
+      {snapshot}
+    </>
+  );
+}
+
+function Consequence({
+  name,
+  from,
+  audience,
+  to,
+  names,
+  firstPublication,
+  invisible,
+  pushing,
+}: {
+  name: string;
+  from: VisibilityLevel;
+  audience: VisibilityLevel;
+  to: VisibilityLevel;
+  names: ReactNode;
+  firstPublication: ReactNode;
+  invisible: ReactNode;
+  pushing: ReactNode;
+}) {
+  if (to === "private")
+    return (
+      <>
+        <p>
+          Make <strong>{name}</strong> private again? Only people with a grant can then read it.
+        </p>
+        <ul className="small">
+          {from !== audience && (
+            <li>
+              It is recorded as {visibilityWords[from].toLowerCase()}, but this server doesn't allow that now, so{" "}
+              {audience === "workspace" ? "only members of the workspace read its published branches" : "nobody without a grant reads it"} today.
+            </li>
+          )}
+          <li>
+            Every publication{names} is removed;{" "}
+            {audience === "public"
+              ? "people without a grant, inside the workspace or not,"
+              : audience === "workspace"
+                ? "members of the workspace without a grant"
+                : "people without a grant"}{" "}
+            lose access from their next request.
+          </li>
+          <li>What they already cloned or downloaded can't be recalled.</li>
+        </ul>
+      </>
+    );
+  if (to === "workspace" && from === "public" && audience !== "public")
+    return (
+      <>
+        <p>
+          Record <strong>{name}</strong> as readable by the workspace? It is recorded as public, but public repositories are turned off on this server, so only
+          members of the workspace read its published branches now. This keeps it that way when public repositories are turned on again.
+        </p>
+        <ul className="small">
+          <li>Nobody loses access. The publications{names} stay as they are.</li>
+        </ul>
+      </>
+    );
+  if (to === "workspace" && from === "public")
+    return (
+      <>
+        <p>
+          Make <strong>{name}</strong> readable by the workspace only? Members of the workspace keep reading its published branches; nobody else can.
+        </p>
+        <ul className="small">
+          <li>People outside the workspace, with or without an account, lose access from their next request. The publications{names} stay as they are.</li>
+          <li>What they already cloned or downloaded can't be recalled.</li>
+        </ul>
+      </>
+    );
+  if (to === "workspace")
+    return (
+      <>
+        <p>
+          Make <strong>{name}</strong> readable by the workspace? Every member of the workspace, including people without a grant, can then list it and read and
+          clone its published branches.
+        </p>
+        <ul className="small">
+          {firstPublication}
+          {invisible}
+          {pushing}
+        </ul>
+      </>
+    );
+  return (
+    <>
+      <p>
+        Make <strong>{name}</strong> public? Anyone, with or without an account, can then read and clone its published branches, including the names and email
+        addresses of the authors and committers of every published commit.
+      </p>
+      <ul className="small">
+        {from === "private" ? firstPublication : <li>The branches published now{names} become public as they are; nothing new is published.</li>}
+        <li>Members of the workspace keep their access; people outside it read only the published branches, through its address. Nothing lists or searches public repositories.</li>
+        {invisible}
+        {pushing}
+      </ul>
+    </>
+  );
+}
+
+function Visibility({ name, a }: { name: string; a: RepoAccess }) {
+  const qc = useQueryClient();
+  const [target, setTarget] = useState<VisibilityLevel>();
+  const stored = a.visibility ?? "private";
+  const current: VisibilityLevel = !a.visibilityAvailable ? "private" : stored === "public" && !a.publicAvailable ? "workspace" : stored;
+  const [opening, setOpening] = useState(0);
+  const [refusedAt, setRefusedAt] = useState(0);
+  const preview = useQuery({
+    queryKey: ["visibility-preview", name, target, opening],
+    queryFn: ({ signal }) => api.visibilityPreview(name, target!, signal),
+    retry: false,
+    enabled: !!target,
+    staleTime: Infinity,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  const change = useMutation({
+    mutationFn: ({ to, confirm, seen }: { to: VisibilityLevel; confirm: string; seen: VisibilityPreview }) =>
+      api.setVisibility(
+        name,
+        to,
+        confirm,
+        { branch: seen.firstPublication?.branch ?? "", revision: seen.firstPublication?.revision.id ?? "" },
+      ),
+    onSuccess: () => {
+      setTarget(undefined);
+      qc.invalidateQueries({ queryKey: ["repos"] });
+    },
+    onError: () => {
+      setRefusedAt(Date.now());
+      void preview.refetch();
+      void qc.invalidateQueries({ queryKey: ["repos", name] });
+    },
+  });
+  const fresh = !!preview.data && !preview.isFetching && !preview.isError && preview.dataUpdatedAt > refusedAt;
+  if (target && target === stored) setTarget(undefined);
+  const eligible = a.native && a.authority === "local";
+  const why = (to: VisibilityLevel) =>
+    !a.visibilityAvailable
+      ? "Repository visibility is turned off on this server, so every repository is private."
+      : to !== "private" && !eligible
+        ? "Only repositories hosted by Unbottle with Unbottle permissions can be made readable by the workspace."
+        : to === "public" && !a.publicAvailable
+          ? "Public repositories are turned off on this server."
+          : "";
+  const targets = (["workspace", "public", "private"] as const).filter((v) => v !== stored);
+  const reasons = [...new Set(targets.map(why).filter(Boolean))];
+  return (
+    <section className="mt visibility" aria-labelledby="visibility-title">
+      <h2 id="visibility-title">Who can read it</h2>
+      <p>
+        <VisibilityBadge visibility={current} />{" "}
+        {current === "private"
+          ? "Only people with a grant on this repository can read it."
+          : current === "public"
+            ? "Anyone, also without an account, can read and clone its published branches, each at the exact commit a writer published. Everything else stays visible only to people with a grant."
+            : "Every member of the workspace can list it and read and clone its published branches, each at the exact commit a writer published. Everything else stays visible only to people with a grant."}
+      </p>
+      {stored !== current && (
+        <p className="muted small">
+          It is recorded as {visibilityWords[stored].toLowerCase()}; that takes effect again when {stored === "public" && a.visibilityAvailable ? "public repositories are" : "repository visibility is"}{" "}
+          turned on on this server.
+        </p>
+      )}
+      {a.canAdmin &&
+        (target ? (
+          <div className="inline-panel visibility-confirm">
+            {preview.isPending && <span className="spinner" aria-label="Working out what switching does" />}
+            {change.error && (
+              <p className="warn" role="alert">
+                {visibilityRefusal(change.error)}
+                {!fresh && !preview.isError && " Loading what switching does now…"}
+              </p>
+            )}
+            {preview.error && (
+              <p className="warn" role="alert">
+                {preview.data ? "Couldn't load what switching does now, so nothing can be switched until it loads. " : ""}
+                {!(change.error && reasonOf(change.error) === reasonOf(preview.error)) && visibilityRefusal(preview.error)}{" "}
+                <button className="link small" onClick={() => void preview.refetch()} disabled={preview.isFetching}>
+                  Try again
+                </button>
+              </p>
+            )}
+            {preview.data && <Consequences name={name} preview={preview.data} at={preview.dataUpdatedAt} />}
+            <Confirm
+              name={name}
+              danger={target === "private"}
+              label={actionWords[target]}
+              pending={change.isPending}
+              blocked={!fresh}
+              onConfirm={(c) => preview.data && change.mutate({ to: target, confirm: c, seen: preview.data })}
+            />
+            <button className="link small" onClick={() => setTarget(undefined)}>
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="row">
+              {targets.map((to) => (
+                <button key={to} disabled={!!why(to)} aria-describedby={why(to) ? "visibility-why" : undefined} onClick={() => (change.reset(), setRefusedAt(0), setOpening(opening + 1), setTarget(to))}>
+                  {actionWords[to]}…
+                </button>
+              ))}
+            </div>
+            {reasons.length > 0 && (
+              <p className="muted small" id="visibility-why">
+                {reasons.join(" ")}
+              </p>
+            )}
+          </>
+        ))}
+      {a.canAdmin && !target && change.error && (
+        <p className="warn" role="alert">
+          {visibilityRefusal(change.error)}
         </p>
       )}
     </section>

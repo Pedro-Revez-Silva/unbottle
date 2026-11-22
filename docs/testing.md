@@ -164,6 +164,32 @@ administrator grant or was demoted while it waited for the lock gets a non-admin
 answer that names no branch or commit. `switch_overlap_test.go` runs a
 switch without those fields while another lands first, with the outcomes `main` gives (the
 same file passes on `main`).
+`web/e2e/visibility.spec.ts` drives the screens against the real server with
+`UNBOTTLE_REPO_VISIBILITY=on`: the typed visibility switch both ways and a writer
+who sees only the level, with `UNBOTTLE_PUBLIC_REPOS=on` the switch to and from `public`
+checked against an anonymous read of the public namespace, a workspace-to-public
+confirmation refused once the repository went private (it would now publish a branch),
+Branches publishing on a public repository, an empty repository's switch refused after
+its first push, the wording for a repository recorded as public while public is off,
+`public` disabled while it is off, the switch disabled with its reason (feature off, a GitHub
+repository, the latter through the `serverEnv` option of `web/e2e/fixtures.ts`);
+publish confirmations listing exactly the commits that become readable for a first
+publication and an advance, a branch that moved meanwhile not published at the
+unseen commit, a confirmation keeping its snapshot through a withdrawal and publishing the
+named commit, and, with a stale branch list, every commit ID and number in the dialog
+taken from its own preview; a reopened dialog ignoring the earlier opening's late
+preview, its accessible name taken from its preview, and after a refusal no publishing
+until a fresh preview loads, with Try again when it fails; withdrawal and a publication
+without its branch; each refusal produced by the server (a deleted branch's publication
+colliding with a new name, one and two published commits pruned from the store, the
+repository made private with the live stream cut, the feature turned off by a restart);
+a recorded level the server setting keeps from applying; the published view (Inbox and
+list, Code, History, clone address and Git HTTPS off, no other tabs, a branch named like
+a commit ID, unpublished and missing names and paths rendering identically, a change's
+review PR and hidden review ref invisible to it (API, page, Inbox and refs), an
+unservable store); a withdrawal from Code and from History, the last withdrawal with
+explicit and plain locations, and a switch to private reaching an open page; another
+workspace; and 390 px phones.
 
 `public_repos_test.go` covers public repositories against a server holding one
 public, one workspace-readable and one private repository: a sweep of every route

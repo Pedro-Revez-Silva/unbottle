@@ -57,8 +57,9 @@ export function start(binary: string, args: string[], env: NodeJS.ProcessEnv, lo
   };
 }
 
-export const test = base.extend<{ app: App }>({
-  app: async ({}, use, info) => {
+export const test = base.extend<{ app: App; serverEnv: Record<string, string> }>({
+  serverEnv: [{}, { option: true }],
+  app: async ({ serverEnv }, use, info) => {
     const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
     const bin = process.env.UNBOTTLE_E2E_BIN;
     if (!bin) throw new Error("Run this suite with the Playwright global setup");
@@ -93,7 +94,7 @@ export const test = base.extend<{ app: App }>({
       UNBOTTLE_ADDR: url.slice("http://".length), UNBOTTLE_PUBLIC_URL: url,
       UNBOTTLE_DATA_DIR: resolve(dir, "data"), UNBOTTLE_STORAGE_DIR: resolve(dir, "media"),
       UNBOTTLE_WEB_DIR: resolve(web, "dist"),
-    });
+    }, serverEnv);
     const children: ChildProcess[] = [];
     const launch = (name: string, args: string[], log: string) => {
       const server = start(resolve(bin, name), args, env, info.outputPath(log));

@@ -6,6 +6,7 @@ import { AppBar } from "../components/AppBar";
 import { LabelChip } from "../components/MetaPanel";
 import { GitHubNotice } from "../components/SyncStatus";
 import { GitHubRepoPicker } from "../components/GitHubRepoPicker";
+import { VisibilityBadge } from "./Publications";
 import { ago } from "../lib/util";
 
 export function HomePage() {
@@ -301,10 +302,16 @@ function Repos({ github, picking, setPicking }: { github: boolean; picking: bool
                   <strong>{r.name}</strong>
                 </Link>
                 {r.githubOwner && <span className="muted small"> · {r.githubOwner}/{r.githubRepo}</span>}
-                {r.native && <span className="tag" title="Hosted by Unbottle; access granted here">hosted</span>}
-                {!r.native && r.authority === "local" && <span className="tag" title="Access granted in Unbottle, not by GitHub permissions">Unbottle access</span>}
-                {r.transport === "bot" && <span className="tag" title="Copies on GitHub are sent by the Unbottle bot">via bot</span>}
+                {r.view !== "published" && r.native && <span className="tag" title="Hosted by Unbottle; access granted here">hosted</span>}
+                {r.view !== "published" && !r.native && r.authority === "local" && <span className="tag" title="Access granted in Unbottle, not by GitHub permissions">Unbottle access</span>}
+                {r.view !== "published" && r.transport === "bot" && <span className="tag" title="Copies on GitHub are sent by the Unbottle bot">via bot</span>}
+                <VisibilityBadge visibility={r.visibilityInEffect ?? r.visibility} published={r.view === "published"} />
               </div>
+              {r.view === "published" ? (
+                <div className="row small">
+                  <span className="muted">Published branches only</span>
+                </div>
+              ) : (
               <div className="row small">
                 <span className="muted">fetched {r.lastFetched ? ago(r.lastFetched) : "never"}</span>
                 <button className="link" onClick={() => fetchRepo.mutate(r.name)} disabled={fetchRepo.isPending} title="Fetch the latest branches">
@@ -319,6 +326,7 @@ function Repos({ github, picking, setPicking }: { github: boolean; picking: bool
                   Access
                 </Link>
               </div>
+              )}
             </li>
           ))}
         </ul>

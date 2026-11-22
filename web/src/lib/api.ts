@@ -12,7 +12,13 @@ export type Repo = {
   transport: "user" | "bot";
   // Hosted by Unbottle only; branches arrive as git bundles.
   native: boolean;
+  visibility?: Visibility;
+  visibilityInEffect?: Visibility;
+  view?: RepoView;
 };
+
+export type Visibility = "private" | "workspace" | "public";
+export type RepoView = "full" | "published";
 
 export type RepoPermission = "read" | "write" | "admin";
 export type RepoGrant = { userId: number; name: string; login?: string; email?: string; permission: RepoPermission; grantedBy?: number; active: boolean };
@@ -28,6 +34,9 @@ export type RepoAccess = {
   canAdmin: boolean;
   botAvailable: boolean;
   devMode: boolean;
+  visibility?: Visibility;
+  visibilityAvailable?: boolean;
+  publicAvailable?: boolean;
   grants?: RepoGrant[];
   members?: WorkspaceMember[];
   activeAdmins?: number;
@@ -379,10 +388,52 @@ export type RepoBlob = {
   rawUrl?: string;
 };
 export type HistoryCommit = { sha: string; parents: string[]; authorName: string; authorDate: string; subject: string };
-export type History = { revision: RevisionId; ref: string | null; path: string; commits: HistoryCommit[]; nextCursor: string | null };
-export type BranchRef = { name: string; ref: string; revision: RevisionId; default: boolean; protected: boolean; protectionId?: number; updatedAt?: string };
+export type History = {
+  revision: RevisionId;
+  ref: string | null;
+  path: string;
+  commits: HistoryCommit[];
+  nextCursor: string | null;
+};
+export type Publication = { revision: RevisionId; moved: boolean; publishedBy: number; publishedAt: string };
+export type BranchRef = {
+  name: string;
+  ref: string;
+  revision: RevisionId;
+  default: boolean;
+  protected: boolean;
+  protectionId?: number;
+  updatedAt?: string;
+  published?: boolean;
+  publication?: Publication | null;
+};
 export type TagRef = { name: string; ref: string; revision: RevisionId };
-export type Refs = { defaultBranch: string; head: RevisionId | null; branches: BranchRef[]; tags: TagRef[]; truncated: boolean };
+export type Refs = {
+  defaultBranch: string;
+  head: RevisionId | null;
+  branches: BranchRef[];
+  tags: TagRef[];
+  truncated: boolean;
+  publishedWithoutBranch?: { name: string; ref: string; publication: Publication }[];
+};
+export type PublishPreview = {
+  name: string;
+  revision: RevisionId;
+  publication: (PublishedBranch & { moved?: boolean }) | null;
+  level: Visibility;
+  audience: Visibility;
+  conflictsWith: string | null;
+  wholeHistory: number;
+  becomesReadable: { total: number; commits: HistoryCommit[]; oldest: HistoryCommit | null };
+};
+export type VisibilityPreview = {
+  level: Visibility;
+  audience: Visibility;
+  target: Visibility;
+  firstPublication: { branch: string; revision: RevisionId } | null;
+  published: string[];
+};
+export type PublishedBranch = { name: string; ref: string; revision: RevisionId; published: boolean; publishedBy: number; publishedAt: string };
 export type NativeMergeMethod = "merge" | "squash" | "fast-forward";
 export type NativeMergeStatus = {
   methods: NativeMergeMethod[];
@@ -427,8 +478,8 @@ export class ApiError extends Error {
   }
 }
 
-export async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const init: RequestInit = { method, headers: method === "GET" ? {} : { "X-CSRF-Token": csrf } };
+export async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const init: RequestInit = { method, headers: method === "GET" ? {} : { "X-CSRF-Token": csrf }, signal };
   if (body instanceof FormData) {
     init.body = body;
   } else if (body !== undefined) {
@@ -505,6 +556,21 @@ export const api = {
   revokeGrant: (name: string, userId: number) => req<void>("DELETE", `/api/repos/${encodeURIComponent(name)}/access/grants/${userId}`),
   setAuthority: (name: string, authority: Repo["authority"], confirm: string) =>
     req<void>("PUT", `/api/repos/${encodeURIComponent(name)}/access/authority`, { authority, confirm }),
+  visibilityPreview: (name: string, to: Visibility, signal?: AbortSignal) =>
+    req<VisibilityPreview>("GET", `/api/repos/${encodeURIComponent(name)}/access/visibility/preview${q({ to })}`, undefined, signal),
+  setVisibility: (name: string, visibility: Visibility, confirm: string, named?: { branch: string; revision: string }) =>
+    req<void>("PUT", `/api/repos/${encodeURIComponent(name)}/access/visibility`, {
+      visibility,
+      confirm,
+      expectedBranch: named?.branch,
+      expectedRevision: named?.revision,
+    }),
+  publishPreview: (name: string, branch: string, signal?: AbortSignal) =>
+    req<PublishPreview>("GET", `/api/repos/${encodeURIComponent(name)}/published-branches/preview${q({ name: branch })}`, undefined, signal),
+  publishBranch: (name: string, branch: string, expectedRevision: string) =>
+    req<PublishedBranch>("POST", `/api/repos/${encodeURIComponent(name)}/published-branches`, { name: branch, expectedRevision }),
+  withdrawBranch: (name: string, branch: string) =>
+    req<void>("DELETE", `/api/repos/${encodeURIComponent(name)}/published-branches/${branch.split("/").map(encodeURIComponent).join("/")}`),
   setTransport: (name: string, transport: Repo["transport"], confirm: string) =>
     req<void>("PUT", `/api/repos/${encodeURIComponent(name)}/access/transport`, { transport, confirm }),
   inventory: () => req<{ repos: InventoryRepo[]; members: WorkspaceMember[] }>("GET", "/api/admin/repos"),

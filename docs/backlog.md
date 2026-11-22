@@ -345,6 +345,23 @@ tests partitioned, shard 1 sets the workflow's wall time again (6 min 20 s and
 `.github/workflows/ci.yml` is headroom, not the fix: make the slow tests faster or
 balance the shards.
 
+### Visibility screens
+
+Non-blocking findings left from the visibility screens (decision of 2026-11-22):
+
+- A member without a grant can see a "Public" badge on a repository whose public level is
+  not in effect, because the published-view response does not carry the level in effect.
+- The browser test for a reopened publish dialog delays the earlier opening's preview
+  request but doesn't make its late answer carry the older commit, so it shows the
+  reopened dialog's own answer rather than an older one being discarded; the separate
+  query key per opening and the abort signal are what discard it.
+- The Go tests that hold the repository's lock while a request waits
+  (`switch_overlap_test.go`, and the grant revoked during a named switch in
+  `publish_preview_test.go`) wait a fixed 500 ms for the request to reach the lock; on a
+  slow enough run the request could be answered before it waits and the test would pass
+  without exercising that order. A hook that reports a waiting request would make them
+  exact.
+
 ## P3: evaluate after the pilot
 
 - Optional external permission providers beyond GitHub inheritance and native grants.
