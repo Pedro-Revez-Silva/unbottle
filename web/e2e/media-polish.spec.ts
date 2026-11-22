@@ -488,3 +488,64 @@ test("Link to code on screen ignores comment threads and code that only grazes t
   await expect(editor.getByRole("combobox", { name: "Section for this step" })).toHaveValue("auto:tests");
   await expect(editor.getByText("greeting_test.go", { exact: true })).toBeVisible();
 });
+
+type Anchor = { sectionKey?: string; filePath?: string; line?: number };
+const anchorOf = ({ sectionKey, filePath, line }: Anchor) => ({ sectionKey, filePath, line });
+
+test("relinking a diagram step or a chapter, or choosing its section, replaces the whole code link", async ({ app, page }, info) => {
+  let ffmpeg = true;
+  try {
+    execFileSync("ffmpeg", ["-version"], { stdio: "ignore" });
+  } catch {
+    ffmpeg = false;
+  }
+  test.skip(!ffmpeg, "ffmpeg is needed to make and process the test video");
+  const video = info.outputPath("walkthrough.mp4");
+  execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:d=4:r=24", "-c:v", "libx264", "-pix_fmt", "yuv420p", video]);
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  const oldLink = { sectionKey: "auto:tests", filePath: "greeting_test.go", line: 7 };
+  await app.api(page, "POST", `/api/prs/${pr.id}/diagrams`, { title: "Greeting flow", steps: [{ title: "The test", source: "graph TD\n  A-->B", ...oldLink }] });
+  type MediaItem = { id: number; title: string; diagram?: { steps: Anchor[] }; chapters: Anchor[] };
+  const media = async () => (await app.api(page, "GET", `/api/prs/${pr.id}/media`)) as MediaItem[];
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".diff-scroll .file-row").first()).toBeInViewport();
+  await openMedia(page);
+
+  await page.locator(".media-tab").filter({ hasText: "Greeting flow" }).click();
+  await page.locator("aside.side").getByRole("button", { name: "Edit", exact: true }).click();
+  const diagram = page.locator(".diagram-editor");
+  await diagram.getByRole("button", { name: "Link to code on screen" }).click();
+  await diagram.getByRole("button", { name: "Save diagram", exact: true }).click();
+  await expect(diagram).toBeHidden();
+  expect(anchorOf((await media()).find((m) => m.title === "Greeting flow")!.diagram!.steps[0])).toEqual({ sectionKey: "auto:core", filePath: "greeting.go", line: undefined });
+
+  await page.locator("aside.side").getByRole("button", { name: "Edit", exact: true }).click();
+  await diagram.getByRole("combobox", { name: "Section for this step" }).selectOption("auto:tests");
+  await diagram.getByRole("button", { name: "Save diagram", exact: true }).click();
+  await expect(diagram).toBeHidden();
+  expect(anchorOf((await media()).find((m) => m.title === "Greeting flow")!.diagram!.steps[0])).toEqual({ sectionKey: "auto:tests", filePath: undefined, line: undefined });
+
+  await fileInput(page).setInputFiles(video);
+  await expect(page.locator(".video video")).toBeVisible({ timeout: 30_000 });
+  const clip = (await media()).find((m) => m.title === "walkthrough")!;
+  await app.api(page, "PUT", `/api/media/${clip.id}/chapters`, [
+    { startSec: 0, title: "Relinked", ...oldLink },
+    { startSec: 2, title: "Moved to a section", ...oldLink },
+  ]);
+  await page.reload();
+  await expect(page.locator(".diff-scroll .file-row").first()).toBeInViewport();
+  await openMedia(page);
+  await page.locator(".media-tab").filter({ hasText: "walkthrough" }).click();
+  await page.getByRole("button", { name: "Edit chapters", exact: true }).click();
+  const chapters = page.locator(".chapter-editor");
+  await chapters.getByRole("button", { name: "Link chapter 1 to the code on screen" }).click();
+  await chapters.getByRole("combobox", { name: "Chapter 2 section" }).selectOption("auto:core");
+  await chapters.getByRole("button", { name: "Save chapters" }).click();
+  await expect(chapters).toBeHidden();
+  const saved = (await media()).find((m) => m.id === clip.id)!.chapters.map(anchorOf);
+  expect(saved).toEqual([
+    { sectionKey: "auto:core", filePath: "greeting.go", line: undefined },
+    { sectionKey: "auto:core", filePath: undefined, line: undefined },
+  ]);
+});
