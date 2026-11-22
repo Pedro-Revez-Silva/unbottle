@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useRef, useState, type ReactNode } from "react";
-import { ApiError, api, type NativeMergeStatus, type PR, type PRChange, type RequiredCheck } from "../lib/api";
+import { ApiError, api, type NativeMergeStatus, type PR, type PRChange } from "../lib/api";
 import { changesApi } from "../lib/changes";
-import { RequiredChecksList, requiredCheckWords, requiredChecksBlocker } from "./RequiredChecks";
+import { RequiredChecksList, checksRefusal, requiredChecksBlocker } from "./RequiredChecks";
 import { useRevisionBinding, type RevisionBinding } from "../lib/revisionBinding";
 import { short, useKeepOnScreen } from "../lib/util";
 
@@ -132,13 +132,6 @@ function landRefusal(e: Error, target: string) {
       return `${target} is busy right now. Try again in a moment. ${untouched}`;
   }
   return `${e.message}. ${untouched}`;
-}
-
-export function checksRefusal(e: ApiError) {
-  const checks = (e.data.requiredChecks as RequiredCheck[] | undefined) ?? [];
-  const unmet = checks.filter((c) => c.state !== "passed");
-  if (!unmet.length) return `${e.message}.`;
-  return `Its protection rule requires checks that haven't passed: ${unmet.map((c) => `${c.name} ${requiredCheckWords(c)}`).join("; ")}.`;
 }
 
 export type StatusCheck = { error: Error | null; checking: boolean; check: () => void };

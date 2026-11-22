@@ -5,8 +5,7 @@ import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState
 import { DiffView } from "../components/DiffView";
 import { ApiError, type Annotation, type DiffManifest, type RepoInfo, type Section } from "../lib/api";
 import { ChecksList } from "../components/Checks";
-import { RequiredChecksList } from "../components/RequiredChecks";
-import { checksRefusal } from "../components/ReviewedChange";
+import { RequiredChecksList, checksRefusal } from "../components/RequiredChecks";
 import {
   changesApi,
   loadDiff,
