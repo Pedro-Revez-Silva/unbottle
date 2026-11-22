@@ -514,6 +514,32 @@ Reading them:
   118 MB. On a server degraded by the old query, one more interval gave a p95
   of 636 ms; after a truncating checkpoint it gave 901 ms, and after a process
   restart on the same data 1,009 ms.
+- **API-token use recorded once a minute.** Every API-token request used to
+  write the token's `last_used_at`, taking SQLite's single write lock. It is now
+  written at most once a minute per token, off the request's path. The same
+  procedure as above, three runs before and three after in the order before,
+  after, before, after, before, after, without Litestream:
+
+  | save, ms | intervals 1-3 | 4-6 | 7-9 | 10-12 |
+  |---|---|---|---|---|
+  | before: p50 | 6 | 7-8 | 7-9 | 6-19 |
+  | before: p95 | 21-23 | 22-142 | 22-380 | 93-589 |
+  | before: p99 | 41-58 | 43-219 | 43-598 | 185-885 |
+  | after: p50 | 5-6 | 6-7 | 6-7 | 8 |
+  | after: p95 | 16-24 | 21-28 | 34-107 | 173-276 |
+  | after: p99 | 36-79 | 58-110 | 122-205 | 266-498 |
+
+  | per run | before | after |
+  |---|---|---|
+  | waits for one of the 8 database connections | 341,000-458,000 | 296,000-323,000 |
+  | time spent in those waits, summed over requests | 6,200-10,000 s | 5,300-6,700 s |
+  | worst single save | 2.9 s | 2.3 s |
+  | land 95th percentile, three-interval medians | 1.4-3.1 s | 1.3-3.0 s |
+
+  Saves held 396 to 524 per second throughout. Connection waits and the time spent in them
+  fell by a fifth to a quarter and the late-run save tail narrowed; most of the remaining waiting is
+  the reads every authenticated request makes (token, user, membership) on the
+  8-connection pool, which this change does not touch.
 - **With Litestream 0.5.2, the version `deploy/compose.yml` runs, the
   write-ahead log kept growing under this load.** In one run each before and
   after the fix with Litestream replicating to a local file replica, the log
