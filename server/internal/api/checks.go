@@ -569,6 +569,16 @@ func checkWord(c gh.Check) string {
 }
 
 func (s *Server) stillCheckWriter(ctx context.Context, tx *sql.Tx, repo Repo) error {
+	cur, err := scanRepo(tx.QueryRowContext(ctx, `SELECT `+repoCols+` FROM repos WHERE id=?`, repo.ID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return errf(404, "repo not found")
+	}
+	if err != nil {
+		return err
+	}
+	if cur.TenantID != repo.TenantID || cur.Authority != repo.Authority || cur.Native != repo.Native {
+		return errReason(409, "access_changed", nil, "access to %s changed while the report was sent; report again", repo.Name)
+	}
 	if repo.Native {
 		_, err := s.stillWriter(ctx, tx, repo, permWrite)
 		return err

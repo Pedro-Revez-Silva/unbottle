@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -280,19 +281,25 @@ func TestChecksOnTheReviewPageFollowTheRevisionShown(t *testing.T) {
 		per.Revisions[0].Commit != second || per.Revisions[1].Ago != 1 || per.Revisions[1].Commit != first || len(per.Revisions[1].Checks) != 2 {
 		t.Fatalf("checks per revision: %d %+v", code, per)
 	}
+	light := false
 	for _, c := range per.Revisions[1].Checks {
-		if c.Name == "tests" && (len(c.Annotations) != 0 || c.Details != "" || c.AnnotationCount != 4) {
-			t.Fatalf("an earlier revision's reports come without annotations or details, with their count: %+v", c)
-		}
+		light = light || c.Name == "tests" && len(c.Annotations) == 0 && c.Details == "" && c.AnnotationCount == 4
+	}
+	if !light {
+		t.Fatalf("an earlier revision's reports come without annotations or details, with their count: %+v", per.Revisions[1].Checks)
 	}
 	var byCommit struct {
 		Checks []checkT `json:"checks"`
 	}
-	f.erin.do("GET", "/api/repos/notes/checks?commit="+first, nil, &byCommit)
+	if code := f.erin.do("GET", "/api/repos/notes/checks?commit="+first, nil, &byCommit); code != 200 {
+		t.Fatalf("checks by commit: %d", code)
+	}
+	whole := false
 	for _, c := range byCommit.Checks {
-		if c.Name == "tests" && (len(c.Annotations) != 4 || c.Details != "## Long log") {
-			t.Fatalf("reading by commit gives the whole report: %+v", c)
-		}
+		whole = whole || c.Name == "tests" && len(c.Annotations) == 4 && c.Details == "## Long log"
+	}
+	if !whole {
+		t.Fatalf("reading by commit gives the whole report: %+v", byCommit.Checks)
 	}
 }
 
@@ -479,5 +486,24 @@ func TestPublishedViewSeesNoChecks(t *testing.T) {
 	anon := client{t, e.ts.URL, ""}
 	if code, _ := anon.send("GET", "/api/repos/notes/checks?commit="+w.main, nil); code < 300 {
 		t.Fatalf("an anonymous caller read checks: %d", code)
+	}
+}
+
+func TestCheckStoredOnlyUnderTheAuthorityItWasAdmittedUnder(t *testing.T) {
+	f := newChangeFixture(t)
+	db := f.e.srv.DB
+	repo, err := scanRepo(db.QueryRow(`SELECT ` + repoCols + ` FROM repos WHERE name='notes'`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted := repo
+	admitted.Authority, admitted.Native = "github", false
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := f.e.srv.stillCheckWriter(context.Background(), tx, admitted); err == nil || !hasReason(err, "access_changed") {
+		t.Fatalf("a report admitted under another authority than the repository now has: %v", err)
 	}
 }

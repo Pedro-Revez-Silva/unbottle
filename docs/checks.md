@@ -74,7 +74,9 @@ with reason `commit_not_found`.
 
 - Reporting needs `write` on the repository (`403 forbidden` below that). For a
   repository whose access Unbottle grants, the grant is checked again when the
-  report is stored, so a report that arrives after a revocation is refused.
+  report is stored, so a report that arrives after a revocation is refused. If
+  the repository's authority changed between the request and the write, the
+  report answers `409 access_changed`; report again.
 - Reading follows what the checks are shown on: a PR's checks need access to
   the PR, a change's checks need access to the change (and changes turned on),
   and the commit routes need `read` on the repository in the full view.
@@ -153,8 +155,8 @@ shows: one check per name, the newest across the sets, in the shape below.
 consumes from GitHub. Unbottle's checks are added to the same `checks` list, so
 there is one code path for both. Each entry has `source` (`github` or
 `unbottle`). Unbottle entries also have `commitSha`, `reporter`, `agent` and
-`details`, and an earlier one has `revisionsAgo` and `annotationCount` instead
-of `annotations`. The status's `checkSummary` counts only current checks, and
+`details`; an earlier one has `revisionsAgo` and `annotationCount`, and no
+`annotations` or `details` (read them by commit). The status's `checkSummary` counts only current checks, and
 only GitHub's failing checks block a merge. For a PR on GitHub the page shows
 both sources together and labels each row GitHub or Unbottle.
 
@@ -192,8 +194,8 @@ the server's answer.
 Inside a [change directory](changes.md#working-from-a-directory) or any folder
 below it (or with `-dir D`), the server, repository and commit default to that
 directory's change and the head it reflects, so an agent working there reports
-with just a name and a status. A `-repo` naming another repository ignores the
-directory.
+with just a name and a status. Without `-dir`, a `-repo` naming another
+repository ignores the directory; with `-dir`, it is refused.
 
 ```sh
 unbottle check report -name tests -status passed -summary "14 tests passed"
@@ -202,8 +204,7 @@ unbottle check list
 
 `check list` in a change directory lists the change's checks per head, and says
 so when the directory reflects an older head than the change's current one
-(`-json` adds `directoryHead`). `-dir` with a `-repo` that is not the
-directory's repository is refused. `-json` prints the server's answer unchanged.
+(`-json` adds `directoryHead`). `-json` prints the server's answer unchanged.
 
 ## Web
 
