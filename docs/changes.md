@@ -318,6 +318,68 @@ newest first, each open change with its status. `state` is `open` (default),
 `landed`, `abandoned` or `all`; `limit` 1 to 200; `nextBefore` is `null` on the
 last page.
 
+**Index** `GET /api/repos/notes/changes?view=index&target=main`: every open
+change on one target as a compact row, plus a summary, for views of thousands of
+changes. `target` is required and must be a valid branch name, `state` may only
+be `open`, `owner=me` and `before` work as above, and `limit` is 1 to 5,000
+(default 5,000). Any other `view` value is ignored, as before:
+
+```json
+{"changes": [{"id": "ch_3k…", "target": "main", "owner": {"id": 2, "name": "Dan"}, "isOwner": true, "title": "Add notes",
+              "state": "open", "head": "4b0e…", "saves": 1, "createdAt": "…", "updatedAt": "2026-11-22T10:01:00.000Z",
+              "touched": 1, "paths": ["docs/notes.md"], "pathsTruncated": false,
+              "status": {"upToDate": false, "mergeable": true, "conflictCount": 0, "overlapCount": 1, "landable": true, "blockers": []}}],
+ "nextBefore": null,
+ "summary": {"target": "main", "open": 1, "landedLastHour": 4,
+             "targets": [{"target": "main", "open": 1}, {"target": "release", "open": 2}],
+             "files": [{"path": "docs/notes.md", "count": 2, "changes": ["ch_3k…", "ch_9q…"], "truncated": false}], "filesNext": null,
+             "landed": [{"id": "ch_77…", "title": "Fix typo", "owner": {"id": 3, "name": "Carol"}, "landedCommit": "c7d2…", "closedAt": "…"}]}}
+```
+
+`touched` counts the paths the change's saves and syncs named, `paths` lists the
+first 50 of them; `overlapCount` is the number of other open changes on the
+target that touched any of them (all of them, where the full status stops at
+50). `updatedAt` moves with every save and sync. `summary.targets` covers every
+branch with open changes; `landed` lists the 20 most recent lands on the target,
+newest first. `summary.files` is one page of the paths two or more open changes
+touched, most changes first and then by path, at most 200 per page, each with at
+most 200 change IDs; `filesNext` is the cursor for the next page
+(`filesAfter=<filesNext>`), `null` on the last.
+
+Three lookups answer from the same touched-path index: `touching=<text>` adds
+`touching`, the IDs of open changes whose touched paths contain the text
+(ignoring case, including paths past the 50 a row lists); `path=<path>` adds
+`pathChanges`, the IDs of open changes that touched exactly that path; and
+`files=<text>` limits `summary.files` (and its pages) to shared paths containing
+the text. With `limit=1` they cost little beyond the touched-path index.
+
+There is no incremental feed: a view that wants fresh states asks for the whole
+index again. On the machine above, an index of 1,000 open changes (one save of
+one file each) is about 480 KB and answers in about 10 ms; 5,000 is about
+2.4 MB and 50 ms, plus about 0.1 ms per change the first time each change's
+paths are diffed after the target moves. A feed that sends only what changed
+needs a per-repository change sequence and status invalidation in the engine
+([backlog](backlog.md#phase-three-first-git-slice-changes)).
+
+**Diff** `GET /api/repos/notes/changes/{id}/diff` and
+`GET /api/repos/notes/changes/{id}/hunks?ids=h1,h2`: what the change alters,
+from its base to its head, in the same shape as a pull request's
+`/api/prs/{id}/diff` and `/hunks` (renames detected, hunk bodies with `?lines=1`
+or by ID, at most 200 per call), with read access. `head=<commit>` on either
+answers `409 stale_head` with `currentHead` when the change has moved on, so a
+manifest and its hunk bodies always describe the same version:
+
+```json
+{"from": "9f1c…", "to": "4b0e…", "adds": 1, "dels": 0, "lines": 1,
+ "files": [{"path": "docs/notes.md", "status": "added", "adds": 1, "dels": 0,
+            "hunks": [{"id": "5e0a…", "oldStart": 0, "oldLines": 0, "newStart": 1, "newLines": 1, "header": "", "adds": 1, "dels": 0, "count": 1}]}]}
+```
+
+It works for landed and abandoned changes too. A diff over 32 MiB or 300,000
+lines answers `413 too_large`; parsed diffs are kept in a cache of their own,
+bounded at about 128 MiB counting the diff text, 56 bytes per line and 4 KiB per
+entry. There is no MCP tool for it; agents read files and changed paths instead.
+
 **Directory** `GET /api/repos/notes/changes/{id}/tree?path=src&at=head`:
 `{"revision": "4b0e…", "path": "src", "entries": [{"name": "app.go", "path": "src/app.go", "type": "blob", "mode": "100644", "oid": "…"}], "truncated": false, "status": {"…": "…"}}`.
 `at` is `head` (default), `base` or `target` (the target's tip now). Errors:

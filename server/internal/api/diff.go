@@ -108,7 +108,10 @@ func (s *Server) getDiff(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	withLines := r.URL.Query().Get("lines") == "1"
+	return ok(w, diffManifest(d, from, to, r.URL.Query().Get("lines") == "1"))
+}
+
+func diffManifest(d *diff.Diff, from, to string, withLines bool) map[string]any {
 	files := make([]fileMeta, 0, len(d.Files))
 	total := 0
 	for _, f := range d.Files {
@@ -122,7 +125,7 @@ func (s *Server) getDiff(w http.ResponseWriter, r *http.Request) error {
 		}
 		files = append(files, fm)
 	}
-	return ok(w, map[string]any{"from": from, "to": to, "adds": d.Adds, "dels": d.Dels, "lines": total, "files": files})
+	return map[string]any{"from": from, "to": to, "adds": d.Adds, "dels": d.Dels, "lines": total, "files": files}
 }
 
 // getHunks returns line bodies for up to 200 hunks per call.

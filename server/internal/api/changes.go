@@ -48,6 +48,8 @@ type changeEngine struct {
 	refreshing  map[string]*branchRefresh
 	refreshRuns atomic.Int64
 
+	diffs changeDiffs
+
 	stop chan struct{}
 }
 
@@ -313,17 +315,41 @@ func (s *Server) changeOverlaps(ctx context.Context, q execer, repo Repo, ch cha
 	return out, truncated, nil
 }
 
+type branchTip struct {
+	oid    string
+	exists bool
+}
+
 func (s *Server) mergeStatus(ctx context.Context, st *changes.Store, repo Repo, ch changeRow) (*changeStatus, error) {
-	out := &changeStatus{Conflicts: []string{}, Overlaps: []changeOverlap{}, Blockers: []string{}}
-	tip, err := st.Tip(ctx, ch.Target)
+	tip, err := s.tipOf(ctx, st, ch.Target)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := loadProtections(ctx, s.DB, repo)
+	if err != nil {
+		return nil, err
+	}
+	return statusAt(ctx, st, ch, tip, rules)
+}
+
+func (s *Server) tipOf(ctx context.Context, st *changes.Store, target string) (branchTip, error) {
+	tip, err := st.Tip(ctx, target)
 	switch {
 	case errors.Is(err, changes.ErrNotFound):
-		out.Blockers = append(out.Blockers, "target_not_found")
+		return branchTip{}, nil
 	case err != nil:
-		return nil, err
-	default:
-		out.Tip, out.TargetExists, out.UpToDate = tip, true, tip == ch.Base
-		v, err := st.Verdict(ctx, ch.Base, tip, ch.Head, changeMaxConflicts)
+		return branchTip{}, err
+	}
+	return branchTip{oid: tip, exists: true}, nil
+}
+
+func statusAt(ctx context.Context, st *changes.Store, ch changeRow, tip branchTip, rules []protection) (*changeStatus, error) {
+	out := &changeStatus{Conflicts: []string{}, Overlaps: []changeOverlap{}, Blockers: []string{}}
+	if !tip.exists {
+		out.Blockers = append(out.Blockers, "target_not_found")
+	} else {
+		out.Tip, out.TargetExists, out.UpToDate = tip.oid, true, tip.oid == ch.Base
+		v, err := st.Verdict(ctx, ch.Base, tip.oid, ch.Head, changeMaxConflicts)
 		if err != nil {
 			return nil, err
 		}
@@ -334,10 +360,6 @@ func (s *Server) mergeStatus(ctx context.Context, st *changes.Store, repo Repo, 
 		case v.NothingToLand:
 			out.Blockers = append(out.Blockers, "nothing_to_land")
 		}
-	}
-	rules, err := loadProtections(ctx, s.DB, repo)
-	if err != nil {
-		return nil, err
 	}
 	if b, _ := landBlocker(rules, ch.Target); b != "" {
 		out.Blockers = append(out.Blockers, b)
@@ -427,10 +449,18 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request) error {
 	if before := q.Get("before"); before != "" {
 		where, args = where+` AND (created_at, id) < (SELECT created_at, id FROM changes WHERE id=? AND repo_id=?)`, append(args, before, c.repo.ID)
 	}
-	limit := 50
+	limit, maxLimit := 50, changeListLimit
+	index := q.Get("view") == "index"
+	var iq changeIndexQuery
+	if index {
+		if iq, err = parseIndexQuery(r); err != nil {
+			return err
+		}
+		limit, maxLimit = changeIndexLimit, changeIndexLimit
+	}
 	if l := q.Get("limit"); l != "" {
-		if limit, err = strconv.Atoi(l); err != nil || limit < 1 || limit > changeListLimit {
-			return errReason(400, "invalid_input", nil, "limit must be 1 to %d", changeListLimit)
+		if limit, err = strconv.Atoi(l); err != nil || limit < 1 || limit > maxLimit {
+			return errReason(400, "invalid_input", nil, "limit must be 1 to %d", maxLimit)
 		}
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT `+changeCols+` FROM changes WHERE `+where+` ORDER BY created_at DESC, id DESC LIMIT ?`, append(args, limit+1)...)
@@ -454,6 +484,9 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request) error {
 	if len(list) > limit {
 		list = list[:limit]
 		next = list[limit-1].ID
+	}
+	if index {
+		return s.changeIndex(w, r, c, list, next, iq)
 	}
 	out := make([]changeOut, 0, len(list))
 	if len(list) > 0 {
@@ -703,6 +736,8 @@ func (s *Server) changeRoutes(h func(string, func(http.ResponseWriter, *http.Req
 	c("GET "+p+"/{change}/tree", s.getChangeTree)
 	c("GET "+p+"/{change}/files", s.getChangeFiles)
 	c("GET "+p+"/{change}/changed", s.getChangeChanged)
+	c("GET "+p+"/{change}/diff", s.getChangeDiff)
+	c("GET "+p+"/{change}/hunks", s.getChangeHunks)
 	c("POST "+p+"/{change}/saves", s.saveChange)
 	c("POST "+p+"/{change}/sync", s.syncChange)
 	c("POST "+p+"/{change}/land", s.landChange)

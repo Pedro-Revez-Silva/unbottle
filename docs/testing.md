@@ -23,7 +23,10 @@ agents (run with `-race`) including a racing `git push`, and coalesced PR
 refreshes. `server/internal/changes/verdict_test.go` checks the status shortcut
 against `git merge-tree` on random trees and on named cases (file and directory
 swaps, string-prefix paths, mode-only changes, deletions, renames, empty
-directories). `server/cmd/unbottle-changes-load` measures a running server.
+directories). `changes_view_test.go` covers the index view (states, overlaps,
+paging shared paths through ties and long names, the path lookups) and the
+change diff (added, modified, deleted and renamed files, limits, the head pin).
+`server/cmd/unbottle-changes-load` measures a running server.
 
 Managed-directory tests exercise checkout, add/edit/delete/mode sync, ignored
 files, pending requests after a lost response, pull/restart, symlink refusal,
