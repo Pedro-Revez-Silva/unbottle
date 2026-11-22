@@ -26,6 +26,20 @@ swaps, string-prefix paths, mode-only changes, deletions, renames, empty
 directories). `changes_view_test.go` covers the index view (states, overlaps,
 paging shared paths through ties and long names, the path lookups) and the
 change diff (added, modified, deleted and renamed files, limits, the head pin).
+`change_review_test.go` covers the review of a change: a request captures one
+commit (the change's tree on its base) whose diff equals the change's diff,
+later saves leave it untouched and an update records a second revision whose
+"changes since your review" is exactly the saves in between; line comments,
+replies, resolution, a pending review and a verdict at the head, an accepted
+walkthrough proposal and media, through REST and the MCP review tools; lands
+under a one-approval rule (unapproved, approved, saved after review, an approval
+at an older revision, no review at all); the review page's merge landing through
+the queue, with its conflict and nothing-to-land outcomes; every refusal of what
+doesn't apply; abandoning, closing and asking again; a copy that fails halfway
+leaving the PR and its ref where they were; invisibility to published-view,
+public and other-workspace callers, over Git and in the published copy; and,
+with `-race`, review updates racing saves and two lands racing a review update.
+`server/internal/db/migrate20_test.go` covers the migration.
 `server/cmd/unbottle-changes-load` measures a running server.
 
 `web/e2e/changes.spec.ts` drives the Changes tab against the real server with

@@ -94,20 +94,21 @@ func (s *Server) submitReview(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	var in struct {
-		Event string `json:"event"` // APPROVE | REQUEST_CHANGES | COMMENT
-		Body  string `json:"body"`
+		Event   string `json:"event"` // APPROVE | REQUEST_CHANGES | COMMENT
+		Body    string `json:"body"`
+		HeadSHA string `json:"headSha"`
 	}
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	rv, err := s.submitReviewFor(r.Context(), p, repo, in.Event, in.Body)
+	rv, err := s.submitReviewFor(r.Context(), p, repo, in.Event, in.Body, in.HeadSHA)
 	if err != nil {
 		return err
 	}
 	return writeJSON(w, http.StatusCreated, rv)
 }
 
-func (s *Server) submitReviewFor(ctx context.Context, p PR, repo Repo, event, body string) (Review, error) {
+func (s *Server) submitReviewFor(ctx context.Context, p PR, repo Repo, event, body, seen string) (Review, error) {
 	state := map[string]string{"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}[event]
 	if state == "" {
 		return Review{}, errf(400, "event must be APPROVE, REQUEST_CHANGES or COMMENT")
@@ -133,6 +134,9 @@ func (s *Server) submitReviewFor(ctx context.Context, p PR, repo Repo, event, bo
 		return Review{}, err
 	}
 	defer tx.Rollback()
+	if p.HeadSHA, err = s.reviewedHead(ctx, tx, p, seen); err != nil {
+		return Review{}, err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT `+commentCols+` FROM comments WHERE pr_id=? AND author_id=? AND pending=1 ORDER BY id`, p.ID, uid)
 	if err != nil {
 		return Review{}, err
@@ -432,6 +436,9 @@ func (s *Server) status(ctx context.Context, p PR, repo Repo) (Status, error) {
 		if err != nil {
 			return st, err
 		}
+		if err := s.changeReviewStatus(ctx, p, repo, &ns); err != nil {
+			return st, err
+		}
 		level, _ := s.permission(ctx, repo)
 		for _, b := range ns.Blockers {
 			if !strings.Contains(strings.Join(st.Blockers, "\n"), b) {
@@ -468,6 +475,11 @@ func (s *Server) mergePR(w http.ResponseWriter, r *http.Request) error {
 	var in mergeIn // method: merge | squash | rebase (GitHub); merge | squash | fast-forward (native)
 	if err := decode(r, &in); err != nil {
 		return err
+	}
+	if review, backed, err := reviewOfPR(r.Context(), s.DB, p.ID); err != nil {
+		return err
+	} else if backed {
+		return withReason(s.landReviewedPR(w, r, p, repo, review, in))
 	}
 	if repo.Native {
 		return withReason(s.mergeNative(w, r, p, repo, in))
@@ -508,6 +520,9 @@ func (s *Server) updateBranch(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if err := s.refuseForChangeReview(r.Context(), p, "sync the change onto its target, then update the review"); err != nil {
+		return err
+	}
 	if !s.hasGH(r.Context(), repo) || p.GitHubNumber == 0 {
 		return errf(400, "PR isn't on GitHub")
 	}
@@ -521,6 +536,9 @@ func (s *Server) updateBranch(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) setAutoMerge(w http.ResponseWriter, r *http.Request) error {
 	p, repo, err := s.prFromPath(r)
 	if err != nil {
+		return err
+	}
+	if err := s.refuseForChangeReview(r.Context(), p, "auto-merge doesn't apply; land it when it is ready"); err != nil {
 		return err
 	}
 	var in struct {

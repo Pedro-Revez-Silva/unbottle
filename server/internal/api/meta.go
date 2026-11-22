@@ -79,6 +79,11 @@ func (s *Server) updateMetaFor(ctx context.Context, p PR, repo Repo, in metaIn) 
 	}
 	baseChanged := in.BaseRef != "" && in.BaseRef != p.BaseRef
 	if baseChanged {
+		if review, backed, err := reviewOfPR(ctx, s.DB, p.ID); err != nil {
+			return gh.Meta{}, err
+		} else if backed {
+			return gh.Meta{}, errChangeReview("PR %d reviews change %s, whose target is %s; it can't be retargeted", p.ID, review.ChangeID, p.BaseRef)
+		}
 		m, err := s.mirror(repo)
 		if err != nil {
 			return gh.Meta{}, err

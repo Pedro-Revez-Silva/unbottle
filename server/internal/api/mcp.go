@@ -86,6 +86,7 @@ type reviewArgs struct {
 	PR    int64  `json:"pr" jsonschema:"Unbottle PR ID"`
 	Event string `json:"event" jsonschema:"APPROVE, REQUEST_CHANGES or COMMENT"`
 	Body  string `json:"body,omitempty" jsonschema:"review summary; required for REQUEST_CHANGES"`
+	Head  string `json:"head,omitempty" jsonschema:"the head commit you reviewed (headSha from get_pr_context or get_status); required on a PR that reviews a change, and refused if the PR moved since"`
 }
 
 type proposeArgs struct {
@@ -262,7 +263,7 @@ func (s *Server) addMCPTools(srv *mcp.Server) {
 		if err != nil {
 			return nil, nil, err
 		}
-		rv, err := s.submitReviewFor(ctx, p, repo, strings.ToUpper(in.Event), in.Body)
+		rv, err := s.submitReviewFor(ctx, p, repo, strings.ToUpper(in.Event), in.Body, in.Head)
 		return nil, rv, err
 	})
 

@@ -88,12 +88,15 @@ after nothing moved costs a lookup. A test compares this against
 
 ## Access
 
-| | read | create | save, sync | land | abandon |
+| | read | create | save, sync, request review | land | abandon |
 |---|---|---|---|---|---|
 | no grant, other workspace | 404 | 404 | 404 | 404 | 404 |
 | read | yes | 403 | 403 | 403 | 403 |
 | write | yes | yes | owner only (403 `not_owner`) | yes | owner only |
 | admin | yes | yes | owner only | yes | yes |
+
+Reviewing a change's review (comments, verdicts, walkthrough proposals, media,
+viewed marks) follows the pull request rules, unchanged.
 
 A caller who can't read the repository gets the same
 `404 repo_not_found` as everywhere else. Every write re-checks the credential,
@@ -123,9 +126,12 @@ client never retries. For each queued land the server:
 
 1. authenticates the caller again and checks they still have write access
    (a caller who lost it while waiting gets the usual `404`/`403` and no detail),
-   that the change is open with the expected head, and that no protection rule
-   matching the target requires a pull request or approvals
-   (`409 protected_branch`: changes can't be reviewed yet);
+   that the change is open with the expected head, and the review gate
+   ([review of a change](#review-of-a-change)): without an open review, a
+   protection rule matching the target that requires a pull request or
+   approvals refuses with `409 protected_branch` (its message says to request a
+   review); with one, the change's content must still be the content the review
+   shows and the review must satisfy the rule;
 2. merges `base`, the tip and `head` (`409 conflict` with the paths, leaving the
    change open and the branch untouched) and refuses a commit that would have
    the tip's own tree (`409 nothing_to_land`): a change without saves, one only
@@ -172,6 +178,162 @@ publish nothing.
 Audit events: `change.created`, `change.synced`, `change.landed` (plus
 `repo.refs_updated` with `source: change`, like every other ref write) and
 `change.abandoned`.
+
+## Review of a change
+
+A change is reviewed on the ordinary review page: walkthrough, line comments
+and threads, verdicts tied to an exact commit, media, viewed files and "changes
+since your review". Its review is a pull request that the change backs, one per
+change, so everything that works on a pull request works on it, for people and
+through the MCP review tools.
+
+**Review is explicit.** Saves don't touch the review. The change's owner asks
+for review, and asks again to show a newer state; each request captures the
+change as it is at that moment, at the head the owner names:
+
+```http
+POST /api/repos/notes/changes/ch_3k…/review
+{"expectedHead": "4b0e…"}
+→ 201 (first request) or 200
+{"change": {"id": "ch_3k…", "…": "…",
+            "review": {"pr": 12, "state": "open", "revision": {"backend": "git", "id": "e1a9…"},
+                       "changeHead": "4b0e…", "moved": false, "newerSaves": 0}},
+ "pr": 12, "revision": {"backend": "git", "id": "e1a9…"}, "created": true, "updated": false}
+```
+
+- Only the owner, with `write`, can ask (`403 not_owner`); the change must be
+  open (`409 change_closed`), not being landed (`409 landing`), and at
+  `expectedHead` (`409 stale_head`, `400 expected_head_required`). A change
+  whose head has the same tree as its base has nothing to show
+  (`409 nothing_to_review`).
+- Asking again at the head the review already shows changes nothing (`200`,
+  `"updated": false`), also when two such requests race. Asking at a newer head,
+  or asking after the review was closed, records a new revision of the same pull
+  request (`"updated": true`); "changes since your review" then shows exactly
+  what changed between the revisions. Every revision is a distinct commit (its
+  message carries an `Unbottle-Review: <id>` trailer), so verdicts on an earlier
+  revision never count for a later one, even with the same content.
+
+**What a revision is.** A request does what a land does, short of moving a
+branch: it builds one commit whose tree is the change's head tree and whose only
+parent is the change's `base` (author and committer: the owner, with their
+`user-<id>@users.noreply.unbottle` address; message: title, description and an
+`Unbottle-Change: <id>` trailer), copies the objects it needs into the
+repository's store and checks the store has every one of them. The change's own
+save commits never enter the repository's store. Then, under the repository's
+ref lock and in one transaction, it records the pull request's head, its merge
+base (the change's `base`), the revision and the captured change head, and
+moves the hidden ref. A copy or a record that fails leaves the pull request,
+its revisions and its ref as they were.
+
+The pull request's head lives in a hidden ref, `refs/unbottle/review/<change>`,
+in the repository's store. It is moved by compare-and-swap under the
+repository's ref lock, in the same step as the pull request's record, and
+deleted when the review ends. The database record, not the ref, says what the
+review shows: refreshing a change's review only follows the target's tip, never
+its head or merge base. When changes start, the server puts every review ref
+back in line with its record: an open review's ref is set (or recreated) at its
+recorded head, and the ref of a review that ended is removed; a ref is left
+alone when the database can't be read. The pull request's
+`headRef` names that ref and its `baseRef` is the target branch, which can't be
+changed (`409 change_review`); its merge base is the change's `base`. Hidden refs are never advertised over Git (neither for fetch
+nor for push), don't make their commits fetchable by ID, can't be written through
+Git or named as a pull request's head or base (`400`), and aren't part of a
+published copy. So a reader without a grant, a public reader and another
+workspace see nothing of a review, unless a writer builds an ordinary branch on
+a captured revision and publishes that branch (see below).
+
+**The change and its review.** Every change answer has a `review` field (`null`
+without one): the pull request, its `state` (`open`, `closed` or `merged`), the
+revision it shows, the change head that revision was captured from, `moved`
+(the change has been saved or synced since) and `newerSaves` (how many saves and
+syncs since). The pull request's detail has `change`: the change's ID, state and
+target, the captured head, `moved` and `newerSaves`. A reader who can see the
+pull request sees only the captured revisions through it, never the change's
+later saves; the change's own routes keep their own rules.
+
+**Landing a reviewed change lands what was reviewed.** A change with an open
+review lands through the queue as any change does, with the review gate:
+
+- its `base` must be the parent of the revision the review shows and its head
+  tree that revision's tree: `409 review_outdated` (with `pr`, `revision` and
+  `newerSaves`) otherwise: the change's current base is compared with the captured
+  parent, so a sync that leaves the base elsewhere needs the review updated, so the diff reviewers approved is exactly the diff that lands. A save that changed
+  nothing, or saves that were reverted without a sync, leave both equal and don't
+  block;
+- a protection rule matching the target applies to the review with the readiness
+  rules of a native merge: approvals counted at the pull request's current head
+  from someone other than its author, reviewers who requested changes, and
+  unresolved threads, as the rule asks, and a draft never lands:
+  `409 review_not_ready` with `pr` and `blockers`. Without a matching rule the
+  review needs nothing to land;
+- the gate is checked again, with the review, in the transaction that moves the
+  branch; a review that changed meanwhile answers `409 review_changed`.
+
+The landed commit is built as for any change: one commit on the target's tip,
+the merge result. When the target moved since the review, what lands is the
+merge of the reviewed content onto the new tip. **Approvals are for the
+change's content at the reviewed revision, not for the merged result.** On
+success the pull request is marked merged with the landed commit, the review ref
+is removed, and one `changes` and one `pr` event are published. A land whose
+recording is recovered while the server runs does the same; one recovered at
+start marks the review merged and removes its ref, with nobody yet listening for
+events.
+
+The change's status carries the gate too: with an open review, `protected_branch`
+gives way to `review_outdated` or `review_not_ready` while they apply.
+
+**The review page.** For a pull request that a change backs, the merge action
+lands the change through the same queue (there is one implementation of
+landing): `POST /api/prs/{id}/merge` with `{"method": "land", "expectedHeadSha": "<revision>"}`
+(`method` may be omitted, or `squash`; `merge` and `fast-forward` answer
+`409 change_review`). `expectedHeadSha` may be omitted; the revision the pull
+request shows when the request arrives is used, and a different one answers
+`409 head_changed` at once. The pull request and that revision then go through
+the queue with the land: if the review is closed, or shows another revision, by
+the time the land runs, or in the transaction that moves the branch, it answers
+`409 review_changed` and nothing moves. It answers `{"sha": "<landed commit>", "change": {…}}` or the
+land's refusal (`conflict`, `nothing_to_land`, `review_outdated`, …).
+`GET /api/prs/{id}/status` offers only the method `land` and adds a blocker
+while the change has moved since the revision shown or isn't open.
+
+**What doesn't apply** answers `409 change_review`, naming the change:
+committing suggestions (save the edits to the change, then update the review),
+updating the branch (sync the change, then update the review), auto-merge,
+publishing to GitHub, and stacks (a review of a change is never part of a stack,
+neither its own nor another pull request's). Media uploaded by branch name
+never attaches to a change's review; attach it by pull request.
+
+**Ending.** Landing marks the review merged. Abandoning the change closes its
+review. Closing the review from the review page leaves the change open; it
+can't be reopened there (`409 change_review`): asking for review again reopens
+the same pull request with a new revision. Each end removes the review ref; if
+that fails, the ref is removed when changes next start.
+
+**Verdicts name the revision.** On a pull request that a change backs, a review
+verdict must say which revision it is for: `POST /api/prs/{id}/reviews` with
+`"headSha": "<the head on screen>"` (the MCP tool `submit_review` takes `head`).
+Without it the answer is `400 head_required`; if the review moved meanwhile,
+`409 head_changed`. Other pull requests accept the field too and refuse a
+mismatch the same way, and don't require it.
+
+**What a captured revision is.** It is an ordinary commit in the repository's
+store, kept reachable by the review's hidden ref while the review is open (and
+by the pull request's revision pins). Someone who builds on it through Git
+creates ordinary history under ordinary rules: a branch made from it is an
+ordinary branch, and a pull request from that branch is an ordinary pull request
+that must meet the branch's rules on its own. A review's approvals and verdicts
+belong to its pull request, never to a commit, and authorise only the land of
+its own change, which checks the change against the revision that review
+captured. The change's and the review's own routes always need a grant that can
+read the repository. A captured revision stays out of every published copy
+unless a writer builds an ordinary branch on it and publishes that branch; then,
+like any published history, its commits are readable by that branch's audience,
+while the change and its review still are not. A pull request can't name a ref in Unbottle's internal namespace as its
+head or base (`refs/unbottle/…`, also written `unbottle/…`, answers `400`).
+
+Audit events: `change.review_requested` (`change`, `pr`, `revision`,
+`changeHead`), then the usual `change.landed` or `change.abandoned`.
 
 ## Limits
 
@@ -602,7 +764,11 @@ tip is, as before.
 `200` `{"change": {"state": "landed", "landedCommit": "c7d2…", "…": "…"}, "commit": "c7d2…", "replayed": false}`.
 Landing a change that already landed at that head returns the same with
 `"replayed": true`. Refusals: `stale_head`, `change_closed`, `conflict`,
-`nothing_to_land`, `protected_branch`, `target_not_found`, `target_moving`, `busy`.
+`nothing_to_land`, `protected_branch`, `review_outdated`, `review_not_ready`,
+`review_changed`, `target_not_found`, `target_moving`, `busy`.
+
+**Request a review** `POST /api/repos/notes/changes/{id}/review`
+`{"expectedHead": "4b0e…"}`: see [review of a change](#review-of-a-change).
 
 **Abandon** `POST /api/repos/notes/changes/{id}/abandon` (no body): `200` with the
 abandoned change, without status:
@@ -811,6 +977,16 @@ at the same place in that file).
 
 The browser cannot create, edit or sync a change.
 
+**Review.** On a change's page its owner, with write access, sees **Request
+review** while the change has no open review, and **Update review** once it has
+moved since the revision the review shows ("3 saves newer than the review"); the
+request names the head on screen, so it captures the version the owner sees,
+and a newer save meanwhile is refused with `stale_head` and the page reloads. A
+change with a review links to it. On the review page, a pull request that a
+change backs says so in its review bar with a link back to the change, says
+when the change has moved since the revision shown, and its merge control lands
+the change through the queue, showing the queue's outcome or refusal in place.
+
 ## MCP tools
 
 The `/mcp` endpoint has one tool per operation. Each runs the REST handler with
@@ -837,6 +1013,7 @@ URL.
 | `save_change` | `repo`, `change`, `expectedHead`, `idempotencyKey`, `operations`, `message`? | the save answer |
 | `sync_change` | `repo`, `change`, `expectedHead`, `idempotencyKey`, `resolutions`?, `expectedTip`? | the sync answer |
 | `land_change` | `repo`, `change`, `expectedHead` | the land answer |
+| `request_change_review` | `repo`, `change`, `expectedHead` | the review answer |
 | `abandon_change` | `repo`, `change` | the abandoned change |
 
 Each call below is followed by its answer (`"…"` marks fields left out; they
@@ -1074,10 +1251,9 @@ Reading them:
 
 ## Not built yet
 
-- No review of a change: a target whose protection requires a pull request or
-  approvals refuses lands.
-- No editing, creating or syncing in the browser, and no review of a change
-  there either.
+- No automatic review update: a review shows a newer state only when the owner
+  asks again.
+- No editing, creating or syncing in the browser.
 - No incremental feed for views: the Changes tab refetches the whole index.
 - No watching of other writers in a directory: one writer per change (its
   owner), and `unbottle change` stops when the change moves under it.

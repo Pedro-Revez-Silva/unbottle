@@ -407,6 +407,7 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 
 /* Review, checks, merge */
 .review-bar { position: relative; display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.reviewed-change { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; }
 .reviewers { display: flex; gap: 6px; flex-wrap: wrap; }
 .reviewer { font-size: 12px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--border); }
 .reviewer.rv-approved { color: var(--add); border-color: rgba(46, 160, 67, 0.5); }

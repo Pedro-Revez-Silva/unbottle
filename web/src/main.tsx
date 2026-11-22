@@ -139,7 +139,7 @@ const prRoute = createRoute({
     const id = Number(params.id);
     void queryClient.ensureQueryData({ queryKey: ["pr", id], queryFn: () => api.pr(id) }).then((p) => {
       if (deps.since || !p) return;
-      return queryClient.prefetchQuery({ queryKey: ["diff", id, p.headSha, "full"], queryFn: () => api.diff(id, {}), staleTime: Infinity });
+      return queryClient.prefetchQuery({ queryKey: ["diff", id, p.headSha, p.mergeBase], queryFn: () => api.diff(id, { from: p.mergeBase, to: p.headSha }), staleTime: Infinity });
     }).catch(() => {});
   },
   component: function PRRoute() {

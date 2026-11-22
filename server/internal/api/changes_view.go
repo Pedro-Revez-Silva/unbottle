@@ -309,7 +309,7 @@ func (s *Server) changeIndex(w http.ResponseWriter, r *http.Request, c changeCtx
 			paths, row.PathsTruncated = paths[:changeIndexPaths], true
 		}
 		row.Paths = append([]string{}, paths...)
-		if row.Status, err = indexStatus(ctx, st, ch, tip, rules, touched); err != nil {
+		if row.Status, err = s.indexStatus(ctx, st, c.repo, ch, tip, rules, touched); err != nil {
 			return err
 		}
 		rows = append(rows, row)
@@ -330,13 +330,16 @@ func (s *Server) changeIndex(w http.ResponseWriter, r *http.Request, c changeCtx
 	return ok(w, out)
 }
 
-func indexStatus(ctx context.Context, st *changes.Store, ch changeRow, tip branchTip, rules []protection, touched touchedPaths) (changeIndexStatus, error) {
+func (s *Server) indexStatus(ctx context.Context, st *changes.Store, repo Repo, ch changeRow, tip branchTip, rules []protection, touched touchedPaths) (changeIndexStatus, error) {
 	out := changeIndexStatus{Blockers: []string{}, OverlapCount: touched.overlaps[ch.ID]}
 	if st == nil {
 		return out, nil
 	}
 	status, err := statusAt(ctx, st, ch, tip, rules)
 	if err != nil {
+		return out, err
+	}
+	if err := s.applyReviewBlockers(ctx, st, repo, ch, rules, status); err != nil {
 		return out, err
 	}
 	out.UpToDate, out.Mergeable, out.ConflictCount, out.Landable, out.Blockers = status.UpToDate, status.Mergeable, len(status.Conflicts), status.Landable, status.Blockers

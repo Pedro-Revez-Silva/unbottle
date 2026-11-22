@@ -630,8 +630,18 @@ func (s *Server) abandonChange(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	s.auditTx(ctx, tx, "change.abandoned", changeAuditTarget(c.repo), map[string]any{"change": cur.ID, "target": cur.Target, "head": cur.Head, "owner": cur.Owner})
+	review, err := s.endReview(ctx, tx, cur.ID, "closed", "")
+	if err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if review != 0 {
+		unlock := s.refLock.lock(c.repo.ID)
+		s.dropReviewRef(ctx, c.repo, cur.ID)
+		unlock()
+		s.Events.Publish(Event{Type: "pr", PR: review})
 	}
 	s.publishChanges(c.repo)
 	cur.State, cur.ClosedAt, cur.UpdatedAt = "abandoned", now, now

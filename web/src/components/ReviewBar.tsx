@@ -3,12 +3,28 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, api, owns, type Check, type Comment, type NativeMergeMethod, type NativeMergeStatus, type PR, type Status } from "../lib/api";
 import { short } from "../lib/util";
 import { useKeepOnScreen } from "../lib/util";
+import { useRevisionBinding, type RevisionBinding } from "../lib/revisionBinding";
+import { LandPopover, ReviewedChange, RevisionMoved } from "./ReviewedChange";
 
 // Merge-readiness in the header: reviewers, CI, blockers, and the review/merge actions.
 // canMerge: write access (merging, auto-merge and branch updates all need it).
-export function ReviewBar({ pr, me, comments, canMerge }: { pr: PR; me: number; comments: Comment[]; canMerge: boolean }) {
+type Verdict = "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
+type Draft = { body: string; event: Verdict };
+const emptyDraft: Draft = { body: "", event: "COMMENT" };
+
+type ReviewBarProps = { pr: PR; me: number; comments: Comment[]; canMerge: boolean; shown: string | null };
+
+export function ReviewBar({ pr, me, comments, canMerge, shown }: ReviewBarProps) {
   const status = useQuery({ queryKey: ["status", pr.id], queryFn: () => api.status(pr.id), refetchInterval: (q) => (q.state.data?.checkSummary.pending ? 15_000 : false) });
   const [open, setOpen] = useState<Pop | null>(null);
+  const [landed, setLanded] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Draft>(emptyDraft);
+  const verdictRevision = useRevisionBinding(pr.headSha, shown, false);
+  const startVerdict = () => {
+    if (open === "review") return;
+    if (draft.body === emptyDraft.body && draft.event === emptyDraft.event) verdictRevision.clear();
+    verdictRevision.start();
+  };
   const pending = comments.filter((c) => c.pending && owns(me, c.authorId)).length;
   const st = status.data;
   const ref = useRef<HTMLDivElement>(null);
@@ -38,6 +54,7 @@ export function ReviewBar({ pr, me, comments, canMerge }: { pr: PR; me: number; 
 
   return (
     <div className="review-bar" ref={ref}>
+      {pr.change && <ReviewedChange pr={pr} change={pr.change} landed={landed} canClose={canMerge} />}
       {st && <Reviewers st={st} />}
       {st && st.checkSummary.total > 0 && (
         <span className="popover-anchor">
@@ -63,7 +80,7 @@ export function ReviewBar({ pr, me, comments, canMerge }: { pr: PR; me: number; 
             className={pending ? "primary" : ""}
             aria-expanded={open === "review"}
             aria-controls={open === "review" ? "review-popover" : undefined}
-            onClick={() => toggle("review")}
+            onClick={() => (startVerdict(), toggle("review"))}
           >
             {owns(me, pr.authorId) ? "Comment" : "Review"}
             {pending > 0 && (
@@ -72,7 +89,21 @@ export function ReviewBar({ pr, me, comments, canMerge }: { pr: PR; me: number; 
               </span>
             )}
           </button>
-          {open === "review" && <ReviewPopover pr={pr} me={me} pending={pending} onDone={() => close(true)} />}
+          {open === "review" && (
+            <ReviewPopover
+              pr={pr}
+              me={me}
+              pending={pending}
+              draft={draft}
+              setDraft={setDraft}
+              revision={verdictRevision}
+              onDone={() => {
+                setDraft(emptyDraft);
+                verdictRevision.clear();
+                close(true);
+              }}
+            />
+          )}
         </span>
       )}
       {/* GitHub PRs merge on GitHub; PRs in hosted repositories merge here (status.native). */}
@@ -85,9 +116,9 @@ export function ReviewBar({ pr, me, comments, canMerge }: { pr: PR; me: number; 
             aria-controls={open === "merge" ? "merge-popover" : undefined}
             onClick={() => toggle("merge")}
           >
-            {st?.autoMerge?.enabled ? "Auto-merge on ⏱" : "Merge…"}
+            {st?.autoMerge?.enabled ? "Auto-merge on ⏱" : pr.change ? "Land…" : "Merge…"}
           </button>
-          {open === "merge" && st && (st.native ? <NativeMergePopover pr={pr} n={st.native} onDone={() => close(true)} /> : <MergePopover pr={pr} st={st} onDone={() => close(true)} />)}
+          {open === "merge" && st && (st.native ? (pr.change ? <LandPopover pr={pr} change={pr.change} n={st.native} shown={shown} onLanded={setLanded} onDone={() => close(true)} /> : <NativeMergePopover pr={pr} n={st.native} onDone={() => close(true)} />) : <MergePopover pr={pr} st={st} onDone={() => close(true)} />)}
         </span>
       )}
       {pr.state === "merged" && <span className="state state-merged">Merged</span>}
@@ -140,23 +171,33 @@ function ChecksPopover({ checks, error }: { checks: Check[]; error?: string }) {
     </div>
   );
 }
+const headMoved = (e: unknown) => e instanceof ApiError && e.data.reason === "head_changed";
+
 const ok = (c: Check) => ["success", "neutral", "skipped"].includes(c.conclusion);
 const rank = (c: Check) => (c.status !== "completed" ? 1 : ok(c) ? 2 : 0);
 
-function ReviewPopover({ pr, me, pending, onDone }: { pr: PR; me: number; pending: number; onDone: () => void }) {
+type ReviewPopoverProps = { pr: PR; me: number; pending: number; draft: Draft; setDraft: (d: Draft) => void; revision: RevisionBinding; onDone: () => void };
+
+function ReviewPopover({ pr, me, pending, draft, setDraft, revision, onDone }: ReviewPopoverProps) {
   const pop = useRef<HTMLDivElement>(null);
   useKeepOnScreen(pop);
   const qc = useQueryClient();
-  const [body, setBody] = useState("");
+  const { body, event } = draft;
+  const setBody = (b: string) => setDraft({ ...draft, body: b });
+  const setEvent = (e: Verdict) => setDraft({ ...draft, event: e });
   const own = owns(me, pr.authorId);
-  const [event, setEvent] = useState<"COMMENT" | "APPROVE" | "REQUEST_CHANGES">("COMMENT");
   const submit = useMutation({
-    mutationFn: () => api.submitReview(pr.id, event, body),
+    mutationFn: () => api.submitReview(pr.id, event, body, revision.bound!),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["comments", pr.id] });
       qc.invalidateQueries({ queryKey: ["status", pr.id] });
       qc.invalidateQueries({ queryKey: ["pr", pr.id] });
       onDone();
+    },
+    onError: (e) => {
+      if (!headMoved(e)) return;
+      qc.invalidateQueries({ queryKey: ["status", pr.id] });
+      qc.invalidateQueries({ queryKey: ["pr", pr.id] });
     },
   });
   return (
@@ -179,13 +220,18 @@ function ReviewPopover({ pr, me, pending, onDone }: { pr: PR; me: number; pendin
         <span className="muted small spacer">
           {pending} pending comment{pending === 1 ? "" : "s"} will be published{pr.githubNumber ? "; saved in Unbottle at once, then copied to GitHub" : ""}
         </span>
-        <button className="primary" disabled={submit.isPending} onClick={() => submit.mutate()}>
+        <button className="primary" disabled={!revision.ready || submit.isPending} onClick={() => submit.mutate()}>
           {submit.isPending ? "Submitting…" : "Submit review"}
         </button>
       </div>
+      {revision.ready && <p className="muted small">Applies to {short(revision.bound!)}, the revision on screen.</p>}
+      {revision.waiting && <p className="muted small">Submit is available once the diff of {short(revision.latest)} is on screen.</p>}
+      {revision.moved && <RevisionMoved what="This draft" binding={revision} onConfirm={() => (submit.reset(), revision.rebind())} />}
       {submit.error && (
         <p className="field-error" role="alert">
-          Couldn't submit: {submit.error.message}
+          {headMoved(submit.error)
+            ? `Not submitted: the pull request moved to ${short(String((submit.error as ApiError).data.actual ?? ""))} after the version you reviewed. The page now shows it; look it over, then submit again.`
+            : `Couldn't submit: ${submit.error.message}`}
         </p>
       )}
     </div>

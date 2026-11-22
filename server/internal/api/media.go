@@ -267,11 +267,11 @@ func (s *Server) ciPR(ctx context.Context, repo Repo, num, branch, commit string
 			return PR{}, errf(404, "PR #%d not found in %s", n, repo.Name)
 		}
 	case branch != "":
-		err = s.DB.QueryRowContext(ctx, `SELECT id FROM prs WHERE repo_id=? AND state='open' AND head_ref IN (?, ?) ORDER BY updated_at DESC, id DESC LIMIT 1`,
+		err = s.DB.QueryRowContext(ctx, `SELECT id FROM prs WHERE repo_id=? AND state='open' AND change_id IS NULL AND head_ref IN (?, ?) ORDER BY updated_at DESC, id DESC LIMIT 1`,
 			repo.ID, branch, "refs/heads/"+branch).Scan(&id)
 		// PRs imported from GitHub track refs/pull/N/head, so match them by head commit.
 		if commit = strings.ToLower(commit); errors.Is(err, sql.ErrNoRows) && shaRe.MatchString(commit) {
-			err = s.DB.QueryRowContext(ctx, `SELECT id FROM prs WHERE repo_id=? AND state='open' AND head_sha LIKE ? ORDER BY updated_at DESC, id DESC LIMIT 1`,
+			err = s.DB.QueryRowContext(ctx, `SELECT id FROM prs WHERE repo_id=? AND state='open' AND change_id IS NULL AND head_sha LIKE ? ORDER BY updated_at DESC, id DESC LIMIT 1`,
 				repo.ID, commit+"%").Scan(&id)
 		}
 		if errors.Is(err, sql.ErrNoRows) && linked {

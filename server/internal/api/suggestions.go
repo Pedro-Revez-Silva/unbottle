@@ -63,6 +63,9 @@ func (s *Server) applySuggestions(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
+	if err := s.refuseForChangeReview(r.Context(), p, "suggestions can't be committed to a review; save the edits to the change, then update the review"); err != nil {
+		return err
+	}
 	var in struct {
 		Items   []suggestionRef `json:"items"`
 		Message string          `json:"message"`

@@ -82,6 +82,12 @@ type syncChangeArgs struct {
 	Resolutions    []changeOpArg `json:"resolutions,omitempty" jsonschema:"when the merge conflicts: a put or delete for every conflicting path"`
 }
 
+type reviewChangeArgs struct {
+	Repo         string `json:"repo" jsonschema:"Unbottle repository name"`
+	Change       string `json:"change" jsonschema:"change ID (ch_...)"`
+	ExpectedHead string `json:"expectedHead" jsonschema:"the head you mean to put up for review"`
+}
+
 type landChangeArgs struct {
 	Repo         string `json:"repo" jsonschema:"Unbottle repository name"`
 	Change       string `json:"change" jsonschema:"change ID (ch_...)"`
@@ -243,6 +249,14 @@ func (s *Server) addChangeMCPTools(srv *mcp.Server) {
 			"A conflict answers the paths and leaves the change open; sync it and land again.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in landChangeArgs) (*mcp.CallToolResult, any, error) {
 		return s.changeTool(ctx, http.MethodPost, s.landChange, in.Repo, in.Change, nil, map[string]any{"expectedHead": in.ExpectedHead})
+	})
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "request_change_review",
+		Description: "Put a change you own up for review, or show reviewers its newer state. The review is a pull request that shows exactly the change as it is at expectedHead, " +
+			"as one commit on its base; later saves don't reach it until you call this again. Answers the PR's ID: use the PR review tools on it. " +
+			"On a branch whose protection needs a pull request or approvals, a change lands only with an open review whose approvals count at its current revision and whose content still matches the change.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in reviewChangeArgs) (*mcp.CallToolResult, any, error) {
+		return s.changeTool(ctx, http.MethodPost, s.requestChangeReview, in.Repo, in.Change, nil, map[string]any{"expectedHead": in.ExpectedHead})
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "abandon_change",

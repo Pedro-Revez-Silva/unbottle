@@ -233,28 +233,33 @@ type changeStatus struct {
 }
 
 type changeOut struct {
-	ID           string        `json:"id"`
-	Repo         string        `json:"repo"`
-	Target       string        `json:"target"`
-	Owner        labUser       `json:"owner"`
-	IsOwner      bool          `json:"isOwner"`
-	Title        string        `json:"title"`
-	Description  string        `json:"description"`
-	State        string        `json:"state"`
-	Base         string        `json:"base"`
-	Head         string        `json:"head"`
-	Saves        int64         `json:"saves"`
-	LandedCommit string        `json:"landedCommit,omitempty"`
-	CreatedAt    string        `json:"createdAt"`
-	UpdatedAt    string        `json:"updatedAt"`
-	ClosedAt     string        `json:"closedAt,omitempty"`
-	Status       *changeStatus `json:"status,omitempty"`
+	ID           string           `json:"id"`
+	Repo         string           `json:"repo"`
+	Target       string           `json:"target"`
+	Owner        labUser          `json:"owner"`
+	IsOwner      bool             `json:"isOwner"`
+	Title        string           `json:"title"`
+	Description  string           `json:"description"`
+	State        string           `json:"state"`
+	Base         string           `json:"base"`
+	Head         string           `json:"head"`
+	Saves        int64            `json:"saves"`
+	LandedCommit string           `json:"landedCommit,omitempty"`
+	CreatedAt    string           `json:"createdAt"`
+	UpdatedAt    string           `json:"updatedAt"`
+	ClosedAt     string           `json:"closedAt,omitempty"`
+	Status       *changeStatus    `json:"status,omitempty"`
+	Review       *changeReviewOut `json:"review"`
 }
 
 func changeView(ctx context.Context, q execer, repo Repo, uid int64, ch changeRow) changeOut {
-	return changeOut{ID: ch.ID, Repo: repo.Name, Target: ch.Target, Owner: labUserOf(ctx, q, ch.Owner), IsOwner: uid != 0 && uid == ch.Owner,
+	out := changeOut{ID: ch.ID, Repo: repo.Name, Target: ch.Target, Owner: labUserOf(ctx, q, ch.Owner), IsOwner: uid != 0 && uid == ch.Owner,
 		Title: ch.Title, Description: ch.Description, State: ch.State, Base: ch.Base, Head: ch.Head, Saves: ch.Saves,
 		LandedCommit: ch.LandedCommit, CreatedAt: ch.CreatedAt, UpdatedAt: ch.UpdatedAt, ClosedAt: ch.ClosedAt}
+	if r, found, err := loadChangeReview(ctx, q, ch.ID); err == nil && found {
+		out.Review = describeReview(r, ch)
+	}
+	return out
 }
 
 func landBlocker(rules []protection, target string) (string, *protection) {
@@ -329,7 +334,11 @@ func (s *Server) mergeStatus(ctx context.Context, st *changes.Store, repo Repo, 
 	if err != nil {
 		return nil, err
 	}
-	return statusAt(ctx, st, ch, tip, rules)
+	out, err := statusAt(ctx, st, ch, tip, rules)
+	if err != nil {
+		return nil, err
+	}
+	return out, s.applyReviewBlockers(ctx, st, repo, ch, rules, out)
 }
 
 func (s *Server) tipOf(ctx context.Context, st *changes.Store, target string) (branchTip, error) {
@@ -753,6 +762,7 @@ func (s *Server) changeRoutes(h func(string, func(http.ResponseWriter, *http.Req
 	c("POST "+p+"/{change}/sync", s.syncChange)
 	c("POST "+p+"/{change}/land", s.landChange)
 	c("POST "+p+"/{change}/abandon", s.abandonChange)
+	c("POST "+p+"/{change}/review", s.requestChangeReview)
 }
 
 func changeAuditTarget(repo Repo) string { return fmt.Sprintf("repo:%d", repo.ID) }

@@ -87,7 +87,7 @@ func TestVisibilityMigrationKeepsRepositoriesPrivate(t *testing.T) {
 	}
 	var v int
 	m.QueryRow(`PRAGMA user_version`).Scan(&v)
-	if v != 19 {
+	if v != len(migrations) {
 		t.Fatalf("user_version %d", v)
 	}
 }

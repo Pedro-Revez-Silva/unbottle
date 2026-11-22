@@ -13,6 +13,7 @@ import {
   useLiveRefetch,
   type Change,
   type ChangeIndex,
+  type ChangeReview,
   type IndexRow,
   type LandAnswer,
   type Lookup,
@@ -71,7 +72,7 @@ export function ChangePage() {
   return <ChangesFrame name={name}>{(r) => <ChangeDetail key={change} r={r} id={change} />}</ChangesFrame>;
 }
 
-const glyph: Record<Standing, string> = { ready: "✓", conflict: "✕", nothing_to_land: "○", protected_branch: "⊘", target_not_found: "!" };
+const glyph: Record<Standing, string> = { ready: "✓", conflict: "✕", nothing_to_land: "○", protected_branch: "⊘", target_not_found: "!", review_outdated: "↻", review_not_ready: "⊘" };
 
 export function StatePill({ standing, target, label }: { standing: Standing; target: string; label?: string }) {
   return (
@@ -596,6 +597,8 @@ function standsSentence(ch: Change) {
   const extra: string[] = [];
   if (s.blockers.includes("nothing_to_land")) extra.push(`it has nothing ${t} doesn't already have`);
   if (s.blockers.includes("protected_branch")) extra.push(`${t}'s protection rule requires a pull request or approvals, so it can't land yet`);
+  if (s.blockers.includes("review_outdated")) extra.push("it was saved after the version its review shows, so the review has to be updated before it can land");
+  if (s.blockers.includes("review_not_ready")) extra.push(`its review doesn't yet have what ${t}'s protection rule asks for (approvals, no requested changes, resolved threads)`);
   const text = `${where}; ${merge}${extra.length ? `, but ${extra.join(", and ")}` : ""}.`;
   return text[0].toUpperCase() + text.slice(1);
 }
@@ -673,6 +676,7 @@ function ChangeDetail({ r, id }: { r: RepoInfo; id: string }) {
           </span>
         </div>
         <WhereItStands r={r} ch={ch} />
+        <ReviewLine r={r} ch={ch} shownHead={shownHead} diffShown={!!shownDiff} onDone={onDone} reload={() => void change.refetch({ cancelRefetch: false })} />
         {write && <Actions r={r} ch={ch} shownHead={shownHead} diffShown={!!shownDiff} unseen={unseen} onDone={onDone} />}
       </header>
       <section className="ch-section" aria-labelledby="ch-desc">
@@ -747,6 +751,12 @@ function landRefusal(e: unknown, target: string) {
       return `It has nothing ${target} doesn't already have. ${untouched}`;
     case "protected_branch":
       return `${target}'s protection rule requires a pull request or approvals. ${untouched}`;
+    case "review_outdated":
+      return `It was saved after the version its review shows; update the review first. ${untouched}`;
+    case "review_not_ready":
+      return `Its review isn't ready: ${((e.data.blockers as string[] | undefined) ?? [e.message]).join("; ")}. ${untouched}`;
+    case "review_changed":
+      return `Its review changed while it was landing. Check it, then land again. ${untouched}`;
     case "target_not_found":
       return `${target} doesn't exist any more.`;
     case "target_moving":
@@ -759,6 +769,85 @@ function landRefusal(e: unknown, target: string) {
       return "It was closed meanwhile.";
   }
   return `Couldn't land: ${e.message}`;
+}
+
+function reviewRefusal(e: unknown, target: string) {
+  if (!(e instanceof ApiError)) return (e as Error).message;
+  switch (e.data.reason) {
+    case "stale_head":
+      return "It was saved again after you opened this; the page now shows the newer version. Look it over, then ask again.";
+    case "nothing_to_review":
+      return `It has nothing that differs from ${target} where it started, so there is nothing to review.`;
+    case "change_closed":
+      return "It was closed meanwhile.";
+    case "landing":
+      return "Someone is landing it right now.";
+    case "not_owner":
+      return "Only the change's owner can ask for its review.";
+  }
+  return e.message;
+}
+
+function ReviewLink({ review }: { review: ChangeReview }) {
+  const pr = (
+    <Link to="/prs/$id" params={{ id: String(review.pr) }}>
+      pull request #{review.pr}
+    </Link>
+  );
+  if (review.state === "open") return <>In review as {pr}.</>;
+  if (review.state === "merged") return <>Reviewed in {pr}, merged when it landed.</>;
+  return <>Its review, {pr}, was closed.</>;
+}
+
+function movedSince(review: ChangeReview) {
+  return review.newerSaves > 0 ? `${plural(review.newerSaves, "save")} newer than the review.` : "Changed since the review.";
+}
+
+type ReviewLineProps = { r: RepoInfo; ch: Change; shownHead: string; diffShown: boolean; onDone: (c: Change) => Promise<void>; reload: () => void };
+
+function ReviewLine({ r, ch, shownHead, diffShown, onDone, reload }: ReviewLineProps) {
+  const ask = useMutation({
+    mutationFn: () => changesApi.requestReview(r.name, ch.id, shownHead),
+    onSuccess: async (a) => {
+      await onDone({ ...a.change, status: a.change.status ?? ch.status });
+      reload();
+    },
+    onError: (e) => isStale(e) && reload(),
+  });
+  const review = ch.review ?? null;
+  const inReview = review?.state === "open";
+  const owner = ch.isOwner && (r.permission === "write" || r.permission === "admin");
+  const canAsk = owner && ch.state === "open" && (!inReview || review.moved);
+  if (!review && !canAsk) return null;
+  return (
+    <div className="ch-review" aria-label="Review">
+      <p className="ch-sentence">
+        {review ? <ReviewLink review={review} /> : "Not up for review yet."}
+        {inReview && review.moved && <span className="warn"> {movedSince(review)}</span>}
+      </p>
+      {canAsk && (
+        <div className="row">
+          <button
+            type="button"
+            className={inReview ? "primary" : ""}
+            disabled={!diffShown || ask.isPending}
+            title={diffShown ? undefined : "Available once the diff of what the review would show is on screen"}
+            onClick={() => ask.mutate()}
+          >
+            {ask.isPending ? (inReview ? "Updating…" : "Requesting…") : inReview ? "Update review" : "Request review"}
+          </button>
+          <span className="muted small">
+            {inReview ? "Shows" : "Asks for review of"} the version on screen, <code>{short(shownHead)}</code>.
+          </span>
+        </div>
+      )}
+      {ask.error && (
+        <p className="field-error" role="alert">
+          Not {inReview ? "updated" : "requested"}. {reviewRefusal(ask.error, ch.target)}
+        </p>
+      )}
+    </div>
+  );
 }
 
 type Unseen = { head: string; reason: string } | null;

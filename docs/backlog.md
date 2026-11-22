@@ -94,6 +94,17 @@ visibility for readers without a grant; published
 tags; copying published branches to GitHub; repository deletion, which must also
 remove the published store.
 
+### Review of a change: revisions a future garbage collector must keep
+
+A change's review keeps each captured revision reachable with a pin
+(`refs/unbottle/pr/<id>/<sha>`, written after the capture commits) and the
+current one also with its review ref. If writing a pin fails after a capture
+committed, that revision is reachable only through the review ref, and once the
+review ends, through nothing. Unbottle runs no garbage collection today, so the
+revision stays; a future collector must treat every revision recorded in
+`revisions` for a pull request with a `change_id` as a root (or repair the pins
+first), or the review's history of that revision would stop rendering.
+
 ### Phase-two slice: public repositories
 
 Implemented on the server only, off by default (`UNBOTTLE_PUBLIC_REPOS`, effective

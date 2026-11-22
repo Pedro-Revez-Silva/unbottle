@@ -24,16 +24,17 @@ type changeFixture struct {
 }
 
 type changeT struct {
-	ID           string        `json:"id"`
-	Target       string        `json:"target"`
-	State        string        `json:"state"`
-	Base         string        `json:"base"`
-	Head         string        `json:"head"`
-	Saves        int64         `json:"saves"`
-	IsOwner      bool          `json:"isOwner"`
-	Title        string        `json:"title"`
-	LandedCommit string        `json:"landedCommit"`
-	Status       *changeStatus `json:"status"`
+	ID           string           `json:"id"`
+	Target       string           `json:"target"`
+	State        string           `json:"state"`
+	Base         string           `json:"base"`
+	Head         string           `json:"head"`
+	Saves        int64            `json:"saves"`
+	IsOwner      bool             `json:"isOwner"`
+	Title        string           `json:"title"`
+	LandedCommit string           `json:"landedCommit"`
+	Status       *changeStatus    `json:"status"`
+	Review       *changeReviewOut `json:"review"`
 }
 
 type changeWriteT struct {

@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
-import { req, type DiffManifest, type Line } from "./api";
+import { req, type DiffManifest, type Line, type RevisionId } from "./api";
 
 export type Person = { id: number; name: string };
-export type Blocker = "conflict" | "protected_branch" | "target_not_found" | "nothing_to_land";
+export type Blocker = "conflict" | "protected_branch" | "target_not_found" | "nothing_to_land" | "review_outdated" | "review_not_ready";
 
 export type Overlap = { change: string; title: string; owner: Person; paths: string[]; pathsTruncated: boolean };
 
@@ -17,6 +17,15 @@ export type ChangeStatus = {
   overlapsTruncated: boolean;
   landable: boolean;
   blockers: Blocker[];
+};
+
+export type ChangeReview = {
+  pr: number;
+  state: "open" | "closed" | "merged";
+  revision: RevisionId;
+  changeHead: string;
+  moved: boolean;
+  newerSaves: number;
 };
 
 export type Change = {
@@ -36,6 +45,7 @@ export type Change = {
   updatedAt: string;
   closedAt?: string;
   status?: ChangeStatus;
+  review?: ChangeReview | null;
 };
 
 export type IndexStatus = {
@@ -83,6 +93,7 @@ export type Lookup = { touching?: string; path?: string; files?: string; filesAf
 export type LookupAnswer = { touching?: string[]; pathChanges?: string[]; summary: Summary };
 
 export type LandAnswer = { change: Change; commit: string; replayed: boolean };
+export type ReviewAnswer = { change: Change; pr: number; revision: RevisionId; created: boolean; updated: boolean };
 
 function whenVisible(): Promise<void> {
   if (typeof document === "undefined" || document.visibilityState !== "hidden") return Promise.resolve();
@@ -133,6 +144,7 @@ export const changesApi = {
     read<Record<string, Line[]>>(`${repoPath(repo)}/${encodeURIComponent(id)}/hunks?${new URLSearchParams({ ids: ids.join(","), head })}`),
   land: (repo: string, id: string, expectedHead: string) => req<LandAnswer>("POST", `${repoPath(repo)}/${encodeURIComponent(id)}/land`, { expectedHead }),
   abandon: (repo: string, id: string) => req<Change>("POST", `${repoPath(repo)}/${encodeURIComponent(id)}/abandon`),
+  requestReview: (repo: string, id: string, expectedHead: string) => req<ReviewAnswer>("POST", `${repoPath(repo)}/${encodeURIComponent(id)}/review`, { expectedHead }),
 };
 
 const PRELOAD_LINES = 20_000;
@@ -250,7 +262,7 @@ export function useLiveRefetch(refetch: () => Promise<unknown>, { poll, gap }: {
   }, [poll, gap]);
 }
 
-const blockerOrder: Blocker[] = ["conflict", "target_not_found", "nothing_to_land", "protected_branch"];
+const blockerOrder: Blocker[] = ["conflict", "target_not_found", "nothing_to_land", "review_outdated", "review_not_ready", "protected_branch"];
 
 export type Standing = "ready" | Blocker;
 
@@ -271,5 +283,9 @@ export function standingLabel(s: Standing, target: string) {
       return "Nothing to land yet";
     case "protected_branch":
       return "Blocked by branch protection";
+    case "review_outdated":
+      return "Review is behind the change";
+    case "review_not_ready":
+      return "Review not ready to land";
   }
 }

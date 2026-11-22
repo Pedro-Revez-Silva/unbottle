@@ -99,8 +99,11 @@ change the rule, which is audited. Creating a not-yet-existing branch is allowed
 even when its name matches a PR-only rule; protect an initialized integration
 branch before opening routine write access.
 
-Every ref write checks the same policy: Git push, bundle upload, branch API and
-native merge. Tags can be created by writers; moving or deleting one requires
+Every ref write checks the same policy: Git push, bundle upload, branch API,
+native merge and the land of a change. A change lands on a branch whose rule
+needs a pull request or approvals only through its review, with the same
+readiness rules as a native merge; see
+[review of a change](changes.md#review-of-a-change). Tags can be created by writers; moving or deleting one requires
 admin. Internal namespaces such as `refs/unbottle/` cannot be written through
 Git. They are omitted from advertisements, but hidden refs are not an object
 confidentiality boundary: repository readers can read that repository's source
@@ -209,6 +212,13 @@ expected base requires a refresh. Approvals name the exact head they reviewed;
 a later push needs new approvals when the rule requires them. Native merges
 have a durable recovery intent for an interrupted ref/database update.
 
+A pull request that reviews a change has no branch: its head is a hidden ref,
+`refs/unbottle/review/<change>`, and its merge control lands the change through
+the change queue instead of merging (see
+[review of a change](changes.md#review-of-a-change)). Approvals there cover the
+change's content at the reviewed revision; when the target moved since, the
+landed commit is that content merged onto the new tip.
+
 There is no native CI runner, required external-check registration, native
 auto-merge, signed-commit policy, code-owner policy or merge queue yet. Approval
 and thread rules are not a claim that tests have run. Approvals exclude the PR
@@ -242,6 +252,10 @@ tunnel's maximum successful push size has not been measured. Shallow pushes
 are not supported; partial-clone filtering and Git LFS are not implemented.
 Repository storage quotas and automatic source-object garbage collection remain
 future work; monitor disk space and keep writes limited to trusted members.
+
+Migration 020 links a pull request to the change it reviews (`change_id`,
+unique) and records the change head and save count its current revision was
+captured from; existing pull requests are left unlinked.
 
 Migration 014 adds descriptions, branch protection and native merge intents.
 Migration 015 records which intent claimed a merge's branch update, so recovery

@@ -73,7 +73,10 @@ export type PR = {
   // to show; the server checks every change itself.
   permission?: "read" | "triage" | "write" | "admin";
   sync?: PRSync;
+  change?: PRChange;
 };
+
+export type PRChange = { id: string; state: "open" | "landed" | "abandoned"; target: string; changeHead: string; moved: boolean; newerSaves: number };
 
 // How far an Unbottle change has got to GitHub. Everything here is already saved in Unbottle.
 export type SyncState = {
@@ -457,7 +460,9 @@ const q = (params: Record<string, string | undefined>) => {
   return str ? `?${str}` : "";
 };
 
-export type Range = { since?: string };
+export type Range = { since?: string; from?: string; to?: string };
+
+const span = (r: Range) => ({ from: r.from ?? r.since, to: r.to });
 
 export const api = {
   me: async () => {
@@ -531,15 +536,15 @@ export const api = {
   ) => req<PRMeta>("PATCH", `/api/prs/${id}/meta`, body),
   candidates: (id: number) => req<{ people: Candidate[]; labels: Label[]; org?: string }>("GET", `/api/prs/${id}/candidates`),
 
-  diff: (id: number, r: Range) => req<DiffManifest>("GET", `/api/prs/${id}/diff${q({ since: r.since })}`),
+  diff: (id: number, r: Range) => req<DiffManifest>("GET", `/api/prs/${id}/diff${q(span(r))}`),
   hunks: (id: number, ids: string[], r: Range) =>
-    req<Record<string, Line[]>>("GET", `/api/prs/${id}/hunks${q({ ids: ids.join(","), since: r.since })}`),
+    req<Record<string, Line[]>>("GET", `/api/prs/${id}/hunks${q({ ids: ids.join(","), ...span(r) })}`),
   context: (id: number, rev: string, path: string, start: number, end: number) =>
     req<{ start: number; lines: string[] }>(
       "GET",
       `/api/prs/${id}/context${q({ rev, path, start: String(start), end: String(end) })}`,
     ),
-  walkthrough: (id: number, r: Range) => req<Walkthrough>("GET", `/api/prs/${id}/walkthrough${q({ since: r.since })}`),
+  walkthrough: (id: number, r: Range) => req<Walkthrough>("GET", `/api/prs/${id}/walkthrough${q(span(r))}`),
   saveWalkthrough: (id: number, sections: { id?: number; title: string; body: string; hunks: string[] }[]) =>
     req<Walkthrough>("PUT", `/api/prs/${id}/walkthrough`, { sections }),
   proposals: (id: number) => req<Proposal[]>("GET", `/api/prs/${id}/walkthrough/proposals`),
@@ -559,14 +564,16 @@ export const api = {
   applySuggestions: (id: number, items: { commentId: number; index: number }[], message?: string) =>
     req<{ sha: string }>("POST", `/api/prs/${id}/apply-suggestions`, { items, message }),
   reviews: (id: number) => req<Review[]>("GET", `/api/prs/${id}/reviews`),
-  submitReview: (id: number, event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT", body: string) =>
-    req<Review>("POST", `/api/prs/${id}/reviews`, { event, body }),
+  submitReview: (id: number, event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT", body: string, headSha: string) =>
+    req<Review>("POST", `/api/prs/${id}/reviews`, { event, body, headSha }),
   status: (id: number) => req<Status>("GET", `/api/prs/${id}/status`),
   merge: (id: number, method: "merge" | "squash" | "rebase", title?: string, message?: string) =>
     req<{ sha: string }>("POST", `/api/prs/${id}/merge`, { method, title, message }),
   // Merges exactly the head and base the person saw; either moving refuses it (409).
   mergeNative: (id: number, body: { method: NativeMergeMethod; expectedHeadSha: string; expectedBaseSha: string; title?: string }) =>
     req<{ sha: string; method: NativeMergeMethod; baseRef: string; previousBaseSha: string; headSha: string; pr: PR }>("POST", `/api/prs/${id}/merge`, body),
+  landReview: (id: number, expectedHeadSha: string) =>
+    req<{ sha: string; change: { id: string; target: string; landedCommit?: string } }>("POST", `/api/prs/${id}/merge`, { method: "land", expectedHeadSha }),
   setAutoMerge: (id: number, enabled: boolean, method?: string, title?: string) =>
     req<{ enabled: boolean; method?: string; enabledBy?: string }>("PUT", `/api/prs/${id}/auto-merge`, { enabled, method, title }),
   updateBranch: (id: number) => req<{ status: string }>("POST", `/api/prs/${id}/update-branch`),

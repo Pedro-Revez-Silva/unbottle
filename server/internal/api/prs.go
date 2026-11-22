@@ -43,7 +43,8 @@ type PR struct {
 	Sync         *PRSync       `json:"sync,omitempty"`
 	// Permission is the current viewer's repository permission, on the detail response.
 	// It guides controls only; every mutation independently enforces server access.
-	Permission string `json:"permission,omitempty"`
+	Permission string       `json:"permission,omitempty"`
+	Change     *prChangeOut `json:"change,omitempty"`
 }
 
 type PRStats struct {
@@ -223,6 +224,11 @@ func (s *Server) createPRFor(ctx context.Context, in createPRIn) (PR, error) {
 	if in.BaseRef == "" {
 		in.BaseRef = "main"
 	}
+	for _, ref := range []string{in.BaseRef, in.HeadRef} {
+		if strings.HasPrefix(strings.TrimPrefix(ref, "refs/"), "unbottle/") {
+			return PR{}, errf(400, "%s is internal to Unbottle; give a branch", ref)
+		}
+	}
 	user := userOf(ctx)
 	for _, r := range in.Reviewers {
 		if strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(r), "@"), user) {
@@ -320,6 +326,9 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request) error {
 	if st, err := s.prSync(r.Context(), p, repo); err == nil {
 		p.Sync = &st
 	}
+	if p.Change, err = s.prChange(r.Context(), p, repo); err != nil {
+		return err
+	}
 	level, err := s.permission(r.Context(), repo)
 	if err != nil {
 		return err
@@ -366,13 +375,34 @@ func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) error {
 		}
 		p.State = *in.State
 	}
+	review, backed, err := reviewOfPR(ctx, s.DB, p.ID)
+	if err != nil {
+		return err
+	}
+	if backed && p.State == "open" && before.State != "open" {
+		return errChangeReview("PR %d reviews change %s: reopen it by requesting a review of the change again", p.ID, review.ChangeID)
+	}
+	closing := backed && p.State == "closed" && before.State == "open"
+	if closing {
+		unlock := s.refLock.lock(repo.ID)
+		defer unlock()
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE prs SET title=?, body=?, state=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, p.Title, p.Body, p.State, p.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE prs SET title=?, body=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, p.Title, p.Body, p.ID); err != nil {
 		return err
+	}
+	if p.State != before.State {
+		res, err := tx.ExecContext(ctx, `UPDATE prs SET state=? WHERE id=? AND state=? AND head_sha=?`, p.State, p.ID, before.State, before.HeadSHA)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return errf(409, "PR %d changed meanwhile; reload it", p.ID)
+		}
 	}
 	queued := false
 	if s.mirrored(ctx, tx, p, repo) {
@@ -396,6 +426,10 @@ func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if closing {
+		s.dropReviewRef(ctx, repo, review.ChangeID)
+		s.publishChanges(repo)
 	}
 	if queued {
 		s.afterEnqueue(p.ID)
@@ -481,6 +515,11 @@ func (s *Server) refresh(ctx context.Context, id int64, doFetch bool) (bool, err
 	if err != nil {
 		return false, err
 	}
+	if _, backed, err := reviewOfPR(ctx, s.DB, id); err != nil {
+		return false, err
+	} else if backed {
+		return s.refreshReviewTarget(ctx, m, p)
+	}
 	head, err := m.ResolveRef(ctx, p.HeadRef)
 	if err != nil {
 		if p.HeadSHA != "" && m.HasCommit(ctx, p.HeadSHA) {
@@ -527,6 +566,9 @@ func (s *Server) refresh(ctx context.Context, id int64, doFetch bool) (bool, err
 func (s *Server) publishPR(w http.ResponseWriter, r *http.Request) error {
 	pr, _, err := s.prFromPath(r)
 	if err != nil {
+		return err
+	}
+	if err := s.refuseForChangeReview(r.Context(), pr, "a review of a change can't be published to GitHub"); err != nil {
 		return err
 	}
 	id := pr.ID

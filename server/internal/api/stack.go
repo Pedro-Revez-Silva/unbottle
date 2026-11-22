@@ -33,7 +33,7 @@ type Stack struct {
 
 func (s *Server) stackFor(ctx context.Context, p PR, repo Repo) (Stack, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT `+prCols+` FROM prs p JOIN repos r ON r.id=p.repo_id
-		WHERE p.repo_id=(SELECT repo_id FROM prs WHERE id=?) AND (p.state='open' OR p.id=?)`, p.ID, p.ID)
+		WHERE p.repo_id=(SELECT repo_id FROM prs WHERE id=?) AND (p.state='open' OR p.id=?) AND p.change_id IS NULL`, p.ID, p.ID)
 	if err != nil {
 		return Stack{}, err
 	}
@@ -109,6 +109,9 @@ func branchName(ref string) string { return strings.TrimPrefix(ref, "refs/heads/
 func (s *Server) getStack(w http.ResponseWriter, r *http.Request) error {
 	p, repo, err := s.prFromPath(r)
 	if err != nil {
+		return err
+	}
+	if err := s.refuseForChangeReview(r.Context(), p, "a review of a change isn't part of a stack"); err != nil {
 		return err
 	}
 	st, err := s.stackFor(r.Context(), p, repo)

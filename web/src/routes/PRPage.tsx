@@ -10,6 +10,7 @@ import { CommentView, DiffView, type DiffViewHandle, type Focus } from "../compo
 import { MediaPanel } from "../components/MediaPanel";
 import { WalkthroughEditor, draftFrom, type DraftSection } from "../components/WalkthroughEditor";
 import { ReviewBar } from "../components/ReviewBar";
+import { ReviewedHead } from "../components/ReviewedChange";
 import { StackBar } from "../components/StackBar";
 import { CommentProvider, useCommentActions, useCommentCtx } from "../lib/comments";
 import { LabelChip, MetaPanel } from "../components/MetaPanel";
@@ -19,12 +20,12 @@ import { OverviewCard, useDescriptionDraft } from "../components/OverviewCard";
 export function PRPage({ id, since }: { id: number; since?: string }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const range: Range = useMemo(() => ({ since }), [since]);
-  const rangeKey = since ?? "full";
-
   const me = useQuery({ queryKey: ["me"], queryFn: api.me, staleTime: Infinity });
   const pr = useQuery({ queryKey: ["pr", id], queryFn: () => api.pr(id) });
   const head = pr.data?.headSha;
+  const from = since ?? pr.data?.mergeBase;
+  const range: Range = useMemo(() => ({ since, from, to: head }), [since, from, head]);
+  const rangeKey = from ?? "full";
   const manifest = useQuery({ queryKey: ["diff", id, head, rangeKey], queryFn: () => api.diff(id, range), enabled: !!head, staleTime: Infinity });
   const wt = useQuery({ queryKey: ["walkthrough", id, head, rangeKey], queryFn: () => api.walkthrough(id, range), enabled: !!head });
   const comments = useQuery({ queryKey: ["comments", id], queryFn: () => api.comments(id) });
@@ -261,6 +262,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const viewedCount = allHunks.filter((h) => viewed.has(h)).length;
 
   const hasFiles = !!manifest.data && manifest.data.files.length > 0;
+  const shownHead = manifest.data && (!hasFiles || wt.data) ? manifest.data.to : null;
   const diffError = manifest.error && (
     <div className="diff-status" role="alert">
       <span className="warn">Couldn't compute the diff: {manifest.error.message}</span>
@@ -349,7 +351,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
         </div>
         <div className="pr-meta">
           <span className="pr-who">
-            <strong>@{p.author}</strong> wants to merge <code>{p.headRef.replace(/^refs\/pull\/(\d+)\/head$/, "PR #$1")}</code> into <code>{p.baseRef}</code> in{" "}
+            <strong>@{p.author}</strong> wants to merge {p.change ? <ReviewedHead pr={p} change={p.change} /> : <code>{p.headRef.replace(/^refs\/pull\/(\d+)\/head$/, "PR #$1")}</code>} into <code>{p.baseRef}</code> in{" "}
             <strong>{p.repo}</strong>
           </span>
           <span className="muted">
@@ -410,7 +412,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           )}
         </div>
         <GitHubNotice refreshOn={p.id} />
-        <ReviewBar pr={p} me={myId} comments={comments.data ?? []} canMerge={canWrite} />
+        <ReviewBar pr={p} me={myId} comments={comments.data ?? []} canMerge={canWrite} shown={shownHead} />
         <StackBar prId={id} headSha={p.headSha} />
         {sinceRev && (
           <div className="since-banner">
