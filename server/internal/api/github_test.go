@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/api/ghfake"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
@@ -489,9 +488,7 @@ func TestAuth(t *testing.T) {
 	var meCarol map[string]any
 	carol.do("GET", "/api/me", nil, &meCarol)
 	// The refresh happens in the background while the current token is still valid.
-	for i := 0; i < 100 && fake.Called("REFRESH refresh-carol") == 0; i++ {
-		time.Sleep(20 * time.Millisecond)
-	}
+	eventually(t, "the background token refresh", func() bool { return fake.Called("REFRESH refresh-carol") > 0 })
 	if meCarol["user"] != "carol" || fake.Called("REFRESH refresh-carol") != 1 {
 		t.Fatalf("token not refreshed: %v %v", meCarol, fake.Called("REFRESH"))
 	}
@@ -932,10 +929,10 @@ func TestViewedSync(t *testing.T) {
 	var wt struct{ Viewed []string }
 	// The first walkthrough read starts a background pull; a later read shows its result.
 	alice.do("GET", base+"/walkthrough", nil, &wt)
-	for i := 0; i < 100 && !contains(wt.Viewed, hunks["b.go"][0]); i++ {
-		time.Sleep(20 * time.Millisecond)
+	eventually(t, "GitHub's viewed state in the walkthrough", func() bool {
 		alice.do("GET", base+"/walkthrough", nil, &wt)
-	}
+		return contains(wt.Viewed, hunks["b.go"][0])
+	})
 	if !contains(wt.Viewed, hunks["b.go"][0]) {
 		t.Fatalf("GitHub viewed state not pulled: %v", wt.Viewed)
 	}

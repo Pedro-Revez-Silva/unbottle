@@ -480,11 +480,16 @@ func TestPruneRemovesOnlyArchivedOldEntries(t *testing.T) {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var concurrent []int64
+	written := make(chan error, 1)
 	wg.Add(1)
 	go func() { // entries written while the prune runs wait for it and survive
 		defer wg.Done()
 		for !stop.Load() {
 			res, err := d.Exec(`INSERT INTO audit_log(at, tenant_id, actor_kind, action) VALUES(?, ?, 'user', 'during.prune')`, oldAt, tenantA)
+			select {
+			case written <- err:
+			default:
+			}
 			if err != nil {
 				t.Error(err)
 				return
@@ -496,8 +501,10 @@ func TestPruneRemovesOnlyArchivedOldEntries(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 	}()
+	if err := <-written; err != nil {
+		t.Fatalf("the concurrent writer's first insert: %v", err)
+	}
 	res, err = Prune(ctx, d, PruneOptions{Archive: path, Scope: Scope{All: true}, Cutoff: cutoff(), Apply: true})
-	time.Sleep(20 * time.Millisecond)
 	stop.Store(true)
 	wg.Wait()
 	if err != nil || !res.Applied || res.Eligible != 6 || res.FirstID != oldA[0] || res.LastID != oldB[2] || res.FileSHA256 != arch.FileSHA256 {

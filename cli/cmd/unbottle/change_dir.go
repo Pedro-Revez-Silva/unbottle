@@ -15,9 +15,14 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
+
+var chLockHeld atomic.Pointer[func()]
+
+var chLockWait = 10 * time.Second
 
 const (
 	chMetaDir       = ".unbottle-change"
@@ -28,7 +33,6 @@ const (
 	chTmpPrefix     = ".unbottle-tmp-"
 	chVersion       = 1
 	chRacyWindow    = 2 * time.Second
-	chLockWait      = 10 * time.Second
 )
 
 type chEntry struct {
@@ -307,6 +311,9 @@ func (d *chDir) lock() error {
 		}
 		if time.Now().After(deadline) {
 			return chFail("dir_busy", map[string]any{"pid": pid}, "another unbottle command (pid %d) is using %s; wait for it or stop it", pid, d.shown())
+		}
+		if hook := chLockHeld.Load(); hook != nil {
+			(*hook)()
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

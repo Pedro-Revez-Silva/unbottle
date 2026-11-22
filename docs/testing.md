@@ -617,6 +617,16 @@ package or written with lowercase letters, a second YAML document appended to
 environment.
 Catching those would need the server to report the settings it read.
 
+Several gate runs share one machine, so a Go test waits for the event it depends
+on rather than sleeping: a request reaching the repository's ref lock or a full Git
+slot pool, the server reading a request body, an event stream's sentinel, or a job
+in a queue (`server/internal/api/waits_test.go`). A time limit on such a wait only
+stops a hang. One limit is deliberate: in `TestPublicTrafficCannotStarveMembers`
+an anonymous Git request over the cap must be refused within 10 seconds, because
+"refused at once instead of queued" has time in it and no hook can see a queue new
+code might add. It is measured from the end of the request's public lookup, and
+the test sets the lookup budget to an hour, so the limit measures only the refusal.
+
 Hosted CI is verified when a pushed branch's Actions run passes. The configuration
 and local commands alone do not establish that result. Branch protection and
 required checks are repository settings and are not changed by this workflow.

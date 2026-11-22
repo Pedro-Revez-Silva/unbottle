@@ -77,6 +77,7 @@ type Server struct {
 	verifiedSnaps sync.Map
 	refLock       refLocks
 	gitSlots      chan struct{}
+	gitHook       atomic.Pointer[func(ctx context.Context, stage string)]
 
 	publicGitSlots  chan struct{}
 	publicReadSlots chan struct{}

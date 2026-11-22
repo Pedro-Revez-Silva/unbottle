@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/db"
 )
@@ -460,14 +459,15 @@ func TestANamedSwitchFromSomeoneWhoLostTheGrantWhileWaitingSaysNothingAboutTheRe
 				t.Fatalf("make dan an administrator: %d", code)
 			}
 			repo := mustRepo(t, e, "notes")
-			unlock := e.srv.refLock.lock(repo.ID)
+			waiters := e.refLockWaiters(t, repo.ID)
+			unlock := e.holdRefLock(t, repo.ID)
 			done := make(chan string, 1)
 			go func() {
 				code, body := w.dan.send("PUT", "/api/repos/notes/access/visibility",
 					map[string]any{"visibility": "workspace", "confirm": "notes", "expectedBranch": "", "expectedRevision": ""})
 				done <- fmt.Sprintf("%d %s", code, body)
 			}()
-			time.Sleep(500 * time.Millisecond)
+			await(t, waiters, 1, "named switch waiting for the repository's lock")
 			if c.grant == "" {
 				if code := w.carol.do("DELETE", grant, nil, nil); code != 204 {
 					t.Fatalf("revoke dan: %d", code)

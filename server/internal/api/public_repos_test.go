@@ -709,14 +709,16 @@ func holdPublicGit(t *testing.T, f *publicFixture) func() {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	return func() {
+	release := sync.OnceFunc(func() {
 		for _, w := range writers {
 			w.CloseWithError(io.ErrUnexpectedEOF)
 		}
 		for range publicGitConcurrency {
 			<-done
 		}
-	}
+	})
+	t.Cleanup(release)
+	return release
 }
 
 func holdPublicReads(t *testing.T, f *publicFixture) func() []int {
@@ -764,7 +766,6 @@ func holdPublicReads(t *testing.T, f *publicFixture) func() []int {
 
 func (f *publicFixture) membersAreServedPromptly(t *testing.T, label string) {
 	t.Helper()
-	start := time.Now()
 	if out := mustGit(t, t.TempDir(), f.dan.token, "ls-remote", f.pub.url); !strings.Contains(out, "refs/heads/main") {
 		t.Fatalf("%s: member ls-remote %q", label, out)
 	}
@@ -775,21 +776,34 @@ func (f *publicFixture) membersAreServedPromptly(t *testing.T, label string) {
 	if code := f.dan.do("GET", "/api/repos/pub/blob?path=README.md", nil, nil); code != 200 {
 		t.Fatalf("%s: member blob %d", label, code)
 	}
-	if took := time.Since(start); took > 10*time.Second {
-		t.Fatalf("%s: members waited %s", label, took)
-	}
 }
 
 func TestPublicTrafficCannotStarveMembers(t *testing.T) {
 	f := newPublicFixture(t)
+	defer publicLookupBudget.set(publicLookupBudget.set(time.Hour))
 	release := holdPublicGit(t, f)
 	if n := len(f.e.srv.gitSlots); n != 0 {
 		t.Fatalf("anonymous Git requests took %d member slots", n)
 	}
-	start := time.Now()
+	looked := make(chan time.Time, 1)
+	afterLookup := func(_ context.Context, stage string) {
+		if stage == "repository" {
+			looked <- time.Now()
+		}
+	}
+	f.e.srv.publicHook.Store(&afterLookup)
 	busy := fetchAnswer(t, plainClient, "GET", f.pub.url+"/info/refs?service=git-upload-pack", nil, nil)
-	if busy.code != 503 || busy.header.Get("Retry-After") != publicGitRetryAfter || time.Since(start) > 5*time.Second {
-		t.Fatalf("anonymous Git over the cap: %d %v %q after %s", busy.code, busy.header, busy.body, time.Since(start))
+	answered := time.Now()
+	f.e.srv.publicHook.Store(nil)
+	var admitted time.Time
+	select {
+	case admitted = <-looked:
+	default:
+		t.Fatalf("anonymous Git over the cap never finished its lookup: %d %q", busy.code, busy.body)
+	}
+	took := answered.Sub(admitted)
+	if busy.code != 503 || busy.header.Get("Retry-After") != publicGitRetryAfter || took > 10*time.Second {
+		t.Fatalf("anonymous Git over the cap: %d %v %q after %s", busy.code, busy.header, busy.body, took)
 	}
 	if got := f.anon(f.publicPath(f.pub, "/tree")); got.code != 200 {
 		t.Fatalf("anonymous REST while anonymous Git is full: %d", got.code)
@@ -1003,12 +1017,8 @@ func TestPublicGitLooksNothingUpUnlessItCanServe(t *testing.T) {
 	}
 
 	release := f.holdPublicDB(t)
-	start := time.Now()
 	if got := advert(f.pub.url, nil); answerDiff(got, anonymousAbsent) != "" {
 		t.Fatalf("without credentials while public lookups can't get a connection: %d %q", got.code, got.body)
-	}
-	if took := time.Since(start); took > 3*time.Second {
-		t.Fatalf("the lookup waited %s", took)
 	}
 	busy := advert(f.pub.url, withToken(f.outsider.token))
 	if busy.code != 503 || busy.header.Get("Retry-After") != publicGitRetryAfter {
@@ -1023,6 +1033,7 @@ func TestPublicGitLooksNothingUpUnlessItCanServe(t *testing.T) {
 	}
 	f.membersAreServedPromptly(t, "public lookups without a connection")
 	release()
+	defer publicLookupBudget.set(publicLookupBudget.set(time.Hour))
 	if out := mustGit(t, t.TempDir(), "", "ls-remote", f.pub.url); !strings.Contains(out, "refs/heads/main") || lookups.Load() == 0 {
 		t.Fatalf("after the connections return: %q, %d lookups", out, lookups.Load())
 	}
@@ -1185,9 +1196,11 @@ func TestPublicLookupsLeaveMembersTheDatabase(t *testing.T) {
 
 func TestPublicLookupHasItsOwnShortBudget(t *testing.T) {
 	f := newPublicFixture(t)
-	if publicLookupBudget != 500*time.Millisecond {
-		t.Fatalf("the public lookup budget is %s, want 500ms", publicLookupBudget)
+	if got := publicLookupBudget.get(); got != 500*time.Millisecond {
+		t.Fatalf("the public lookup budget is %s, want 500ms", got)
 	}
+	const budget = 20 * time.Second
+	defer publicLookupBudget.set(publicLookupBudget.set(budget))
 	var mu sync.Mutex
 	var left []time.Duration
 	unbounded := 0
@@ -1222,8 +1235,8 @@ func TestPublicLookupHasItsOwnShortBudget(t *testing.T) {
 		t.Fatalf("%d lookups without a deadline, %d with one; want 0 and 3", unbounded, len(left))
 	}
 	for _, d := range left {
-		if d <= 0 || d > 500*time.Millisecond {
-			t.Errorf("a public lookup had %s left when it started, want at most 500ms", d)
+		if d > budget || d < budget/2 {
+			t.Errorf("a public lookup had %s left when it started, want the lookup budget, %s", d, budget)
 		}
 	}
 }

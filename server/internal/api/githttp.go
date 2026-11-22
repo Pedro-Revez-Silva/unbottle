@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
@@ -39,6 +40,26 @@ import (
 // that changes the refs. No repository hook or client-supplied configuration runs.
 
 var gitRequestTimeout = 30 * time.Minute
+
+type durationSetting struct{ nanos atomic.Int64 }
+
+func newDurationSetting(d time.Duration) *durationSetting {
+	s := &durationSetting{}
+	s.nanos.Store(int64(d))
+	return s
+}
+
+func (s *durationSetting) get() time.Duration { return time.Duration(s.nanos.Load()) }
+
+func (s *durationSetting) set(d time.Duration) time.Duration {
+	return time.Duration(s.nanos.Swap(int64(d)))
+}
+
+var gitSlotTimeout = newDurationSetting(15 * time.Second)
+
+var gitRequestContext = func(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, gitRequestTimeout)
+}
 
 const (
 	maxNegotiation  = 64 << 20
@@ -140,7 +161,7 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(auth.WithIdentity(r.Context(), id), gitRequestTimeout)
+	ctx, cancel := gitRequestContext(auth.WithIdentity(r.Context(), id))
 	defer cancel()
 	repo, err := s.loadRepo(ctx, "id=? AND tenant_id=?", rid, id.Tenant.ID)
 	if err != nil || !repo.Native {
@@ -164,10 +185,13 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request) error {
 	if _, err := s.gitStore(ctx, repo, view); err != nil {
 		return err
 	}
+	if len(s.gitSlots) == cap(s.gitSlots) {
+		s.gitStage(ctx, "slot-wait")
+	}
 	select {
 	case s.gitSlots <- struct{}{}:
 		defer func() { <-s.gitSlots }()
-	case <-time.After(15 * time.Second):
+	case <-time.After(gitSlotTimeout.get()):
 		w.Header().Set("Retry-After", "30")
 		return errf(503, "the server is busy; try again shortly")
 	case <-ctx.Done():
@@ -181,6 +205,12 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request) error {
 		return s.serveReceivePack(ctx, w, r, repo, m, action)
 	}
 	return s.serveUploadPack(ctx, w, r, repo, view, m, action)
+}
+
+func (s *Server) gitStage(ctx context.Context, stage string) {
+	if hook := s.gitHook.Load(); hook != nil {
+		(*hook)(ctx, stage)
+	}
 }
 
 func gitRequestBody(w http.ResponseWriter, r *http.Request, limit int64) (io.Reader, func(), error) {
@@ -209,6 +239,7 @@ func (s *Server) serveUploadPack(ctx context.Context, w http.ResponseWriter, r *
 		w.Write(adv.Bytes())
 		return nil
 	}
+	s.gitStage(ctx, "body")
 	body, closeBody, err := gitRequestBody(w, r, maxNegotiation)
 	if err != nil {
 		return err

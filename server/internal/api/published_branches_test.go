@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -1110,44 +1109,21 @@ func TestPublishedViewStreamDuringPrivatePush(t *testing.T) {
 	if code := w.carol.do("POST", "/api/prs", map[string]any{"repo": "notes", "title": "Secret plan", "baseRef": "main", "headRef": "secret"}, &pr); code != 201 {
 		t.Fatalf("PR: %d", code)
 	}
-	got := make(chan string, 64)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", e.ts.URL+"/api/events", nil)
-	req.Header.Set("Authorization", "Bearer "+w.dan.token)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		sc := bufio.NewScanner(resp.Body)
-		for sc.Scan() {
-			if strings.HasPrefix(sc.Text(), "data:") {
-				got <- sc.Text()
-			}
-		}
-	}()
-	time.Sleep(50 * time.Millisecond)
+	got, stop := readEvents(t, w.dan)
+	defer stop()
 	mustGit(t, w.clone, "", "checkout", "-q", "secret")
 	w.commit(t, "secret.txt", "more classified\n", "more")
 	mustGit(t, w.clone, w.carol.token, "push", "-q", "origin", "secret")
 	if code := w.carol.do("POST", fmt.Sprintf("/api/prs/%d/comments", pr.ID), map[string]any{"body": "secret discussion"}, nil); code != 201 {
 		t.Fatalf("comment: %d", code)
 	}
-	deadline := time.After(400 * time.Millisecond)
-	heard := 0
-	for {
-		select {
-		case ev := <-got:
-			if ev != `data: {"type":"repos"}` {
-				t.Fatalf("dan's stream heard %s", ev)
-			}
-			heard++
-		case <-deadline:
-			if heard == 0 {
-				t.Fatal("dan's stream heard no list refresh")
-			}
-			return
+	heard := e.heardBefore(t, "acme", got)[0]
+	if len(heard) == 0 {
+		t.Fatal("dan's stream heard no list refresh")
+	}
+	for _, ev := range heard {
+		if ev != `data: {"type":"repos"}` {
+			t.Fatalf("dan's stream heard %s", ev)
 		}
 	}
 }
@@ -1275,13 +1251,14 @@ func TestPublishRechecksTheWriterUnderTheLock(t *testing.T) {
 		func() (int, string) { return rita.send("DELETE", "/api/repos/notes/published-branches/main", nil) },
 	} {
 		w.carol.do("PUT", grant, map[string]string{"permission": "write"}, nil)
-		unlock := e.srv.refLock.lock(repo.ID)
+		waiters := e.refLockWaiters(t, repo.ID)
+		unlock := e.holdRefLock(t, repo.ID)
 		done := make(chan [2]any, 1)
 		go func() {
 			code, body := attempt()
 			done <- [2]any{code, body}
 		}()
-		time.Sleep(200 * time.Millisecond)
+		await(t, waiters, 1, "publication waiting for the repository's lock")
 		if code := w.carol.do("DELETE", grant, nil, nil); code != 204 {
 			unlock()
 			t.Fatalf("revoke: %d", code)
@@ -1394,62 +1371,70 @@ func TestPrunedPublishedCommitNeedsADecision(t *testing.T) {
 func TestPublishedRecoveryLeavesGitSlotsFree(t *testing.T) {
 	e, w := newWorkspaceRepo(t)
 	repo := mustRepo(t, e, "notes")
-	advertise := func(c client) int {
+	type answer struct {
+		code int
+		body string
+	}
+	advertise := func(c client) answer {
 		req, _ := http.NewRequest("GET", w.url+"/info/refs?service=git-upload-pack", nil)
 		req.Header.Set("Authorization", "Bearer "+c.token)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
-			return 0
+			return answer{0, err.Error()}
 		}
-		io.Copy(io.Discard, resp.Body)
+		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		return resp.StatusCode
+		return answer{resp.StatusCode, string(b)}
 	}
+	defer gitSlotTimeout.set(gitSlotTimeout.set(time.Hour))
+	lockWaiters := e.refLockWaiters(t, repo.ID)
 	os.RemoveAll(w.store(t))
-	unlock := e.srv.refLock.lock(repo.ID)
-	waiting := make(chan int, gitConcurrency+2)
+	unlock := e.holdRefLock(t, repo.ID)
+	waiting := make(chan answer, gitConcurrency+2)
 	for i := 0; i < gitConcurrency+2; i++ {
 		go func() { waiting <- advertise(w.dan) }()
 	}
-	time.Sleep(300 * time.Millisecond)
-	started := time.Now()
-	code := advertise(w.carol)
-	took := time.Since(started)
+	await(t, lockWaiters, gitConcurrency+2, "published reads waiting for the rebuild")
+	if held := len(e.srv.gitSlots); held != 0 {
+		t.Fatalf("published reads waiting for the rebuild hold %d Git slots", held)
+	}
+	got := advertise(w.carol)
 	unlock()
-	if code != 200 || took > 5*time.Second {
-		t.Fatalf("full-view Git while published reads wait for recovery: %d after %s", code, took)
+	if got.code != 200 {
+		t.Fatalf("full-view Git while published reads wait for recovery: %d %q", got.code, got.body)
 	}
 	for i := 0; i < gitConcurrency+2; i++ {
-		if code := <-waiting; code != 200 {
-			t.Fatalf("a published read after recovery: %d", code)
+		if a := <-waiting; a.code != 200 {
+			t.Fatalf("a published read after recovery: %d %q", a.code, a.body)
 		}
 	}
 
+	slotWaiters := e.gitSlotWaiters(t)
 	for i := 0; i < cap(e.srv.gitSlots); i++ {
 		e.srv.gitSlots <- struct{}{}
 	}
-	queued := make(chan int, gitConcurrency)
+	queued := make(chan answer, gitConcurrency)
 	for i := 0; i < gitConcurrency; i++ {
 		go func() { queued <- advertise(w.dan) }()
 	}
-	time.Sleep(300 * time.Millisecond)
-	unlock = e.srv.refLock.lock(repo.ID)
+	await(t, slotWaiters, gitConcurrency, "published reads queued for a Git slot")
+	unlock = e.holdRefLock(t, repo.ID)
 	os.RemoveAll(w.store(t))
 	for i := 0; i < cap(e.srv.gitSlots); i++ {
 		<-e.srv.gitSlots
 	}
-	time.Sleep(200 * time.Millisecond)
-	started = time.Now()
-	code = advertise(w.carol)
-	took = time.Since(started)
-	unlock()
-	if code != 200 || took > 5*time.Second {
-		t.Fatalf("full-view Git after published reads found their store gone: %d after %s", code, took)
-	}
 	for i := 0; i < gitConcurrency; i++ {
-		if code := <-queued; code != 503 {
-			t.Fatalf("a queued published read whose store went away: %d", code)
+		if a := <-queued; a.code != 503 || !strings.HasPrefix(a.body, reasonPublishedUnavailable+": ") {
+			t.Fatalf("a queued published read whose store went away: %d %q", a.code, a.body)
 		}
+	}
+	if held := len(e.srv.gitSlots); held != 0 {
+		t.Fatalf("published reads whose store went away left %d Git slots held", held)
+	}
+	got = advertise(w.carol)
+	unlock()
+	if got.code != 200 {
+		t.Fatalf("full-view Git after published reads found their store gone: %d %q", got.code, got.body)
 	}
 }
 
@@ -1491,9 +1476,19 @@ func TestGitServiceThatCannotStartIsAnError(t *testing.T) {
 	e, w := newWorkspaceRepo(t)
 	repo := mustRepo(t, e, "notes")
 	gzipped := func(between func()) func(io.Writer) {
+		pending := make(chan func(), 1)
+		pending <- between
+		e.onGitStage(t, func(_ context.Context, stage string) {
+			if stage != "body" {
+				return
+			}
+			select {
+			case run := <-pending:
+				run()
+			default:
+			}
+		})
 		return func(pw io.Writer) {
-			time.Sleep(300 * time.Millisecond)
-			between()
 			zw := gzip.NewWriter(pw)
 			zw.Write(wantRequest(w.main))
 			zw.Close()
@@ -1587,6 +1582,7 @@ func TestOnlyAnAbsentCommitIsMissing(t *testing.T) {
 
 func TestQueuedGitReadGetsTheCurrentStore(t *testing.T) {
 	e, w := newWorkspaceRepo(t)
+	defer gitSlotTimeout.set(gitSlotTimeout.set(time.Hour))
 	for i := 0; i < cap(e.srv.gitSlots); i++ {
 		e.srv.gitSlots <- struct{}{}
 	}
@@ -1596,6 +1592,7 @@ func TestQueuedGitReadGetsTheCurrentStore(t *testing.T) {
 		}
 	}
 	defer release()
+	slotWaiters := e.gitSlotWaiters(t)
 	done := make(chan string, 1)
 	go func() {
 		out, err := gitAuth(t, t.TempDir(), w.dan.token, "ls-remote", w.url)
@@ -1604,7 +1601,7 @@ func TestQueuedGitReadGetsTheCurrentStore(t *testing.T) {
 		}
 		done <- out
 	}()
-	time.Sleep(300 * time.Millisecond)
+	await(t, slotWaiters, 1, "Git read queued for a slot")
 	old := w.store(t)
 	if code, _ := w.publish("secret", w.secret); code != 201 {
 		t.Fatalf("publish secret: %d", code)
@@ -1679,10 +1676,15 @@ func TestPublishedViewSeesNoChanges(t *testing.T) {
 }
 
 func TestGitDeadlineBeforeTheFirstByteIsAnError(t *testing.T) {
-	_, w := newWorkspaceRepo(t)
-	defer func(d time.Duration) { gitRequestTimeout = d }(gitRequestTimeout)
+	e, w := newWorkspaceRepo(t)
+	defaultContext := gitRequestContext
+	defer func() { gitRequestContext = defaultContext }()
+	e.onGitStage(t, func(ctx context.Context, stage string) {
+		if c, ok := ctx.Value(expiringKey{}).(*expiringContext); ok && stage == "body" {
+			c.expire()
+		}
+	})
 	late := func(pw io.Writer) {
-		time.Sleep(1200 * time.Millisecond)
 		zw := gzip.NewWriter(pw)
 		zw.Write(wantRequest(w.main))
 		zw.Close()
@@ -1696,12 +1698,14 @@ func TestGitDeadlineBeforeTheFirstByteIsAnError(t *testing.T) {
 		view  string
 		token string
 	}{{"published", w.dan.token}, {"full", w.carol.token}} {
-		gitRequestTimeout = 800 * time.Millisecond
+		gitRequestContext = func(parent context.Context) (context.Context, context.CancelFunc) {
+			return expiringOnDemand(defaultContext(parent))
+		}
 		code, body := uploadPackRequest(t, w.url, c.token, true, late)
 		if code != 500 || body != "internal error\n" {
 			t.Fatalf("%s view, server deadline before the first byte: %d %q", c.view, code, body)
 		}
-		gitRequestTimeout = 30 * time.Minute
+		gitRequestContext = defaultContext
 		if code, body := uploadPackRequest(t, w.url, c.token, false, plain); code != 200 || !strings.HasPrefix(body, "0008NAK\n") {
 			t.Fatalf("%s view, the retry: %d %q", c.view, code, body[:min(len(body), 40)])
 		}

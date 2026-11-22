@@ -79,10 +79,9 @@ func TestReadOnlyHandleReadsCommittedRowsAndWritesNothing(t *testing.T) {
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	start := time.Now()
 	err = ro.QueryRowContext(ctx, `SELECT name FROM repos`).Scan(&name)
-	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > time.Second {
-		t.Fatalf("a third read with both connections held: %v after %s", err, time.Since(start))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a third read with both connections held: %v", err)
 	}
 	if err := d.QueryRow(`SELECT name FROM repos`).Scan(&name); err != nil {
 		t.Fatalf("the read-write handle while the read-only one is full: %v", err)

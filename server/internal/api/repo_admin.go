@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gitx"
@@ -92,12 +93,20 @@ func matchProtection(rules []protection, branch string) *protection {
 
 // refLocks serializes ref writes per repository within this process (Git's own ref
 // locks and compare-and-swap protect against anything else).
-type refLocks struct{ m sync.Map }
+type refLocks struct {
+	m       sync.Map
+	waiting atomic.Pointer[func(repo int64)]
+}
 
 func (l *refLocks) lock(repo int64) func() {
 	v, _ := l.m.LoadOrStore(repo, &sync.Mutex{})
 	mu := v.(*sync.Mutex)
-	mu.Lock()
+	if !mu.TryLock() {
+		if hook := l.waiting.Load(); hook != nil {
+			(*hook)(repo)
+		}
+		mu.Lock()
+	}
 	return mu.Unlock
 }
 

@@ -13,10 +13,11 @@ import (
 
 const PublicDBConnections = 2
 
+var publicLookupBudget = newDurationSetting(500 * time.Millisecond)
+
 const (
 	publicReadConcurrency = 16
 	publicGitConcurrency  = 4
-	publicLookupBudget    = 500 * time.Millisecond
 	publicReadRetryAfter  = "10"
 	publicGitRetryAfter   = "30"
 	publicReadDeadline    = 2 * time.Minute
@@ -118,7 +119,7 @@ func (s *Server) publicTarget(ctx context.Context, id int64) (Repo, string, erro
 	if !s.publicReposOn() {
 		return Repo{}, "", errPublicRepoNotFound()
 	}
-	lookup, cancel := context.WithTimeout(ctx, publicLookupBudget)
+	lookup, cancel := context.WithTimeout(ctx, publicLookupBudget.get())
 	defer cancel()
 	s.publicStage(lookup, "lookup")
 	var store string

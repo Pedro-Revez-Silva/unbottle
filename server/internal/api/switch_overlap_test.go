@@ -3,7 +3,6 @@ package api
 import (
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/db"
 )
@@ -31,13 +30,14 @@ func TestASwitchWithoutAPreviewKeepsItsOutcomeWhenAnotherLandsFirst(t *testing.T
 				}
 			}
 			repo := mustRepo(t, e, "notes")
-			unlock := e.srv.refLock.lock(repo.ID)
+			waiters := e.refLockWaiters(t, repo.ID)
+			unlock := e.holdRefLock(t, repo.ID)
 			done := make(chan int, 1)
 			go func() {
 				code, _ := w.carol.send("PUT", "/api/repos/notes/access/visibility", map[string]string{"visibility": c.request, "confirm": "notes"})
 				done <- code
 			}()
-			time.Sleep(500 * time.Millisecond)
+			await(t, waiters, 1, "switch waiting for the repository's lock")
 			if _, err := e.srv.DB.Exec(`UPDATE repos SET visibility=? WHERE id=?`, c.landed, repo.ID); err != nil {
 				t.Fatal(err)
 			}

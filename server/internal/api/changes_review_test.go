@@ -124,6 +124,7 @@ func TestChangeRefreshSerializesWithPushes(t *testing.T) {
 		t.Fatalf("land: %d", code)
 	}
 	<-inRefresh
+	waiters := f.e.refLockWaiters(t, mustRepo(t, f.e, "notes").ID)
 	pushed := make(chan error, 1)
 	go func() {
 		work := t.TempDir()
@@ -143,14 +144,16 @@ func TestChangeRefreshSerializesWithPushes(t *testing.T) {
 	select {
 	case err := <-pushed:
 		t.Fatalf("a push completed while a land refresh held the repository: %v", err)
-	case <-time.After(500 * time.Millisecond):
+	case <-waiters:
+	case <-time.After(hangGuard):
+		t.Fatalf("the push neither finished nor waited for the repository's lock within %s", hangGuard)
 	}
 	close(release)
 	if err := <-pushed; err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the PR to follow the push", func() bool { return f.prBase(pr) == f.tip() })
-	time.Sleep(200 * time.Millisecond)
+	f.e.branchRefreshesIdle(t)
 	if f.prBase(pr) != f.tip() {
 		t.Fatal("an older refresh overwrote the PR after the push")
 	}
@@ -166,15 +169,23 @@ func readEvents(t *testing.T, c client) (<-chan string, func()) {
 		t.Fatal(err)
 	}
 	got := make(chan string, 64)
+	connected := make(chan struct{})
 	go func() {
 		sc := bufio.NewScanner(resp.Body)
 		for sc.Scan() {
-			if strings.HasPrefix(sc.Text(), "data:") {
+			switch {
+			case sc.Text() == ": connected":
+				close(connected)
+			case strings.HasPrefix(sc.Text(), "data:"):
 				got <- sc.Text()
 			}
 		}
 	}()
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-connected:
+	case <-time.After(hangGuard):
+		t.Fatal("the event stream never said it was connected")
+	}
 	return got, func() { cancel(); resp.Body.Close() }
 }
 
@@ -258,7 +269,7 @@ func TestChangeQueuedLandRechecksAccess(t *testing.T) {
 		code, body, _ := reqJSON(context.Background(), gina, "POST", f.base+"/"+second.ID+"/land", map[string]any{"expectedHead": second.Head}, nil)
 		queued <- answer{code, body}
 	}()
-	time.Sleep(200 * time.Millisecond)
+	f.e.landQueued(t)
 	if code := f.carol.do("DELETE", fmt.Sprintf("/api/repos/notes/access/grants/%d", f.e.uid("user_gina")), nil, nil); code != 204 {
 		t.Fatalf("revoke: %d", code)
 	}
@@ -294,7 +305,7 @@ func TestChangeQueuedLandRechecksAccess(t *testing.T) {
 		code, body, _ := reqJSON(context.Background(), gina, "POST", f.base+"/"+pending.ID+"/land", map[string]any{"expectedHead": pending.Head}, nil)
 		queued <- answer{code, body}
 	}()
-	time.Sleep(200 * time.Millisecond)
+	f.e.landQueued(t)
 	if code := f.carol.do("DELETE", fmt.Sprintf("/api/repos/notes/access/grants/%d", f.e.uid("user_gina")), nil, nil); code != 204 {
 		t.Fatalf("revoke again: %d", code)
 	}

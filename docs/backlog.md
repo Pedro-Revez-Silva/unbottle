@@ -590,6 +590,53 @@ the first run (4 min 59 s) and the other packages' in the second (5 min 51 s, wi
 `cli/cmd/unbottle` taking 139 s). The 20-minute limit in `deploy/ci/go-test.sh` is
 headroom, not the fix.
 
+### Go tests that still depend on time
+
+Found while making the Go tests wait for events instead of sleeping (22 November;
+`fix/load-sensitive-go-tests`). Each needs the same treatment: wait for the event,
+or a hook that reports it.
+
+- `TestChangeEventsOnlyReachReaders` waits 2 s for a reader's first change event,
+  then counts the change events heard for 1 s after a land. A reader paused for more
+  than 2 s after connecting fails it; a duplicate event delivered after the second is
+  not counted, so the test passes with it (reproduced by the independent reviewer in
+  rounds 3 to 5). No failure in 20 race runs under CPU pressure at load average about
+  40. Count what each stream hears before a sentinel event instead, as the stream
+  tests in `server/internal/api/waits_test.go` do.
+- `TestRecoveredReviewLandPublishesOnce` counts PR events for 1 s after a recovered
+  land: a duplicate delivered just after the second passes (same reviewer rounds; no
+  failure in 20 race runs under pressure). Same fix.
+- `TestChangeConcurrentSavesSeeEachOthersOverlap` holds the database's write lock
+  (`BEGIN IMMEDIATE`) for a fixed second so two saves contend; a save suspended until
+  the hold ends makes the saves sequential, and the test still passes (reviewer,
+  rounds 4 and 5). It needs a signal that a request is waiting on the write lock.
+- `TestSecretFileMetadataRechecksTheGrantInItsTransaction` waits a fixed 300 ms for
+  two reads to queue behind a held write transaction; reads delayed past it see the
+  revoked grant on their first check and return the expected 404 without exercising
+  the recheck in the transaction (reviewer, rounds 3 to 5). Same signal needed.
+- `TestChangeConcurrentAgents` failed once in the pre-merge gate on 22 November at
+  load average about 18 to 40 with
+  `changes_concurrency_test.go:90: agent agents/a200/out.txt: 500 save: 500 {"error":"internal error"}`
+  after 57 s, and passed on the rerun; it is being changed on another branch.
+- `TestPublicLookupHasItsOwnShortBudget` pins the 500 ms default, sets the budget to
+  20 s and checks each lookup has 10 to 20 s left when its hook runs. It still
+  measures the time left at the hook, so a wrong budget can pass: with the lookup
+  timeout changed to the setting plus 500 ms, a 700 ms pause before the hook
+  brings the time left back inside the window; and a lookup that ignores the
+  setting with a literal 20 s passes because it matches the test's own value
+  (reviewer, round 6). Check the budget against a time recorded before the lookup's
+  context is created, and run it with two different settings.
+- `TestPublishedRecoveryLeavesGitSlotsFree` failed once in another worker's full run
+  under load on 22 November and passed when run alone; that run's failure text was
+  not kept.
+- The CLI's runtime tests choose a free port and then start a server on it, so
+  `TestChangeCLISyncAfterABusyExitReportsTheReplayAndIgnoresItsTake` failed once with
+  "bind: address already in use" when another process took the port in between
+  (another worker's suite run, 22 November), and `TestChangeCLIRoundTripEqualsGit`
+  failed the same way once and passed on the rerun. The Go tests that do this need the
+  kernel-held port reservation the browser tests now use, or a server that binds an
+  ephemeral port and reports it.
+
 ### Browser test duration
 
 The "Frontend build and browser tests" job on GitHub went from 6 min 38 s on
@@ -632,12 +679,6 @@ Non-blocking findings left from the visibility screens (decision of 2026-11-22):
   request but doesn't make its late answer carry the older commit, so it shows the
   reopened dialog's own answer rather than an older one being discarded; the separate
   query key per opening and the abort signal are what discard it.
-- The Go tests that hold the repository's lock while a request waits
-  (`switch_overlap_test.go`, and the grant revoked during a named switch in
-  `publish_preview_test.go`) wait a fixed 500 ms for the request to reach the lock; on a
-  slow enough run the request could be answered before it waits and the test would pass
-  without exercising that order. A hook that reports a waiting request would make them
-  exact.
 
 ### Browser test ports
 

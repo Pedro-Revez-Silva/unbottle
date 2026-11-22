@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -470,32 +469,14 @@ func TestTenantIsolationAcrossSurfaces(t *testing.T) {
 	}
 
 	// SSE: beta's stream never hears about acme's PR or repositories.
-	got := make(chan string, 16)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", e.ts.URL+"/api/events", nil)
-	req.Header.Set("Authorization", "Bearer "+bob.token)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		sc := bufio.NewScanner(resp.Body)
-		for sc.Scan() {
-			if strings.HasPrefix(sc.Text(), "data:") {
-				got <- sc.Text()
-			}
-		}
-	}()
-	time.Sleep(50 * time.Millisecond)
+	got, stop := readEvents(t, bob)
+	defer stop()
 	alice.do("POST", base+"/comments", map[string]any{"body": "another"}, nil)
 	e.srv.Events.Publish(Event{Type: "repos", Tenant: e.tenant("acme")})
 	e.srv.Events.Publish(Event{Type: "repos"})
 	e.srv.Events.Publish(Event{Type: "pr", PR: pr.ID})
-	select {
-	case ev := <-got:
-		t.Fatalf("beta's stream received an acme event: %s", ev)
-	case <-time.After(300 * time.Millisecond):
+	if heard := e.heardBefore(t, "beta", got)[0]; len(heard) > 0 {
+		t.Fatalf("beta's stream received acme events: %v", heard)
 	}
 }
 

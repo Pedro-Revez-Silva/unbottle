@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -491,36 +491,18 @@ func TestSecretFilesAreMentionedNowhereElse(t *testing.T) {
 	if code, body := f.carol.raw("PUT", "/api/repos/notes/access/visibility", map[string]string{"visibility": "workspace", "confirm": "notes"}); code != 204 {
 		t.Fatalf("visibility: %d %v", code, body)
 	}
-	streams := map[string]chan string{}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	for name, c := range map[string]client{"writer": f.walt, "reader": f.rita, "member": f.dan, "administrator": f.carol} {
-		got := make(chan string, 64)
-		streams[name] = got
-		req, _ := http.NewRequestWithContext(ctx, "GET", f.e.ts.URL+"/api/events", nil)
-		req.Header.Set("Authorization", "Bearer "+c.token)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		go func() {
-			sc := bufio.NewScanner(resp.Body)
-			for sc.Scan() {
-				if strings.HasPrefix(sc.Text(), "data:") {
-					got <- sc.Text()
-				}
-			}
-		}()
+	names := []string{"writer", "reader", "member", "administrator"}
+	var streams []<-chan string
+	for _, c := range []client{f.walt, f.rita, f.dan, f.carol} {
+		got, stop := readEvents(t, c)
+		defer stop()
+		streams = append(streams, got)
 	}
-	time.Sleep(50 * time.Millisecond)
 	f.seed()
 	f.walt.secretDo("DELETE", secretURL("notes", "/secret-file", f.keyPath, 0), nil)
-	time.Sleep(300 * time.Millisecond)
-	for name, got := range streams {
-		select {
-		case ev := <-got:
-			t.Errorf("the %s's event stream heard %s while secret files were written", name, ev)
-		default:
+	for i, heard := range f.e.heardBefore(t, "acme", streams...) {
+		if len(heard) > 0 {
+			t.Errorf("the %s's event stream heard %v while secret files were written", names[i], heard)
 		}
 	}
 	var ch changeT
@@ -741,13 +723,24 @@ func TestSecretFileWritesAndReadsRecheckTheGrant(t *testing.T) {
 	f.seed()
 	pr, pw := io.Pipe()
 	done := make(chan secretAnswer, 1)
+	afterContinue := &http.Client{Transport: &http.Transport{ExpectContinueTimeout: hangGuard}}
+	defer afterContinue.CloseIdleConnections()
+	reading := make(chan struct{})
+	trace := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{Got100Continue: func() { close(reading) }})
 	go func() {
-		req, _ := http.NewRequest("PUT", f.e.ts.URL+secretURL("notes", "/secret-file", f.envPath, 0), pr)
+		req, _ := http.NewRequestWithContext(trace, "PUT", f.e.ts.URL+secretURL("notes", "/secret-file", f.envPath, 0), pr)
 		req.Header.Set("Authorization", "Bearer "+f.walt.token)
-		done <- sendSecret(t, http.DefaultClient, req)
+		req.Header.Set("Expect", "100-continue")
+		done <- sendSecret(t, afterContinue, req)
 	}()
-	pw.Write([]byte("SYNTHETIC_LATE=sv-"))
-	time.Sleep(100 * time.Millisecond)
+	if _, err := pw.Write([]byte("SYNTHETIC_LATE=sv-")); err != nil {
+		t.Fatalf("the server answered before it read the upload: %v %+v", err, <-done)
+	}
+	select {
+	case <-reading:
+	default:
+		t.Fatal("the upload was sent without the server's 100 Continue, so the handler may not have been reading it")
+	}
 	if code := f.carol.do("PUT", fmt.Sprintf("/api/repos/notes/access/grants/%d", f.e.uid("user_walt")), map[string]string{"permission": "read"}, nil); code != 204 {
 		t.Fatalf("demote: %d", code)
 	}
