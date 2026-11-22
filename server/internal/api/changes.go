@@ -230,6 +230,7 @@ type changeStatus struct {
 	OverlapsTruncated  bool            `json:"overlapsTruncated"`
 	Landable           bool            `json:"landable"`
 	Blockers           []string        `json:"blockers"`
+	RequiredChecks     []requiredCheck `json:"requiredChecks,omitempty"`
 }
 
 type changeOut struct {
@@ -338,7 +339,10 @@ func (s *Server) mergeStatus(ctx context.Context, st *changes.Store, repo Repo, 
 	if err != nil {
 		return nil, err
 	}
-	return out, s.applyReviewBlockers(ctx, st, repo, ch, rules, out)
+	if err := s.applyReviewBlockers(ctx, st, repo, ch, rules, out); err != nil {
+		return nil, err
+	}
+	return out, s.applyCheckBlockers(ctx, st, repo, ch, rules, out)
 }
 
 func (s *Server) tipOf(ctx context.Context, st *changes.Store, target string) (branchTip, error) {

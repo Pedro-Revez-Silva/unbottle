@@ -560,6 +560,9 @@ func prStatus(args []string) error {
 		Blockers   []string `json:"blockers"`
 		CanMerge   bool     `json:"canMerge"`
 		Unresolved int      `json:"unresolved"`
+		Native     *struct {
+			RequiredChecks []requiredCheckIn `json:"requiredChecks"`
+		} `json:"native"`
 	}
 	if err := call("GET", "/api/prs/"+id+"/status", nil, &st); err != nil {
 		return err
@@ -583,6 +586,12 @@ func prStatus(args []string) error {
 				res = c.Status
 			}
 			fmt.Printf("  %-30s %-12s %s\n", c.Name, res, c.URL)
+		}
+	}
+	if st.Native != nil && len(st.Native.RequiredChecks) > 0 {
+		fmt.Println("Required checks:")
+		for _, c := range st.Native.RequiredChecks {
+			fmt.Printf("  %s\n", requiredCheckLine(c))
 		}
 	}
 	fmt.Printf("Unresolved threads: %d\n", st.Unresolved)

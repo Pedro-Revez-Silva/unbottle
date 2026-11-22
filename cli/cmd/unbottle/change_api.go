@@ -211,16 +211,33 @@ type chOverlap struct {
 }
 
 type chStatus struct {
-	Tip                string      `json:"tip"`
-	TargetExists       bool        `json:"targetExists"`
-	UpToDate           bool        `json:"upToDate"`
-	Mergeable          bool        `json:"mergeable"`
-	Conflicts          []string    `json:"conflicts"`
-	ConflictsTruncated bool        `json:"conflictsTruncated"`
-	Overlaps           []chOverlap `json:"overlaps"`
-	OverlapsTruncated  bool        `json:"overlapsTruncated"`
-	Landable           bool        `json:"landable"`
-	Blockers           []string    `json:"blockers"`
+	Tip                string            `json:"tip"`
+	TargetExists       bool              `json:"targetExists"`
+	UpToDate           bool              `json:"upToDate"`
+	Mergeable          bool              `json:"mergeable"`
+	Conflicts          []string          `json:"conflicts"`
+	ConflictsTruncated bool              `json:"conflictsTruncated"`
+	Overlaps           []chOverlap       `json:"overlaps"`
+	OverlapsTruncated  bool              `json:"overlapsTruncated"`
+	Landable           bool              `json:"landable"`
+	Blockers           []string          `json:"blockers"`
+	RequiredChecks     []requiredCheckIn `json:"requiredChecks"`
+}
+
+type requiredCheckIn struct {
+	Name   string `json:"name"`
+	State  string `json:"state"`
+	Commit string `json:"commit"`
+}
+
+func requiredCheckLine(c requiredCheckIn) string {
+	switch c.State {
+	case "missing":
+		return c.Name + ": not reported on this commit"
+	case "passed_earlier":
+		return c.Name + ": passed only on an earlier commit (" + short(c.Commit) + "); report it on this one"
+	}
+	return c.Name + ": " + c.State
 }
 
 type chChange struct {

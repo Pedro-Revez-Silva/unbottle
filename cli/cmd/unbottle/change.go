@@ -174,6 +174,9 @@ func describeStatus(w io.Writer, ch *chChange) {
 		parts = append(parts, "not landable ("+strings.Join(s.Blockers, ", ")+")")
 	}
 	fmt.Fprintf(w, "server: %s\n", strings.Join(parts, "; "))
+	for _, c := range s.RequiredChecks {
+		fmt.Fprintf(w, "  required check %s\n", requiredCheckLine(c))
+	}
 	for _, o := range s.Overlaps {
 		fmt.Fprintf(w, "  overlaps %s %q by %s on %s\n", o.Change, o.Title, o.Owner.Name, strings.Join(o.Paths, ", "))
 	}

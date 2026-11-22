@@ -34,9 +34,10 @@ type repoDetail struct {
 		Enabled bool    `json:"enabled"`
 	} `json:"clone"`
 	Protections []struct {
-		Pattern            string `json:"pattern"`
-		RequirePullRequest bool   `json:"requirePullRequest"`
-		RequiredApprovals  int    `json:"requiredApprovals"`
+		Pattern            string   `json:"pattern"`
+		RequirePullRequest bool     `json:"requirePullRequest"`
+		RequiredApprovals  int      `json:"requiredApprovals"`
+		RequiredChecks     []string `json:"requiredChecks"`
 	} `json:"protections"`
 }
 
@@ -96,6 +97,9 @@ func repoInfo(args []string) error {
 		req := ""
 		if p.RequirePullRequest {
 			req = fmt.Sprintf(", pull requests with %d approval(s)", p.RequiredApprovals)
+		}
+		if len(p.RequiredChecks) > 0 {
+			req += ", checks " + strings.Join(p.RequiredChecks, ", ") + " passed"
 		}
 		fmt.Printf("Protected: %s%s\n", p.Pattern, req)
 	}

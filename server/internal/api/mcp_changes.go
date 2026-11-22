@@ -191,7 +191,7 @@ func (s *Server) addChangeMCPTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "get_change",
 		Description: "Get a change with its status computed now: whether it merges cleanly onto the target branch's tip (with the conflicting paths when not), " +
-			"which other open changes touched the same paths, and whether it can land.",
+			"which other open changes touched the same paths, and whether it can land, with each check the target branch requires and its state.",
 		Annotations: ro,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in changeArgs) (*mcp.CallToolResult, any, error) {
 		return s.changeTool(ctx, http.MethodGet, s.getChange, in.Repo, in.Change, nil, nil)
@@ -246,7 +246,9 @@ func (s *Server) addChangeMCPTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "land_change",
 		Description: "Land a change on its target branch as one commit whose parent is the branch tip. Lands on a branch run one at a time on the server; you never retry. " +
-			"A conflict answers the paths and leaves the change open; sync it and land again.",
+			"A conflict answers the paths and leaves the change open; sync it and land again. " +
+			"A branch whose protection requires checks answers checks_required with each required check and its state for the change's head (missing, running, failed, neutral, skipped, passed_earlier): " +
+			"report each one as passed on that head with report_check, or on its review's revision when it has one, and land again.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in landChangeArgs) (*mcp.CallToolResult, any, error) {
 		return s.changeTool(ctx, http.MethodPost, s.landChange, in.Repo, in.Change, nil, map[string]any{"expectedHead": in.ExpectedHead})
 	})

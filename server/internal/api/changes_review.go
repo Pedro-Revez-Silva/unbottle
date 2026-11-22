@@ -346,7 +346,7 @@ func (s *Server) landGate(ctx context.Context, q execer, st *changes.Store, repo
 			return nil, errReason(409, "protected_branch", map[string]any{"rule": rule.Pattern},
 				"%s is protected (%s): it needs a reviewed pull request; request a review of %s first", ch.Target, rule.Pattern, ch.ID)
 		}
-		return nil, nil
+		return nil, s.landRequiredChecks(ctx, q, st, repo, ch, rules, nil)
 	}
 	matches, err := reviewMatches(ctx, st, r, ch)
 	if err != nil {
@@ -362,7 +362,74 @@ func (s *Server) landGate(ctx context.Context, q execer, st *changes.Store, repo
 		return nil, errReason(409, "review_not_ready", map[string]any{"pr": r.PR, "blockers": blockers},
 			"PR %d can't land %s yet: %s", r.PR, ch.ID, blockers[0])
 	}
+	if err := s.landRequiredChecks(ctx, q, st, repo, ch, rules, &r); err != nil {
+		return nil, err
+	}
 	return &r, nil
+}
+
+func (s *Server) landRequiredChecks(ctx context.Context, q execer, st *changes.Store, repo Repo, ch changeRow, rules []protection, reviewed *changeReview) error {
+	rule := matchProtection(rules, ch.Target)
+	if rule == nil || len(rule.RequiredChecks) == 0 {
+		return nil
+	}
+	list, err := requiredChecksOn(ctx, q, repo.ID, rule.RequiredChecks, s.changeCheckSubject(st, ch, reviewed))
+	if err != nil {
+		return err
+	}
+	if unmet := unmetChecks(list); len(unmet) > 0 {
+		return errReason(409, "checks_required", map[string]any{"rule": rule.Pattern, "commit": ch.Head, "requiredChecks": list},
+			"%s is protected (%s): %s", ch.Target, rule.Pattern, requiredChecksMessage(ch.Head, unmet))
+	}
+	return nil
+}
+
+func (s *Server) changeCheckSubject(st *changes.Store, ch changeRow, reviewed *changeReview) checkSubject {
+	content := []string{ch.Head}
+	if reviewed != nil {
+		content = append(content, reviewed.HeadSHA)
+	}
+	return checkSubject{content: content, history: func(ctx context.Context, q execer) ([]string, error) {
+		heads, err := s.changeHeadsNewestFirst(ctx, st, ch)
+		if err != nil || reviewed == nil {
+			return heads, err
+		}
+		revisions, err := prRevisionsNewestFirst(ctx, q, PR{ID: reviewed.PR, HeadSHA: reviewed.HeadSHA})
+		return append(heads, revisions...), err
+	}}
+}
+
+func (s *Server) matchingReview(ctx context.Context, q execer, st *changes.Store, ch changeRow) (*changeReview, error) {
+	r, found, err := loadChangeReview(ctx, q, ch.ID)
+	if err != nil || !found || r.State != "open" {
+		return nil, err
+	}
+	matches, err := reviewMatches(ctx, st, r, ch)
+	if err != nil || !matches {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (s *Server) applyCheckBlockers(ctx context.Context, st *changes.Store, repo Repo, ch changeRow, rules []protection, out *changeStatus) error {
+	rule := matchProtection(rules, ch.Target)
+	if rule == nil || len(rule.RequiredChecks) == 0 {
+		return nil
+	}
+	reviewed, err := s.matchingReview(ctx, s.DB, st, ch)
+	if err != nil {
+		return err
+	}
+	list, err := requiredChecksOn(ctx, s.DB, repo.ID, rule.RequiredChecks, s.changeCheckSubject(st, ch, reviewed))
+	if err != nil {
+		return err
+	}
+	out.RequiredChecks = list
+	if len(unmetChecks(list)) > 0 {
+		out.Blockers = append(out.Blockers, "checks_required")
+	}
+	out.Landable = len(out.Blockers) == 0
+	return nil
 }
 
 func (s *Server) reviewBlockers(ctx context.Context, q execer, repo Repo, r changeReview, rules []protection, target string) ([]string, error) {
@@ -471,6 +538,7 @@ func (s *Server) applyReviewBlockers(ctx context.Context, st *changes.Store, rep
 			out.Blockers = append(out.Blockers, "review_outdated")
 		case hasReason(err, "review_not_ready"):
 			out.Blockers = append(out.Blockers, "review_not_ready")
+		case hasReason(err, "checks_required"):
 		default:
 			return err
 		}
@@ -513,6 +581,8 @@ func (s *Server) changeReviewStatus(ctx context.Context, p PR, repo Repo, ns *na
 		}
 		if !matches {
 			block("change %s has %d newer save(s) or sync(s) than this revision; update the review", ch.ID, max(ch.Saves-r.Saves, 0))
+		} else if err := ns.applyRequiredChecks(ctx, s.DB, repo, s.changeCheckSubject(st, ch, &r)); err != nil {
+			return err
 		}
 	}
 	ns.CanMerge = len(ns.Blockers) == 0 && len(ns.Methods) > 0

@@ -30,25 +30,31 @@ import (
 // one committed later waits for it.
 
 type protection struct {
-	ID                      int64  `json:"id"`
-	Pattern                 string `json:"pattern"`
-	RequirePullRequest      bool   `json:"requirePullRequest"`
-	RequiredApprovals       int    `json:"requiredApprovals"`
-	BlockOnChangesRequested bool   `json:"blockOnChangesRequested"`
-	RequireResolvedThreads  bool   `json:"requireResolvedThreads"`
-	AllowForcePush          bool   `json:"allowForcePush"`
-	AllowDeletion           bool   `json:"allowDeletion"`
-	CreatedBy               int64  `json:"createdBy"`
-	UpdatedBy               int64  `json:"updatedBy"`
-	UpdatedAt               string `json:"updatedAt"`
+	ID                      int64    `json:"id"`
+	Pattern                 string   `json:"pattern"`
+	RequirePullRequest      bool     `json:"requirePullRequest"`
+	RequiredApprovals       int      `json:"requiredApprovals"`
+	BlockOnChangesRequested bool     `json:"blockOnChangesRequested"`
+	RequireResolvedThreads  bool     `json:"requireResolvedThreads"`
+	AllowForcePush          bool     `json:"allowForcePush"`
+	AllowDeletion           bool     `json:"allowDeletion"`
+	RequiredChecks          []string `json:"requiredChecks"`
+	CreatedBy               int64    `json:"createdBy"`
+	UpdatedBy               int64    `json:"updatedBy"`
+	UpdatedAt               string   `json:"updatedAt"`
 }
 
-const protectionCols = `id, pattern, require_pull_request, required_approvals, block_on_changes_requested, require_resolved_threads, allow_force_push, allow_deletion, created_by, updated_by, updated_at`
+const protectionCols = `id, pattern, require_pull_request, required_approvals, block_on_changes_requested, require_resolved_threads, allow_force_push, allow_deletion, required_checks, created_by, updated_by, updated_at`
 
 func scanProtection(sc interface{ Scan(...any) error }) (protection, error) {
 	var p protection
-	err := sc.Scan(&p.ID, &p.Pattern, &p.RequirePullRequest, &p.RequiredApprovals, &p.BlockOnChangesRequested, &p.RequireResolvedThreads,
-		&p.AllowForcePush, &p.AllowDeletion, &p.CreatedBy, &p.UpdatedBy, &p.UpdatedAt)
+	var checks string
+	if err := sc.Scan(&p.ID, &p.Pattern, &p.RequirePullRequest, &p.RequiredApprovals, &p.BlockOnChangesRequested, &p.RequireResolvedThreads,
+		&p.AllowForcePush, &p.AllowDeletion, &checks, &p.CreatedBy, &p.UpdatedBy, &p.UpdatedAt); err != nil {
+		return p, err
+	}
+	var err error
+	p.RequiredChecks, err = decodeRequiredChecks(checks)
 	return p, err
 }
 
@@ -116,6 +122,7 @@ type refOutcome struct {
 	Reason string `json:"reason,omitempty"` // "" = applied
 	Msg    string `json:"message,omitempty"`
 	rule   *protection
+	checks []requiredCheck
 }
 
 type refWrite struct {
@@ -136,6 +143,7 @@ type refWrite struct {
 	// in place means the update happened or its outcome is unknown.
 	Claim   func() error
 	Release func()
+	Checks  *checkSubject
 }
 
 var errRefusedWrite = errors.New("ref write refused")
@@ -311,6 +319,9 @@ func (s *Server) applyRefChanges(ctx context.Context, repo Repo, m *gitx.Mirror,
 	if err != nil {
 		return nil, err
 	}
+	if err := s.changeStage(ctx, "ref-write"); err != nil {
+		return nil, err
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -357,6 +368,20 @@ func (s *Server) applyRefChanges(ctx context.Context, repo Repo, m *gitx.Mirror,
 			out[i].Reason, out[i].Msg = "protected_branch", fmt.Sprintf("%s is protected (%s) against force pushes", short, rule.Pattern)
 		case !ff[i] && rule == nil && !w.AllowNonFF:
 			out[i].Reason, out[i].Msg = "non_fast_forward", fmt.Sprintf("%s would lose commits (not a fast-forward); use force=1 to replace it", short)
+		}
+		if out[i].Reason == "" && c.New != gitx.NullOID && rule != nil && len(rule.RequiredChecks) > 0 {
+			subject := checkSubject{content: []string{c.New}}
+			if w.Checks != nil {
+				subject = *w.Checks
+			}
+			list, err := requiredChecksOn(ctx, tx, repo.ID, rule.RequiredChecks, subject)
+			if err != nil {
+				return nil, err
+			}
+			out[i].checks = list
+			if unmet := unmetChecks(list); len(unmet) > 0 {
+				out[i].Reason, out[i].Msg = "checks_required", fmt.Sprintf("%s is protected (%s): %s", short, rule.Pattern, requiredChecksMessage(subject.content[0], unmet))
+			}
 		}
 	}
 	var accepted []gitx.RefUpdate
@@ -530,14 +555,18 @@ func (s *Server) afterRefsChanged(repo Repo, applied []gitx.RefUpdate) {
 
 // refusal turns refused ref outcomes into one API error.
 func refusal(out []refOutcome) error {
-	var refs []map[string]string
+	var refs []map[string]any
 	first := refOutcome{}
 	for _, o := range out {
 		if o.Reason != "" && o.Reason != "atomic" {
 			if first.Reason == "" {
 				first = o
 			}
-			refs = append(refs, map[string]string{"ref": o.Ref, "branch": strings.TrimPrefix(o.Ref, "refs/heads/"), "reason": o.Reason, "message": o.Msg})
+			ref := map[string]any{"ref": o.Ref, "branch": strings.TrimPrefix(o.Ref, "refs/heads/"), "reason": o.Reason, "message": o.Msg}
+			if o.checks != nil {
+				ref["requiredChecks"] = o.checks
+			}
+			refs = append(refs, ref)
 		}
 	}
 	if first.Reason == "" {
@@ -553,6 +582,9 @@ func refusal(out []refOutcome) error {
 	extra := map[string]any{"refs": refs}
 	if first.rule != nil {
 		extra["rule"] = first.rule.Pattern
+	}
+	if first.checks != nil {
+		extra["requiredChecks"] = first.checks
 	}
 	return errReason(code, first.Reason, extra, "%s", first.Msg)
 }
@@ -731,13 +763,14 @@ func (s *Server) deleteBranch(w http.ResponseWriter, r *http.Request) error {
 // --- Branch protection ---
 
 type protectionIn struct {
-	Pattern                 string `json:"pattern"`
-	RequirePullRequest      *bool  `json:"requirePullRequest"`
-	RequiredApprovals       int    `json:"requiredApprovals"`
-	BlockOnChangesRequested *bool  `json:"blockOnChangesRequested"`
-	RequireResolvedThreads  bool   `json:"requireResolvedThreads"`
-	AllowForcePush          bool   `json:"allowForcePush"`
-	AllowDeletion           bool   `json:"allowDeletion"`
+	Pattern                 string    `json:"pattern"`
+	RequirePullRequest      *bool     `json:"requirePullRequest"`
+	RequiredApprovals       int       `json:"requiredApprovals"`
+	BlockOnChangesRequested *bool     `json:"blockOnChangesRequested"`
+	RequireResolvedThreads  bool      `json:"requireResolvedThreads"`
+	AllowForcePush          bool      `json:"allowForcePush"`
+	AllowDeletion           bool      `json:"allowDeletion"`
+	RequiredChecks          *[]string `json:"requiredChecks"`
 }
 
 func (in protectionIn) validate(ctx context.Context) error {
@@ -754,7 +787,17 @@ func (in protectionIn) validate(ctx context.Context) error {
 	if in.RequiredApprovals < 0 || in.RequiredApprovals > 10 {
 		return errReason(400, "invalid_input", nil, "requiredApprovals must be 0 to 10")
 	}
+	if in.RequiredChecks != nil {
+		return validRequiredChecks(*in.RequiredChecks)
+	}
 	return nil
+}
+
+func (in protectionIn) checksOr(kept []string) string {
+	if in.RequiredChecks == nil {
+		return encodeRequiredChecks(kept)
+	}
+	return encodeRequiredChecks(*in.RequiredChecks)
 }
 
 func boolOr(b *bool, def bool) bool {
@@ -815,9 +858,9 @@ func (s *Server) createProtection(w http.ResponseWriter, r *http.Request) error 
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `INSERT INTO branch_protections(tenant_id, repo_id, pattern, require_pull_request, required_approvals, block_on_changes_requested,
-		require_resolved_threads, allow_force_push, allow_deletion, created_by, updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		require_resolved_threads, allow_force_push, allow_deletion, required_checks, created_by, updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
 		repo.TenantID, repo.ID, in.Pattern, boolOr(in.RequirePullRequest, true), in.RequiredApprovals, boolOr(in.BlockOnChangesRequested, true),
-		in.RequireResolvedThreads, in.AllowForcePush, in.AllowDeletion, uid, uid)
+		in.RequireResolvedThreads, in.AllowForcePush, in.AllowDeletion, in.checksOr(nil), uid, uid)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return errReason(409, "exists", nil, "a rule for %q already exists", in.Pattern)
@@ -864,9 +907,9 @@ func (s *Server) updateProtection(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE branch_protections SET pattern=?, require_pull_request=?, required_approvals=?, block_on_changes_requested=?,
-		require_resolved_threads=?, allow_force_push=?, allow_deletion=?, updated_by=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`,
+		require_resolved_threads=?, allow_force_push=?, allow_deletion=?, required_checks=?, updated_by=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`,
 		in.Pattern, boolOr(in.RequirePullRequest, true), in.RequiredApprovals, boolOr(in.BlockOnChangesRequested, true),
-		in.RequireResolvedThreads, in.AllowForcePush, in.AllowDeletion, userIDOf(ctx), pid); err != nil {
+		in.RequireResolvedThreads, in.AllowForcePush, in.AllowDeletion, in.checksOr(before.RequiredChecks), userIDOf(ctx), pid); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return errReason(409, "exists", nil, "a rule for %q already exists", in.Pattern)
 		}
