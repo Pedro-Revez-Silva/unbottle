@@ -281,12 +281,21 @@ func TestPRListsAndInboxCarryTheTextRevision(t *testing.T) {
 	}
 }
 
+func textOfPRAt(t *testing.T, c client, id int64) textOfPR {
+	t.Helper()
+	var p textOfPR
+	if code := c.do("GET", fmt.Sprintf("/api/prs/%d", id), nil, &p); code != 200 {
+		t.Fatalf("PR %d: %d", id, code)
+	}
+	return p
+}
+
 func TestPRTextRevisionCountsAChangeReviewRewritingItsText(t *testing.T) {
 	f := newChangeFixture(t)
 	ch := f.create(f.dan, "Reviewed change")
 	ch = f.mustSave(f.dan, ch.ID, ch.Head, put("a.txt", "one\n"))
 	first := f.mustReview(f.dan, ch.ID, ch.Head, 201)
-	if p := f.pr(f.dan, first.PR); p.Title != "Reviewed change" || p.TextRevision != 1 {
+	if p := textOfPRAt(t, f.dan, first.PR); p.Title != "Reviewed change" || p.TextRevision != 1 {
 		t.Fatalf("a new review PR: %q at revision %d", p.Title, p.TextRevision)
 	}
 	if a := patchText(f.dan, fmt.Sprintf("/api/prs/%d", first.PR), map[string]any{"title": "Retitled on the review page", "expectedTextRevision": 1}); a.code != 200 || a.body["committedTextRevision"].(float64) != 2 {
@@ -296,7 +305,7 @@ func TestPRTextRevisionCountsAChangeReviewRewritingItsText(t *testing.T) {
 		t.Fatalf("close the review: %d", code)
 	}
 	again := f.mustReview(f.dan, ch.ID, ch.Head, 200)
-	if p := f.pr(f.dan, again.PR); again.PR != first.PR || p.Title != "Reviewed change" || p.TextRevision != 3 {
+	if p := textOfPRAt(t, f.dan, again.PR); again.PR != first.PR || p.Title != "Reviewed change" || p.TextRevision != 3 {
 		t.Fatalf("asking again rewrote the text: PR %d %q at revision %d", again.PR, p.Title, p.TextRevision)
 	}
 	stale := patchText(f.dan, fmt.Sprintf("/api/prs/%d", first.PR), map[string]any{"title": "Based on the retitled text", "expectedTextRevision": 2})
@@ -390,5 +399,66 @@ func TestPRTitleEditMirrorsToGitHubWhenAnotherWritersSameEditWasDiscarded(t *tes
 	t.Logf("new text jobs: %d, GitHub title: %q, Unbottle title after pull: %q", jobCount, remote, local.Title)
 	if jobCount != 1 || remote != title || local.Title != title {
 		t.Fatal("the first request's acknowledged title was not mirrored and did not survive the pull")
+	}
+}
+
+func TestPRTextEditMirrorsOnlyTheFieldsItChangedFromWhatItLoaded(t *testing.T) {
+	f := newSyncFixture(t)
+	const title = "Shared desired title"
+	const bodyFromB = "B's newer description"
+	reader := &bodyHeldOnFirstRead{
+		Reader:  strings.NewReader(fmt.Sprintf(`{"title":%q,"body":%q}`, title, f.pr.Body)),
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(reader.release) }) }
+	defer release()
+
+	target := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPatch, f.base, reader)
+	req.Header.Set("Authorization", "Bearer "+f.author.token)
+	routes := f.srv.Routes()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		routes.ServeHTTP(target, req)
+	}()
+
+	select {
+	case <-reader.entered:
+	case <-done:
+		t.Fatalf("writer A returned before reading its body: %d %s", target.Code, target.Body)
+	case <-time.After(5 * time.Second):
+		t.Fatal("writer A did not reach the decoder")
+	}
+	if status := f.rev.do(http.MethodPatch, f.base, map[string]any{"title": title, "body": bodyFromB}, nil); status != http.StatusOK {
+		t.Fatalf("writer B returned %d", status)
+	}
+	drainAll(t, f.srv)
+	jobID, _, _, _, _ := f.job(fmt.Sprintf("pr:%d", f.pr.ID))
+	bBody := fmt.Sprint(f.fake.PR(1)["body"])
+	if !strings.Contains(bBody, bodyFromB) {
+		t.Fatalf("writer B's description did not reach GitHub: %q", bBody)
+	}
+
+	release()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("writer A did not finish")
+	}
+	if target.Code != http.StatusOK {
+		t.Fatalf("writer A returned %d %s", target.Code, target.Body)
+	}
+	var payload string
+	if err := f.srv.DB.QueryRow("SELECT payload FROM sync_jobs WHERE kind='pr.text' AND id>?", jobID).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	drainAll(t, f.srv)
+	githubRetainedB := strings.Contains(fmt.Sprint(f.fake.PR(1)["body"]), bodyFromB)
+	t.Logf("A's payload: %s. Github retained B's description: %t", payload, githubRetainedB)
+	if payload != fmt.Sprintf(`{"title":%q}`, title) || !githubRetainedB {
+		t.Fatal("writer A changed the GitHub body that main preserves")
 	}
 }

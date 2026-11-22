@@ -546,18 +546,27 @@ from an older version can replace newer text, as before. The next change makes
 the web editor send the revision it opened on and show the current text on a
 409; add the revision to the CLI and MCP tools when they edit PR text.
 
-### Text arriving from GitHub over a newer save
+### A title arriving from GitHub over a newer save
 
-Text arriving from GitHub (a pull, a webhook or the CI media lookup, all through
-`upsertGitHubPR`) is applied without checking whether Unbottle's text moved since
-GitHub's copy was read, so a delayed read or delivery can put older text back
-over a newer save. The replacement raises the text revision, so an editor that
-sends the revision is told its copy is stale rather than overwriting silently.
-Direction: apply inbound text only when the local text revision is still the one
-read before the fetch began, and decide webhooks by GitHub's `updated_at`. Start
+A title arriving from GitHub (a pull, a webhook or the CI media lookup, all
+through `upsertGitHubPR`; after a PR is created GitHub's copy updates only its
+title) is applied without checking whether Unbottle's text moved since GitHub's
+copy was read, so a delayed read or delivery can put an older title back over a
+newer save. The replacement raises the text revision, so an editor that sends
+the revision is told its copy is stale rather than overwriting silently.
+Direction: apply an inbound title only when the local text revision is still the
+one read before the fetch began, and decide webhooks by GitHub's `updated_at`. Start
 from the review's reproduction, `TestReviewDelayedGitHubReadShouldPreserveSavedTitle`
 in `local test-reports archive`,
 which holds a pull's GitHub answer while a title is saved and mirrored.
+
+### A PR text edit that puts back what it loaded is not mirrored
+
+`PATCH /api/prs/{id}` queues the GitHub copy of a title or description only when
+the requested value differs from the text the request first loaded. A request
+that puts back the value it loaded, over a concurrent change, is stored but not
+mirrored, so Unbottle and GitHub disagree until the next edit of that field. This
+predates the text revision.
 
 ### Go test duration
 

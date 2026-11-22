@@ -429,10 +429,10 @@ func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) error {
 	queued := false
 	if s.mirrored(ctx, tx, p, repo) {
 		var title *string
-		if in.Title != nil && (*in.Title != seen.Title || *in.Title != before.Title) {
+		if in.Title != nil && *in.Title != seen.Title {
 			title = &after.Title
 		}
-		bodyMoves := in.Body != nil && (*in.Body != seen.Body || *in.Body != before.Body)
+		bodyMoves := in.Body != nil && *in.Body != seen.Body
 		if title != nil || bodyMoves {
 			if err := queueText(ctx, tx, p.ID, userOf(ctx), userIDOf(ctx), title, bodyMoves); err != nil {
 				return err
