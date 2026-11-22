@@ -98,7 +98,7 @@ export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard
         <div className="overview-form">
           <input className="title-input" aria-label="Title" autoFocus value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
           <textarea rows={12} aria-label="Description (Markdown)" value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
-          {conflict && <ChangedWhileEditing current={conflict} onReplace={() => replaceCurrent(draft, conflict)} disabled={save.isPending} />}
+          {conflict && <ChangedWhileEditing current={conflict} onReplace={() => replaceCurrent(draft, conflict)} disabled={save.isPending || !draft.title.trim()} />}
           <div className="row-end">
             {save.error && !conflict && (
               <span className="field-error spacer-right" role="alert">

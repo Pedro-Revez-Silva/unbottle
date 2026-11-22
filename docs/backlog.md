@@ -552,8 +552,10 @@ do not establish browser performance.
 
 `PATCH /api/prs/{id}` refuses a title or description edit made from an older
 revision when the client sends `expectedTextRevision`. The web editor sends it.
-The CLI and the MCP tools don't edit PR text today; add the revision to them
-when they do, or an edit made from an older version can replace newer text.
+The CLI and the MCP tools have no PR text edit of their own; MCP's
+`request_change_review` asked again rewrites a review PR's text from its change,
+which raises the revision. Add the revision to any client that edits PR text, or
+an edit made from an older version can replace newer text.
 
 ### A title arriving from GitHub over a newer save
 
@@ -576,7 +578,8 @@ the requested value differs from the text the request first loaded. A request
 that puts back the value it loaded, over a concurrent change, is stored but not
 mirrored, so Unbottle and GitHub disagree until something resends that field
 (its next edit, or for the description also a walkthrough outline save, which
-resends the PR body). This predates the text revision.
+resends the PR body) or, for the title, a read from GitHub brings GitHub's title
+back. This predates the text revision.
 
 ### Go test duration
 
