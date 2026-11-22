@@ -242,6 +242,15 @@ Acceptance: capture initial load, diff navigation and memory use with and withou
 media, and compare any optimization to the same fixture. Parser benchmarks alone
 do not establish browser performance.
 
+### Go test duration
+
+The `server/internal/api` package's race run (`go test -race ./server/internal/api/`
+from the repository root) took 485 s on `6098eef` on a 24-thread workstation at
+load average 12 to 16, and on a busier machine it twice reached `go test`'s
+ten-minute default per package (600 s, no test failing); the whole Go job took
+9 min 32 s on GitHub. The 20-minute limit in `deploy/ci/go.Dockerfile` is
+headroom, not the fix: make the package faster or split it.
+
 ## P3: evaluate after the pilot
 
 - Optional external permission providers beyond GitHub inheritance and native grants.

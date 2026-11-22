@@ -99,7 +99,7 @@ For frontend development, run `bun run dev` in `web/` (it proxies `/api` and `/m
 
 ## Tests and CI
 
-`go test ./...` runs the backend suite. In `web/`, run `bun install --frozen-lockfile`,
+`go test -timeout 20m ./...` runs the backend suite. In `web/`, run `bun install --frozen-lockfile`,
 `bun run test:unit` for browser identity and live-update races, `bunx playwright install chromium`,
 then `bun run test:e2e` to build the frontend
 and exercise the core review flows in Chromium. Each browser test starts isolated
