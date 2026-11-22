@@ -141,14 +141,22 @@ PUT /api/repos/notes/access/visibility
 → 204
 ```
 
-- `visibility` is `private` or `workspace` (otherwise `400`). `confirm` must be the
-  repository name (`400`), as for the authority switch.
-- `409` when the repository already has that visibility, or for `workspace` when it isn't
-  hosted by Unbottle with Unbottle permissions.
-- To `workspace` publishes the default branch at its current commit if it exists, and
-  nothing else. To `private` removes every publication and the published copy.
-- Audited as `repo.visibility_changed`: `{"from":"private","to":"workspace","published":["main"]}`
-  or `{"from":"workspace","to":"private","withdrawn":2}`.
+- `visibility` is `private`, `workspace` or, when [public repositories](#public-repositories)
+  are on, `public` (otherwise `400`; `public` while they are off is
+  `400 {"reason":"public_repos_disabled"}`). `confirm` must be the repository name (`400`),
+  as for the authority switch.
+- `409` when the repository already has that visibility, or for `workspace` or `public`
+  when it isn't hosted by Unbottle with Unbottle permissions.
+- Before switching a repository to `public`: the authors' and committers' names and email
+  addresses in every published commit become readable by anyone (see
+  [public repositories](#public-repositories)).
+- From `private` to `workspace` or `public` publishes the default branch at its current
+  commit if it exists, and nothing else. Between `workspace` and `public` the publications
+  and the published copy stay as they are; only the audience changes. To `private` removes
+  every publication and the published copy. A repository can be switched from `public`
+  to `workspace` or `private` while `UNBOTTLE_PUBLIC_REPOS` is off.
+- Audited as `repo.visibility_changed`: `{"from":"private","to":"workspace","published":["main"]}`,
+  `{"from":"workspace","to":"public"}` or `{"from":"public","to":"private","withdrawn":2}`.
 
 **Publish a branch at the commit you saw**: `write`.
 
@@ -164,6 +172,8 @@ POST /api/repos/notes/published-branches
   `409 {"reason":"stale_ref","expected":…,"actual":…}` otherwise. A missing branch is
   `404 revision_not_found`. Other errors: `400 invalid_input`, `400 expected_revision_required`,
   `400 invalid_revision`, `409 not_workspace_visible` (the repository is private).
+- In a `public` repository, while both settings are on, a publication is readable by
+  anyone at once; publish and withdraw work exactly as in a `workspace` repository.
 - Publishing an already published branch moves its publication to the new commit.
 - If an operator pruned a published commit from the repository's store by hand, a
   publish or withdrawal that needs a new published copy answers
@@ -193,7 +203,8 @@ DELETE /api/repos/notes/published-branches/team/feature
 
 **Full-view additions.** `GET /api/repos/{repo}` and each full-view item of
 `GET /api/repos` gain `"visibility"` and `"view":"full"`. `GET /api/repos/{repo}/access`
-gains `"visibility"` and `"visibilityAvailable"` (whether the server setting is on).
+gains `"visibility"`, `"visibilityAvailable"` (whether the server setting is on) and
+`"publicAvailable"` (whether `public` can be chosen).
 `GET /api/repos/{repo}/refs` gains, per branch, `published` and `publication`, and lists
 publications whose branch no longer exists:
 
@@ -230,11 +241,121 @@ only members without a grant, who previously got `404`, receive the reduced shap
 How published copies are built and served is described in
 [repository hosting](repository-hosting.md#published-branches).
 
+### Public repositories
+
+A `public` repository is everything a `workspace` repository is, and its published view is
+also readable by anyone who isn't a member of its workspace: people with no account, and
+people signed in to another workspace. They see exactly the publications, at their
+published commits, from the same published copy, and nothing else. Members of the
+repository's own workspace are unaffected and keep using the routes above.
+
+**Turning it on.** `UNBOTTLE_PUBLIC_REPOS=on` (default `off`; same values as
+`UNBOTTLE_REPO_VISIBILITY`, which must also be `on`). While either is `off`, the public
+namespace and anonymous Git answer for every repository as for one that doesn't exist, and
+nothing can be switched to `public`. With only `UNBOTTLE_PUBLIC_REPOS` off, a `public`
+repository behaves exactly as `workspace` for its members, and it can still be switched to
+`workspace` or `private`. With `UNBOTTLE_REPO_VISIBILITY` off, it is served as private and
+the visibility endpoint is disabled, as for every repository.
+
+**Public namespace.** Addressed by the repository's ID, read-only, and limited to the
+published view's read routes, with the same reduced shapes, parameters and bounds:
+
+```http
+GET /api/public/repos/3                  → the published detail (see above)
+GET /api/public/repos/3/refs             → published branches only; tags is always []
+GET /api/public/repos/3/resolve?revision=main
+GET /api/public/repos/3/tree?revision=main&path=src
+GET /api/public/repos/3/blob?revision=main&path=README.md
+GET /api/public/repos/3/raw?revision=<sha>&path=logo.png
+GET /api/public/repos/3/history?revision=main&path=src&limit=30
+```
+
+- These rules apply to canonical paths. The router first answers a path that isn't
+  canonical, such as one with a doubled slash, with a `301` to the canonical path, without
+  repository content and without these headers.
+- `HEAD` works on each of them. Any other method on any path under `/api/public/` is
+  `405 {"reason":"method_not_allowed"}` with `Allow: GET, HEAD`, whatever the repository.
+  Other paths under `/api/public/` are `404 {"reason":"not_found"}`.
+- A repository that is private, `workspace`, `public` while a setting is off, or doesn't
+  exist answers the identical `404 {"error":"repository not found","reason":"repo_not_found"}`,
+  as does an ID that isn't a canonical positive number. Unpublished branches, tags, commits
+  and paths answer exactly as missing ones, because they aren't in the published copy.
+- `blob`'s `rawUrl` points into the public namespace.
+- The public namespace never reads a cookie or token, so a signed-in caller, whatever their
+  workspace or grant, gets byte for byte the anonymous answer. It sets no cookie, and
+  nothing its answers take from accounts, workspaces, grants, publication records or
+  storage names a person, workspace, grant or path. `publishedBy` and `publishedAt` are not
+  in any published-view shape, so a public reader doesn't learn who published a branch or
+  when.
+- Published commits are served exactly as they were made, so all the attribution recorded
+  in them is public: `history` shows the author and committer names, and a clone also
+  carries the email addresses, as in any Git repository. That includes commits Unbottle
+  writes itself, which record members by display name and the address
+  `user-<id>@users.noreply.unbottle`, containing their Unbottle user ID: a native merge or
+  squash names the member who merged it, and a landed change names the change's owner as
+  author and whoever landed it as committer. Publishing a commit publishes all of this;
+  check it before publishing.
+- Every answer, errors included, carries `Cache-Control: no-store`,
+  `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`; `raw` keeps its
+  sandboxing `Content-Security-Policy` and download disposition. Nothing is cacheable, so
+  withdrawing a branch or closing the repository takes effect for the next request, also
+  through shared caches.
+- There is no listing or search of public repositories: a reader needs the ID.
+
+**Git.** `/git/{id}.git` serves a `public` repository's upload-pack (clone, fetch,
+`ls-remote`) from its published copy without credentials, and also to a token of another
+workspace. A token of the repository's own workspace keeps its usual view. Everything else
+is unchanged: pushes and push advertisements without credentials get the usual `401` that
+asks for credentials, a non-public repository answers an unauthenticated request with that
+same `401`, an invalid token is `401`, and another workspace's token gets `404` for anything
+that isn't a public read.
+
+In loopback development mode (`UNBOTTLE_AUTH_MODE=dev`) every request that passes its
+loopback check is the one local developer, so Git serves their full view without credentials; the public REST namespace
+behaves as in the other modes.
+
+**Capacity.** Credential-free public traffic has its own allowances and never takes a
+member's:
+
+- at most 16 public REST reads at a time; a read over that answers at once
+  `503 {"reason":"busy"}` with `Retry-After: 10`. Each read must finish reading within
+  2 minutes and writing its answer within 10 seconds after that, or its connection is
+  closed;
+- at most 4 public Git requests at a time, apart from the 8 members share; one over that
+  answers at once `503` with `Retry-After: 30`. Each must finish reading its request within
+  the 30-minute Git limit, and answering within 10 seconds after it, or its connection is
+  closed and its slot freed;
+- public REST reads and the public-path lookup of a Git request look their repository up
+  through their own read-only database handle with 2 connections, never through the 8
+  that members use. Each
+  lookup has half a second to get a connection and run; after that a REST read answers
+  `503 {"reason":"busy"}` with `Retry-After: 10`, a Git request without credentials gets
+  the usual `401` that asks for credentials (so a member's Git client still authenticates
+  and is served), and a Git request with another workspace's token answers `503` with
+  `Retry-After: 30`, the same for every repository it can't find in its own workspace.
+  Git requests without credentials look nothing up while either setting is off.
+- a Git request with credentials, including another workspace's, is first
+  authenticated and looked up in the caller's own workspace on the members' database
+  handle, exactly as before. Only when no repository with that ID exists there does it try
+  the public path. A member's request for any repository of their own workspace therefore
+  never depends on public load, but credentialed traffic, from any workspace, shares the
+  members' connections and Git authentication as it always has: it isn't isolated the way
+  credential-free traffic is.
+
+Public requests never verify or rebuild a published copy: they are served only from a
+copy this process has already verified. Each request picks the repository and its
+published copy in one read, so it serves the copy that was public at that moment. If that
+copy is unavailable it answers `503 {"reason":"published_view_unavailable"}` over REST,
+and a plain-text `503` beginning `published_view_unavailable:` over Git, until a member's
+read or a restart repairs it.
+Per-address rate limiting is the reverse proxy's job; see [security](security.md).
+
 ### Not built yet
 
-There is no UI for visibility or publishing, no automatic following of a branch, no
-anonymous or public access, no PR visibility for the published view, no published tags,
-and no copy of published branches to GitHub.
+There is no UI for visibility or publishing, no public web pages, no listing or search of
+public repositories, no automatic following of a branch, no PR visibility for the published
+view, no published tags, no rate limiting of anonymous callers in the server, and no copy
+of published branches to GitHub.
 
 ## Repositories hosted by Unbottle
 

@@ -21,6 +21,7 @@ import (
 const (
 	visibilityPrivate   = "private"
 	visibilityWorkspace = "workspace"
+	visibilityPublic    = "public"
 )
 
 type repoView string
@@ -40,8 +41,22 @@ func errVisibilityDisabled() error {
 	return errReason(404, "repo_visibility_disabled", nil, "repository visibility is not enabled on this server")
 }
 
+func errPublicDisabled() error {
+	return errReason(400, "public_repos_disabled", nil, "public repositories are not enabled on this server")
+}
+
+func readableByWorkspace(visibility string) bool {
+	return visibility == visibilityWorkspace || visibility == visibilityPublic
+}
+
+func (s *Server) publicReposOn() bool { return s.RepoVisibility && s.PublicRepos && s.PublicDB != nil }
+
 func (s *Server) workspaceVisible(repo Repo) bool {
-	return s.RepoVisibility && repo.Visibility == visibilityWorkspace && repo.Native && repo.Authority == "local"
+	return s.RepoVisibility && readableByWorkspace(repo.Visibility) && repo.Native && repo.Authority == "local"
+}
+
+func (s *Server) publiclyVisible(repo Repo) bool {
+	return s.publicReposOn() && repo.Visibility == visibilityPublic && s.workspaceVisible(repo)
 }
 
 func (s *Server) readerView(ctx context.Context, repo Repo) (repoView, perm, error) {
@@ -195,6 +210,17 @@ func (s *Server) publishedStore(ctx context.Context, repo Repo) (*gitx.Mirror, e
 		return nil, errPublishedUnavailable(repo)
 	}
 	return m, nil
+}
+
+func (s *Server) servablePublishedStore(ctx context.Context, repo Repo) (*gitx.Mirror, error) {
+	st, err := s.currentPublications(ctx, repo.ID)
+	if err != nil {
+		return nil, err
+	}
+	if m, ok := s.alreadyVerified(st); ok {
+		return m, nil
+	}
+	return nil, errPublishedUnavailable(repo)
 }
 
 func (s *Server) alreadyVerified(st publicationState) (*gitx.Mirror, bool) {
@@ -353,7 +379,16 @@ func (s *Server) setVisibility(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	if in.Visibility != visibilityPrivate && in.Visibility != visibilityWorkspace {
+	switch in.Visibility {
+	case visibilityPrivate, visibilityWorkspace:
+	case visibilityPublic:
+		if !s.publicReposOn() {
+			return errPublicDisabled()
+		}
+	default:
+		if s.publicReposOn() {
+			return errf(400, "visibility must be private, workspace or public")
+		}
 		return errf(400, "visibility must be private or workspace")
 	}
 	if in.Confirm != repo.Name {
@@ -362,7 +397,7 @@ func (s *Server) setVisibility(w http.ResponseWriter, r *http.Request) error {
 	if in.Visibility == repo.Visibility {
 		return errf(409, "%s is already %s", repo.Name, in.Visibility)
 	}
-	if in.Visibility == visibilityWorkspace && (!repo.Native || repo.Authority != "local") {
+	if in.Visibility != visibilityPrivate && (!repo.Native || repo.Authority != "local") {
 		return errf(409, "only repositories hosted by Unbottle with Unbottle permissions can be readable by the workspace")
 	}
 	unlock := s.refLock.lock(repo.ID)
@@ -371,10 +406,13 @@ func (s *Server) setVisibility(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if in.Visibility == visibilityWorkspace {
-		err = s.openToWorkspace(ctx, repo, id)
-	} else {
+	switch {
+	case in.Visibility == visibilityPrivate:
 		err = s.closeToGrants(ctx, repo)
+	case repo.Visibility == visibilityPrivate:
+		err = s.openToWorkspace(ctx, repo, id, in.Visibility)
+	default:
+		err = s.changeAudience(ctx, repo, in.Visibility)
 	}
 	if err != nil {
 		return err
@@ -385,7 +423,7 @@ func (s *Server) setVisibility(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (s *Server) openToWorkspace(ctx context.Context, repo Repo, id *auth.Identity) error {
+func (s *Server) openToWorkspace(ctx context.Context, repo Repo, id *auth.Identity, visibility string) error {
 	full, err := s.mirror(repo)
 	if err != nil {
 		return err
@@ -407,7 +445,7 @@ func (s *Server) openToWorkspace(ctx context.Context, repo Repo, id *auth.Identi
 			return err
 		}
 		res, err := tx.ExecContext(ctx, `UPDATE repos SET visibility=?, published_store=? WHERE id=? AND visibility=? AND published_store=''`,
-			visibilityWorkspace, store, repo.ID, visibilityPrivate)
+			visibility, store, repo.ID, visibilityPrivate)
 		if err != nil {
 			return err
 		}
@@ -419,8 +457,30 @@ func (s *Server) openToWorkspace(ctx context.Context, repo Repo, id *auth.Identi
 				return err
 			}
 		}
-		return s.auditRequired(ctx, tx, "repo.visibility_changed", fmt.Sprintf("repo:%d", repo.ID), map[string]any{"from": visibilityPrivate, "to": visibilityWorkspace, "published": published})
+		return s.auditRequired(ctx, tx, "repo.visibility_changed", fmt.Sprintf("repo:%d", repo.ID), map[string]any{"from": visibilityPrivate, "to": visibility, "published": published})
 	})
+}
+
+func (s *Server) changeAudience(ctx context.Context, repo Repo, visibility string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := s.stillWriter(ctx, tx, repo, permAdmin); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE repos SET visibility=? WHERE id=? AND visibility=?`, visibility, repo.ID, repo.Visibility)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errPublicationsChanged()
+	}
+	if err := s.auditRequired(ctx, tx, "repo.visibility_changed", fmt.Sprintf("repo:%d", repo.ID), map[string]any{"from": repo.Visibility, "to": visibility}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Server) closeToGrants(ctx context.Context, repo Repo) error {
@@ -432,8 +492,8 @@ func (s *Server) closeToGrants(ctx context.Context, repo Repo) error {
 	if _, err := s.stillWriter(ctx, tx, repo, permAdmin); err != nil {
 		return err
 	}
-	var store string
-	if err := tx.QueryRowContext(ctx, `SELECT published_store FROM repos WHERE id=? AND visibility=?`, repo.ID, visibilityWorkspace).Scan(&store); err != nil {
+	var store, from string
+	if err := tx.QueryRowContext(ctx, `SELECT published_store, visibility FROM repos WHERE id=? AND visibility IN (?,?)`, repo.ID, visibilityWorkspace, visibilityPublic).Scan(&store, &from); err != nil {
 		return errPublicationsChanged()
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE repos SET visibility=?, published_store='' WHERE id=?`, visibilityPrivate, repo.ID); err != nil {
@@ -444,7 +504,7 @@ func (s *Server) closeToGrants(ctx context.Context, repo Repo) error {
 		return err
 	}
 	withdrawn, _ := res.RowsAffected()
-	if err := s.auditRequired(ctx, tx, "repo.visibility_changed", fmt.Sprintf("repo:%d", repo.ID), map[string]any{"from": visibilityWorkspace, "to": visibilityPrivate, "withdrawn": withdrawn}); err != nil {
+	if err := s.auditRequired(ctx, tx, "repo.visibility_changed", fmt.Sprintf("repo:%d", repo.ID), map[string]any{"from": from, "to": visibilityPrivate, "withdrawn": withdrawn}); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -462,7 +522,7 @@ func (s *Server) publicationTarget(r *http.Request) (Repo, *gitx.Mirror, error) 
 	if err != nil {
 		return repo, m, err
 	}
-	if repo.Visibility != visibilityWorkspace {
+	if !readableByWorkspace(repo.Visibility) {
 		return repo, m, errReason(409, "not_workspace_visible", nil, "%s is private; make it readable by the workspace first", repo.Name)
 	}
 	return repo, m, nil
@@ -614,7 +674,7 @@ func (s *Server) writePublication(ctx context.Context, tx *sql.Tx, repo Repo, st
 	if _, err := s.stillWriter(ctx, tx, repo, permWrite); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE repos SET published_store=? WHERE id=? AND visibility=?`, store, repo.ID, visibilityWorkspace)
+	res, err := tx.ExecContext(ctx, `UPDATE repos SET published_store=? WHERE id=? AND visibility IN (?,?)`, store, repo.ID, visibilityWorkspace, visibilityPublic)
 	if err != nil {
 		return err
 	}
@@ -655,7 +715,7 @@ func (s *Server) startPublishedStores(ctx context.Context) {
 	if !s.RepoVisibility {
 		return
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM repos WHERE visibility=?`, visibilityWorkspace)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM repos WHERE visibility IN (?,?)`, visibilityWorkspace, visibilityPublic)
 	if err != nil {
 		slog.Error("list workspace-readable repositories", "err", err)
 		return

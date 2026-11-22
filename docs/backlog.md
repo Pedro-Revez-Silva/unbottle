@@ -90,9 +90,24 @@ not exist. See
 
 Not built yet, in a suggested order: a web UI for visibility and publishing;
 optional automatic following of a published branch; PR
-visibility for readers without a grant; anonymous (public) readers; published
+visibility for readers without a grant; published
 tags; copying published branches to GitHub; repository deletion, which must also
 remove the published store.
+
+### Phase-two slice: public repositories
+
+Implemented on the server only, off by default (`UNBOTTLE_PUBLIC_REPOS`, effective
+only with `UNBOTTLE_REPO_VISIBILITY`), with synthetic Go coverage: an administrator
+can set a workspace-readable repository to `public`, and anyone outside its
+workspace, with or without an account, reads its published branches through
+`/api/public/repos/{id}` and clones them over `/git/{id}.git` without credentials.
+See [repository permissions](repository-permissions.md#public-repositories).
+
+Not built yet: public web pages; a listing, search or other discovery of public
+repositories (a reader needs the ID); following a public repository or its
+branches; anonymous rate limiting in the server (per-address limits are the
+reverse proxy's job; the server only caps concurrency, 16 REST reads and 4 Git
+requests); and CORS for browsers on other origins.
 
 Existing callers of `gitx.Mirror.HasCommit` (`media.go`, `prs.go`, `inbound.go`,
 `diff.go`, `repo_admin.go`) treat any Git failure as "not a commit" and fail

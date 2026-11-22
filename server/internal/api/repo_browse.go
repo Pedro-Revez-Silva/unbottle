@@ -239,6 +239,28 @@ func (s *Server) browseRepo(r *http.Request) (Repo, repoView, perm, *gitx.Mirror
 	return repo, view, p, m, err
 }
 
+type browsed struct {
+	repo Repo
+	view repoView
+	perm perm
+	m    *gitx.Mirror
+	base string
+}
+
+type browseFunc func(ctx context.Context, w http.ResponseWriter, r *http.Request, b browsed) error
+
+func (s *Server) memberBrowse(fn browseFunc) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		repo, view, p, m, err := s.browseRepo(r)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), browseTimeout)
+		defer cancel()
+		return fn(ctx, w, r, browsed{repo: repo, view: view, perm: p, m: m, base: "/api/repos/" + url.PathEscape(repo.Name)})
+	}
+}
+
 func (s *Server) cloneURL(repo Repo) string {
 	if !repo.Native || s.GitHTTPDisabled || s.PublicURL == "" {
 		return ""
@@ -294,16 +316,11 @@ func (s *Server) repoDetailFor(ctx context.Context, repo Repo, p perm, m *gitx.M
 	return d, err
 }
 
-func (s *Server) getRepo(w http.ResponseWriter, r *http.Request) error {
-	repo, view, p, m, err := s.browseRepo(r)
-	if err != nil {
-		return err
+func (s *Server) getRepo(ctx context.Context, w http.ResponseWriter, r *http.Request, rb browsed) error {
+	if rb.view == viewPublished {
+		return ok(w, s.publishedDetailFor(ctx, rb.repo, rb.m))
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), browseTimeout)
-	defer cancel()
-	if view == viewPublished {
-		return ok(w, s.publishedDetailFor(ctx, repo, m))
-	}
+	repo, p, m := rb.repo, rb.perm, rb.m
 	d, err := s.repoDetailFor(ctx, repo, p, m)
 	if err != nil {
 		return err
@@ -330,14 +347,9 @@ type tagInfo struct {
 	Object   string      `json:"object"`
 }
 
-func (s *Server) getRefs(w http.ResponseWriter, r *http.Request) error {
-	repo, view, _, m, err := s.browseRepo(r)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), browseTimeout)
-	defer cancel()
-	if view == viewPublished {
+func (s *Server) getRefs(ctx context.Context, w http.ResponseWriter, r *http.Request, rb browsed) error {
+	repo, m := rb.repo, rb.m
+	if rb.view == viewPublished {
 		out, err := s.publishedRefs(ctx, repo, m)
 		if err != nil {
 			return err
@@ -405,13 +417,8 @@ func (s *Server) getRefs(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, out)
 }
 
-func (s *Server) resolveRev(w http.ResponseWriter, r *http.Request) error {
-	repo, _, _, m, err := s.browseRepo(r)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), browseTimeout)
-	defer cancel()
+func (s *Server) resolveRev(ctx context.Context, w http.ResponseWriter, r *http.Request, rb browsed) error {
+	repo, m := rb.repo, rb.m
 	v, err := s.resolveRevision(ctx, repo, m, r.URL.Query().Get("revision"))
 	if err != nil {
 		return err
@@ -465,13 +472,8 @@ func entryType(e gitx.TreeEntry) string {
 	return "blob"
 }
 
-func (s *Server) getTree(w http.ResponseWriter, r *http.Request) error {
-	repo, _, _, m, err := s.browseRepo(r)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), browseTimeout)
-	defer cancel()
+func (s *Server) getTree(ctx context.Context, w http.ResponseWriter, r *http.Request, rb browsed) error {
+	repo, m := rb.repo, rb.m
 	v, p, e, err := s.pinnedEntry(ctx, r, repo, m)
 	if err != nil {
 		return err
@@ -528,13 +530,8 @@ func validUTF8Prefix(b []byte) []byte {
 	return b
 }
 
-func (s *Server) getBlob(w http.ResponseWriter, r *http.Request) error {
-	repo, _, _, m, err := s.browseRepo(r)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), browseTimeout)
-	defer cancel()
+func (s *Server) getBlob(ctx context.Context, w http.ResponseWriter, r *http.Request, rb browsed) error {
+	repo, m := rb.repo, rb.m
 	v, p, e, err := s.pinnedEntry(ctx, r, repo, m)
 	if err != nil {
 		return err
@@ -544,7 +541,7 @@ func (s *Server) getBlob(w http.ResponseWriter, r *http.Request) error {
 	}
 	out := map[string]any{"revision": gitRevision(v.SHA), "ref": v.ref(), "path": p, "name": path.Base(p), "oid": e.OID,
 		"mode": e.Mode, "size": e.Size, "kind": entryType(e), "truncated": false,
-		"rawUrl": "/api/repos/" + url.PathEscape(repo.Name) + "/raw?revision=" + v.SHA + "&path=" + url.QueryEscape(p)}
+		"rawUrl": rb.base + "/raw?revision=" + v.SHA + "&path=" + url.QueryEscape(p)}
 	switch entryType(e) {
 	case "submodule":
 		out["kind"], out["size"] = "submodule", nil
@@ -588,13 +585,8 @@ func imageType(b []byte) string {
 
 // getRaw serves a blob's bytes as a download (or, for raster images with inline=1, as an
 // image). Nothing from a repository is ever served as an active document.
-func (s *Server) getRaw(w http.ResponseWriter, r *http.Request) error {
-	repo, _, _, m, err := s.browseRepo(r)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), browseTimeout)
-	defer cancel()
+func (s *Server) getRaw(ctx context.Context, w http.ResponseWriter, r *http.Request, rb browsed) error {
+	repo, m := rb.repo, rb.m
 	_, p, e, err := s.pinnedEntry(ctx, r, repo, m)
 	if err != nil {
 		return err
@@ -663,13 +655,8 @@ func decodeCursor(c string) (string, int, bool) {
 	return parts[1], n, true
 }
 
-func (s *Server) getHistory(w http.ResponseWriter, r *http.Request) error {
-	repo, _, _, m, err := s.browseRepo(r)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), browseTimeout)
-	defer cancel()
+func (s *Server) getHistory(ctx context.Context, w http.ResponseWriter, r *http.Request, rb browsed) error {
+	repo, m := rb.repo, rb.m
 	q := r.URL.Query()
 	p, err := cleanPath(q.Get("path"))
 	if err != nil {

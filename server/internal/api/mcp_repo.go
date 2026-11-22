@@ -59,7 +59,7 @@ func (s *Server) addRepoMCPTools(srv *mcp.Server) {
 		Description: "Describe a repository you can read: default branch and its head revision, your permission, whether it is hosted by Unbottle or a read-only GitHub mirror, branch protection and the Git clone URL.",
 		Annotations: ro,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in repoArgs) (*mcp.CallToolResult, any, error) {
-		out, err := s.mcpRepoRead(ctx, s.getRepo, in.Repo, url.Values{})
+		out, err := s.mcpRepoRead(ctx, s.memberBrowse(s.getRepo), in.Repo, url.Values{})
 		return nil, out, err
 	})
 	mcp.AddTool(srv, &mcp.Tool{
@@ -67,7 +67,7 @@ func (s *Server) addRepoMCPTools(srv *mcp.Server) {
 		Description: "List a repository's branches and tags with their revisions, the default branch and which branches are protected.",
 		Annotations: ro,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in repoArgs) (*mcp.CallToolResult, any, error) {
-		out, err := s.mcpRepoRead(ctx, s.getRefs, in.Repo, url.Values{})
+		out, err := s.mcpRepoRead(ctx, s.memberBrowse(s.getRefs), in.Repo, url.Values{})
 		return nil, out, err
 	})
 	mcp.AddTool(srv, &mcp.Tool{
@@ -75,7 +75,7 @@ func (s *Server) addRepoMCPTools(srv *mcp.Server) {
 		Description: "List a directory of a repository at a revision. The answer's revision.id pins the state; pass it as revision to later reads.",
 		Annotations: ro,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in repoPathArgs) (*mcp.CallToolResult, any, error) {
-		out, err := s.mcpRepoRead(ctx, s.getTree, in.Repo, url.Values{"path": {in.Path}, "revision": {in.Revision}})
+		out, err := s.mcpRepoRead(ctx, s.memberBrowse(s.getTree), in.Repo, url.Values{"path": {in.Path}, "revision": {in.Revision}})
 		return nil, out, err
 	})
 	mcp.AddTool(srv, &mcp.Tool{
@@ -83,7 +83,7 @@ func (s *Server) addRepoMCPTools(srv *mcp.Server) {
 		Description: "Read a file of a repository at a revision. Text files return up to 1 MiB of text (truncated is set beyond); binary files return only their metadata; symlinks return their target and are never followed.",
 		Annotations: ro,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in repoPathArgs) (*mcp.CallToolResult, any, error) {
-		out, err := s.mcpRepoRead(ctx, s.getBlob, in.Repo, url.Values{"path": {in.Path}, "revision": {in.Revision}})
+		out, err := s.mcpRepoRead(ctx, s.memberBrowse(s.getBlob), in.Repo, url.Values{"path": {in.Path}, "revision": {in.Revision}})
 		return nil, out, err
 	})
 	mcp.AddTool(srv, &mcp.Tool{
@@ -95,7 +95,7 @@ func (s *Server) addRepoMCPTools(srv *mcp.Server) {
 		if in.Limit > 0 {
 			q.Set("limit", itoa(int64(in.Limit)))
 		}
-		out, err := s.mcpRepoRead(ctx, s.getHistory, in.Repo, q)
+		out, err := s.mcpRepoRead(ctx, s.memberBrowse(s.getHistory), in.Repo, q)
 		return nil, out, err
 	})
 }

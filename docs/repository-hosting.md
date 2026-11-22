@@ -119,7 +119,10 @@ A repository administrator can make a hosted repository readable by its whole
 workspace (`UNBOTTLE_REPO_VISIBILITY=on`, then **visibility** `workspace`; see
 [repository permissions](repository-permissions.md#workspace-readable-repositories-and-published-branches)).
 Members without a grant then read and clone only the publications: branch names at
-the exact commits someone published.
+the exact commits someone published. With `UNBOTTLE_PUBLIC_REPOS=on` as well,
+**visibility** `public` also lets anyone outside the workspace, with or without an
+account, read and clone the same publications from the same published store (see
+[public repositories](repository-permissions.md#public-repositories)).
 
 The publications in the database are the only source of truth. Readers never touch
 the repository's own store: they read a **published store**, an immutable bare
@@ -148,7 +151,7 @@ repository derived from the publications.
   (`503 published_view_unavailable` over Git). A retry succeeds against the new
   store. No request ever reads another store's content, because store
   directories are never reused.
-- Every `workspace` repository has its own store, including one with nothing
+- Every `workspace` or `public` repository has its own store, including one with nothing
   published: a store with no refs, which clones as an empty repository.
 - A store is served only after the running server has verified it against the
   publications, once per store. If a store is missing or doesn't match, the request
@@ -157,8 +160,12 @@ repository derived from the publications.
   `503 {"reason":"published_view_unavailable"}` and nothing is served from it; the
   full view is unaffected, and the repository still appears in the list (with an
   empty `defaultBranch`), because the list reads the database.
+- Public requests (no credentials, or another workspace's) never take the lock,
+  verify or rebuild: they are served only from a store this process has already
+  verified, otherwise they answer `503 published_view_unavailable`. A broken store
+  can't be made to rebuild over and over by anonymous traffic.
 - At start, with the setting on, the server verifies or rebuilds the store of every
-  `workspace` repository, then deletes every directory under `published/` that no
+  `workspace` and `public` repository, then deletes every directory under `published/` that no
   repository references. With the setting off it does neither and serves nothing.
 - Ref writes (Git push, bundle import, the branch API, branch deletion,
   default-branch changes and native merges) never touch publications or published
@@ -179,7 +186,10 @@ naming the affected publications. Withdrawing them, or publishing their branches
 again at commits the repository has, resolves it; that request itself goes
 through. Until then the published store holds the only copy of those commits, and
 a lost published store can't be rebuilt: back up `published/` together with the
-rest of the repository storage. Migration 019
+rest of the repository storage. `public` needs no migration: the value is checked
+in code, and an older server that doesn't know it serves such a repository as it
+serves any other non-`workspace` value, as private, and refuses to switch it until the
+server is upgraded again. Migration 019
 adds the `visibility` and `published_store` columns and the `published_branches`
 table (repository, name, commit, who, when); every existing repository stays
 `private`. Code from before this migration ignores them and serves every
@@ -211,7 +221,9 @@ merges and GitHub protection remain separate and unchanged.
 `UNBOTTLE_GIT_HTTP=on` (default) enables `/git/{repoId}.git`. Set it to `off` to
 disable Git transport. `UNBOTTLE_REPO_VISIBILITY=on` (default `off`) allows
 administrators to make repositories readable by their workspace, as described in
-[Published branches](#published-branches). Repository browsing and bundle imports remain available;
+[Published branches](#published-branches), and `UNBOTTLE_PUBLIC_REPOS=on` (default
+`off`) additionally allows `public` repositories, whose published branches can be
+cloned without credentials. Repository browsing and bundle imports remain available;
 turning transport off does not make a repository read-only through other APIs.
 The proxy must route `/git/` to the app and preserve `Authorization` and Git
 content types. Use HTTPS outside loopback development.
@@ -222,7 +234,9 @@ helpers. Incoming packs are verified in quarantine. Before refs move, the server
 rechecks the actor's token/session, current local grant, membership and protection.
 
 Server limits are 512 MiB per incoming pack/bundle, 30 minutes per Git request,
-and eight concurrent Git operations. Proxies and tunnels may impose smaller
+and eight concurrent Git operations for members. Public clones and fetches of
+`public` repositories have their own four, and one over that answers `503` with
+`Retry-After: 30` at once. Proxies and tunnels may impose smaller
 body or duration limits; the server limit does not override those. The staging
 tunnel's maximum successful push size has not been measured. Shallow pushes
 are not supported; partial-clone filtering and Git LFS are not implemented.

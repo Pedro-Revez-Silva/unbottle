@@ -260,6 +260,26 @@ func Open(path string) (*sql.DB, error) {
 	return d, nil
 }
 
+func OpenReadOnly(path string, conns int) (*sql.DB, error) {
+	dsn := fmt.Sprintf("file:%s?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(250)", path)
+	d, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	d.SetMaxOpenConns(conns)
+	d.SetMaxIdleConns(conns)
+	var mode string
+	if err := d.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+		d.Close()
+		return nil, err
+	}
+	if mode != "wal" {
+		d.Close()
+		return nil, fmt.Errorf("a read-only handle needs the database in WAL mode, not %q: open it with Open first", mode)
+	}
+	return d, nil
+}
+
 func migrate(d *sql.DB) error {
 	if _, err := d.Exec(schema); err != nil {
 		return fmt.Errorf("apply schema: %w", err)

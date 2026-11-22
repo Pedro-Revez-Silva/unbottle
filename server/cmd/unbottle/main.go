@@ -152,11 +152,24 @@ func run() error {
 	if srv.PullInterval == 0 {
 		srv.PullInterval = -1 // explicitly disabled: webhooks and manual sync only
 	}
-	if srv.RepoVisibility, err = repoVisibility(); err != nil {
+	if srv.RepoVisibility, err = onOff("UNBOTTLE_REPO_VISIBILITY"); err != nil {
 		return err
 	}
 	if srv.RepoVisibility {
 		slog.Info("workspace-readable repositories are on: members without a grant can read published branches of repositories set to workspace visibility")
+	}
+	if srv.PublicRepos, err = onOff("UNBOTTLE_PUBLIC_REPOS"); err != nil {
+		return err
+	}
+	switch {
+	case srv.PublicRepos && !srv.RepoVisibility:
+		slog.Warn("UNBOTTLE_PUBLIC_REPOS has no effect while UNBOTTLE_REPO_VISIBILITY is off: no repository is public")
+	case srv.PublicRepos:
+		if srv.PublicDB, err = db.OpenReadOnly(filepath.Join(dataDir, "unbottle.db"), api.PublicDBConnections); err != nil {
+			return fmt.Errorf("open the read-only database handle for public repositories: %w", err)
+		}
+		defer srv.PublicDB.Close()
+		slog.Warn("public repositories are on: anyone, without an account, can read and clone the published branches of repositories set to public visibility")
 	}
 	lab, err := continuousLab(dataDir)
 	if err != nil {
@@ -292,14 +305,14 @@ func run() error {
 	return nil
 }
 
-func repoVisibility() (bool, error) {
-	switch v := strings.ToLower(os.Getenv("UNBOTTLE_REPO_VISIBILITY")); v {
+func onOff(name string) (bool, error) {
+	switch v := strings.ToLower(os.Getenv(name)); v {
 	case "", "off", "0", "false":
 		return false, nil
 	case "on", "1", "true":
 		return true, nil
 	default:
-		return false, fmt.Errorf("UNBOTTLE_REPO_VISIBILITY must be on or off, not %q", v)
+		return false, fmt.Errorf("%s must be on or off, not %q", name, v)
 	}
 }
 

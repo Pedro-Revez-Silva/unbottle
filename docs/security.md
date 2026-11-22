@@ -49,7 +49,84 @@ A published store is served only after the running server has verified that it h
 exactly the publications.
 Turning the setting off serves every repository as private again. See
 [repository permissions](repository-permissions.md#workspace-readable-repositories-and-published-branches).
-There are no anonymous readers.
+Anonymous readers exist only for public repositories, below.
+
+## Public repositories
+
+`UNBOTTLE_PUBLIC_REPOS` is `off` by default and has no effect unless
+`UNBOTTLE_REPO_VISIBILITY` is also `on`. With both on, a repository administrator can set
+a workspace-readable repository to `public`. This is the first surface that serves content
+without authentication.
+
+**What it reaches.** Only the published store of a `public` repository: its published
+branches at their published commits, through seven read routes under
+`/api/public/repos/{id}` and Git upload-pack at `/git/{id}.git`. Nothing else of that
+repository, and nothing of any other repository, user or workspace.
+
+**Why it can't reach more.**
+
+- The public routes are their own subtree with their own handlers, mounted beside the
+  authenticated API instead of through it. They never authenticate, read a cookie or a
+  token, or attach an identity, so no handler behind them can act as anyone, and a
+  signed-in caller gets byte for byte the anonymous answer.
+- Each request loads the repository by ID and serves it only if it is `public`, hosted by
+  Unbottle with Unbottle permissions, and both settings are on; anything else, including a
+  repository that doesn't exist, gets one identical `404`. They can only read the published
+  store, which holds no object outside the closure of the published commits, so an
+  unpublished branch, tag, commit or file is absent, not hidden. Git serves only
+  advertised refs and never an unadvertised object ID.
+- Only `GET` and `HEAD` exist there. Anonymous Git requests are limited to upload-pack;
+  pushes and push advertisements get the same `401` as before. Writes, live events, MCP,
+  changes, PRs, media, the Continuous Lab and every other route stay behind sign-in;
+  a test sweeps every route the server registers, with no credentials and with another
+  workspace's, to keep it that way.
+- Nothing an answer takes from accounts, workspaces, grants, publication records or storage
+  names a person, workspace, grant or path (`publishedBy` and `publishedAt` are omitted).
+  Published commits keep all the attribution recorded in them, author and committer names
+  and emails, including the display names and `user-<id>@users.noreply.unbottle` addresses
+  that Unbottle records in the merges it writes (the merging member) and the changes it
+  lands (the owner as author, whoever landed it as committer), so publishing a commit makes
+  those public.
+  Answers set no cookie and are `Cache-Control: no-store`, so a
+  withdrawal or a switch back to `workspace` or `private` applies to the next request,
+  also through shared caches. Content already fetched stays with whoever fetched it.
+- Public reads never verify, rebuild or lock anything; they are served only from a
+  published store the running server has already verified, so anonymous traffic can't
+  make the server repeat a rebuild or hold a repository's lock. Each request reads the
+  repository's visibility and its published store in one query, so a request that
+  overlaps a change of audience never serves a store built for the workspace alone.
+
+**Capacity.** Public REST reads have 16 concurrent slots and public Git requests 4,
+separate from the 8 Git slots members share; over the cap a request answers `503` at once
+with `Retry-After`. Public REST reads and the public-path lookups of Git requests use a
+separate read-only database handle with its own 2 connections, so credential-free
+traffic can never take one of the 8 connections members use; each lookup has half a
+second to get a connection and run. Credential-free Git requests do no lookup at all while public
+repositories are off, and when a lookup runs out of time they get the usual `401`
+(another workspace's token gets a retryable `503`). A Git request with credentials,
+another workspace's included, is first authenticated and looked up in the caller's own
+workspace on the members' database handle, as it always was, and tries the public path
+only when no repository with that ID exists there. Credentialed traffic is therefore not
+isolated the way credential-free traffic is: enough of it, from any workspace, competes
+with members for the same connections, as before public repositories existed. The read-only handle opens the same WAL database
+after the main handle has migrated it, refuses writes, and doesn't checkpoint, so
+backups (`VACUUM INTO`) and Litestream replication are unaffected. Public
+connections have request read deadlines (2 minutes for REST, the 30-minute Git limit for
+Git) and 10 more seconds to write the answer, so a stalled body or reader frees its slot. These
+caps keep members served, not the public: one client can still occupy every public slot,
+for example by sending a Git request body slowly for up to 30 minutes.
+
+In loopback development mode every request that passes its loopback check is the local
+developer, so Git there serves
+the developer's full view without credentials; development mode never listens beyond
+loopback.
+
+**What to put in front of it.** The server does no per-address rate limiting and no bot
+detection. Before turning the setting on, put a reverse proxy in front that rate-limits
+`/api/public/` and anonymous `/git/` requests per address, limits request and idle time,
+and, if needed, caps clone bandwidth. Don't cache these paths. Choosing `public` publishes the default branch to everyone at
+once when the repository was private, and every published commit's author and committer
+names and email addresses become readable by anyone; review what is published first.
 
 ## Modes
 

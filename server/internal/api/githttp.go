@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -49,6 +50,7 @@ const receiveCaps = "report-status delete-refs side-band-64k quiet atomic ofs-de
 
 func (s *Server) gitHandler() http.Handler {
 	s.gitSlots = make(chan struct{}, gitConcurrency)
+	s.publicGitSlots = make(chan struct{}, publicGitConcurrency)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -128,6 +130,12 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request) error {
 	default:
 		return errf(404, "not found")
 	}
+	write := service == "git-receive-pack"
+	if !write && gitCredential(r) == "" && s.Auth.CurrentMode() != auth.ModeDev {
+		if pub, store, answer := s.publicGitTarget(r.Context(), rid, -1); answer == servesPublicGit {
+			return s.servePublicGit(w, r, pub, store, action)
+		}
+	}
 	id, err := s.gitIdentity(r)
 	if err != nil {
 		return err
@@ -136,13 +144,20 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request) error {
 	defer cancel()
 	repo, err := s.loadRepo(ctx, "id=? AND tenant_id=?", rid, id.Tenant.ID)
 	if err != nil || !repo.Native {
+		if !write && errors.Is(err, sql.ErrNoRows) {
+			switch pub, store, answer := s.publicGitTarget(r.Context(), rid, id.Tenant.ID); answer {
+			case servesPublicGit:
+				return s.servePublicGit(w, r, pub, store, action)
+			case publicGitBusy:
+				return errPublicGitBusy(w)
+			}
+		}
 		return errf(404, "repository not found")
 	}
 	view, p, err := s.readerView(ctx, repo)
 	if err != nil || view == viewNone {
 		return errf(404, "repository not found")
 	}
-	write := service == "git-receive-pack"
 	if write && p < permWrite {
 		return errf(403, "you need write access to push to %s", repo.Name)
 	}
@@ -162,18 +177,30 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if write {
+		return s.serveReceivePack(ctx, w, r, repo, m, action)
+	}
+	return s.serveUploadPack(ctx, w, r, repo, view, m, action)
+}
+
+func gitRequestBody(w http.ResponseWriter, r *http.Request, limit int64) (io.Reader, func(), error) {
+	body := io.Reader(http.MaxBytesReader(w, r.Body, limit))
+	if r.Header.Get("Content-Encoding") != "gzip" {
+		return body, func() {}, nil
+	}
+	zr, err := gzip.NewReader(body)
+	if err != nil {
+		return nil, nil, errf(400, "invalid gzip body")
+	}
+	return io.LimitReader(zr, limit), func() { zr.Close() }, nil
+}
+
+func (s *Server) serveUploadPack(ctx context.Context, w http.ResponseWriter, r *http.Request, repo Repo, view repoView, m *gitx.Mirror, action string) error {
 	if action == "info/refs" {
-		w.Header().Set("Content-Type", "application/x-"+service+"-advertisement")
+		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
 		var buf bytes.Buffer
-		pktLine(&buf, "# service="+service+"\n")
+		pktLine(&buf, "# service=git-upload-pack\n")
 		buf.WriteString("0000")
-		if write {
-			if err := s.advertiseReceive(ctx, m, &buf); err != nil {
-				return err
-			}
-			w.Write(buf.Bytes())
-			return nil
-		}
 		var adv bytes.Buffer
 		if err := m.UploadPack(ctx, true, nil, &adv); err != nil {
 			return s.uploadPackFailed(repo, view, m, err)
@@ -182,32 +209,40 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request) error {
 		w.Write(adv.Bytes())
 		return nil
 	}
-	var body io.Reader = r.Body
-	limit := int64(maxNegotiation)
-	if write {
-		limit = MaxBundleBytes
+	body, closeBody, err := gitRequestBody(w, r, maxNegotiation)
+	if err != nil {
+		return err
 	}
-	body = http.MaxBytesReader(w, r.Body, limit)
-	if r.Header.Get("Content-Encoding") == "gzip" {
-		zr, err := gzip.NewReader(body)
-		if err != nil {
-			return errf(400, "invalid gzip body")
-		}
-		defer zr.Close()
-		body = io.LimitReader(zr, limit)
+	defer closeBody()
+	w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+	out := &firstByteWriter{w: w}
+	err = m.UploadPack(ctx, false, body, out)
+	switch {
+	case err != nil && !out.wrote:
+		return s.uploadPackFailed(repo, view, m, err)
+	case err != nil && ctx.Err() == nil:
+		slog.WarnContext(ctx, "git upload-pack", "repo", repo.ID, "err", err)
 	}
-	if !write {
-		w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
-		out := &firstByteWriter{w: w}
-		err := m.UploadPack(ctx, false, body, out)
-		switch {
-		case err != nil && !out.wrote:
-			return s.uploadPackFailed(repo, view, m, err)
-		case err != nil && ctx.Err() == nil:
-			slog.WarnContext(ctx, "git upload-pack", "repo", repo.ID, "err", err)
+	return nil
+}
+
+func (s *Server) serveReceivePack(ctx context.Context, w http.ResponseWriter, r *http.Request, repo Repo, m *gitx.Mirror, action string) error {
+	if action == "info/refs" {
+		w.Header().Set("Content-Type", "application/x-git-receive-pack-advertisement")
+		var buf bytes.Buffer
+		pktLine(&buf, "# service=git-receive-pack\n")
+		buf.WriteString("0000")
+		if err := s.advertiseReceive(ctx, m, &buf); err != nil {
+			return err
 		}
+		w.Write(buf.Bytes())
 		return nil
 	}
+	body, closeBody, err := gitRequestBody(w, r, MaxBundleBytes)
+	if err != nil {
+		return err
+	}
+	defer closeBody()
 	return s.receivePack(ctx, w, repo, m, body)
 }
 
@@ -227,14 +262,11 @@ func (s *Server) verifiedGitStore(ctx context.Context, repo Repo, view repoView)
 	if view != viewPublished {
 		return s.mirror(repo)
 	}
-	st, err := s.currentPublications(ctx, repo.ID)
-	if err != nil {
-		return nil, err
+	m, err := s.servablePublishedStore(ctx, repo)
+	if hasReason(err, reasonPublishedUnavailable) {
+		return nil, errf(503, "%s: %v", reasonPublishedUnavailable, err)
 	}
-	if m, ok := s.alreadyVerified(st); ok {
-		return m, nil
-	}
-	return nil, errf(503, "%s: %v", reasonPublishedUnavailable, errPublishedUnavailable(repo))
+	return m, err
 }
 
 func (s *Server) uploadPackFailed(repo Repo, view repoView, m *gitx.Mirror, err error) error {

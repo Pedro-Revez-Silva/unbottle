@@ -1054,7 +1054,7 @@ func TestVisibilityChangeRechecksTheAdministrator(t *testing.T) {
 	}
 	ann.do("PUT", "/api/repos/notes/access/visibility", map[string]string{"visibility": "private", "confirm": "notes"}, nil)
 	repo = mustRepo(t, e, "notes")
-	if err := e.srv.openToWorkspace(ctx, repo, id); !isHTTP(err, 403) {
+	if err := e.srv.openToWorkspace(ctx, repo, id, visibilityWorkspace); !isHTTP(err, 403) {
 		t.Fatalf("a demoted administrator opened the repository: %v", err)
 	}
 	if got := mustRepo(t, e, "notes"); got.Visibility != "private" || w.store(t) != "" {

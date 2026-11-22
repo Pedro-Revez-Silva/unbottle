@@ -109,6 +109,12 @@ implemented. See [hosting, branch protection and native merges](repository-hosti
 repositories readable by their workspace, limited to the branches they publish
 (see [repository permissions](repository-permissions.md#workspace-readable-repositories-and-published-branches)).
 It is off by default; turning it off again serves every repository as private.
+`UNBOTTLE_PUBLIC_REPOS=on`, with `UNBOTTLE_REPO_VISIBILITY=on`, additionally lets them
+make such a repository `public`: anyone, without an account, can then read and clone its
+published branches (see [repository permissions](repository-permissions.md#public-repositories)).
+It is off by default. Before turning it on, put per-address rate limits in the reverse
+proxy for `/api/public/` and anonymous `/git/` requests, as described in
+[security](security.md#public-repositories).
 
 The optional [Continuous Lab POC](continuous-lab.md) is off by default. Enable
 `UNBOTTLE_CONTINUOUS_POC=1` explicitly to try it with synthetic data. Its default

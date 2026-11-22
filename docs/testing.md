@@ -85,6 +85,40 @@ repository to the published view; the start-up sweep leaving `change-stores/` al
 and the live event stream during a private push.
 `server/internal/db/migrate19_test.go` covers the migration.
 
+`public_repos_test.go` covers public repositories against a server holding one
+public, one workspace-readable and one private repository: a sweep of every route
+the router registers, with no credentials, another workspace's token and another
+workspace's session, comparing each answer with public repositories on and off and
+requiring that no anonymous answer except the public reads, health checks and sign-out
+succeeds (2xx), so only the seven public reads and Git upload-pack of the public
+repository serve content differently and a route added later is covered without
+editing the test (it uses placeholder IDs and an empty JSON body, so it checks
+reachability, not every authorization rule behind each route); identical
+answers for private, workspace-readable, switched-off and missing repositories and
+for unpublished and missing branches, tags, commits and paths; anonymous clone,
+`ls-remote`, fetch by ID and push; every way out (withdrawal, `workspace`, `private`,
+either setting off and `adopt-repo`'s reset) taking effect on the next request; the
+same answers for every caller; the public REST and Git caps leaving members' Git and
+API requests prompt; the credential-free lookup skipped while public repositories
+are off; the public read-only database handle's 2 connections held while a members'
+connection and members' REST and Git requests are still served and public requests
+answer within their lookup budget (`503` for REST and other
+workspaces' tokens, `401` without credentials, the same for every repository); a
+member's Git requests for their own GitHub-linked, private and public repositories
+answering the same with the public handle exhausted and never taking the public path;
+every public lookup (REST, Git without credentials, another workspace's token) running
+under a deadline of at most 500 ms, read from the lookup's own context; a stalled anonymous Git body freeing its slot at the
+deadline; a request that overlaps a narrowing of the audience serving only the store
+it was authorized for (REST and Git); published commits, including a merge Unbottle
+wrote, keeping their recorded attribution and nothing else; development-mode Git as the local developer; and public answers
+checked against a list of member names, emails, workspace names and storage paths.
+`server/internal/db/readonly_test.go` checks that the read-only handle reads committed
+rows, isn't blocked by an open write, refuses writes even with `query_only` turned off
+(it is opened read-only and a failed open creates no file) and keeps its connection
+limit.
+`server/cmd/unbottle/main_test.go` checks
+that `adopt-repo` resets a public repository to private.
+
 Review actions are saved in Unbottle first and copied to GitHub by a durable sync
 queue. Integration tests run that queue deterministically with `drainAll`, which
 also fails the test if any job is left queued, blocked or failing; assertions about

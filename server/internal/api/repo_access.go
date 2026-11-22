@@ -144,7 +144,7 @@ func (s *Server) getRepoAccess(w http.ResponseWriter, r *http.Request) error {
 		"confirmHint":  confirmHint,
 		"devMode":      s.Auth == nil || s.Auth.CurrentMode() == auth.ModeDev,
 	}
-	out["visibility"], out["visibilityAvailable"] = repo.Visibility, s.RepoVisibility
+	out["visibility"], out["visibilityAvailable"], out["publicAvailable"] = repo.Visibility, s.RepoVisibility, s.publicReposOn()
 	if p >= permAdmin {
 		grants, err := s.repoGrants(ctx, repo)
 		if err != nil {

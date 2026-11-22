@@ -52,6 +52,8 @@ type Server struct {
 	// by Unbottle; clone URLs are then not advertised.
 	GitHTTPDisabled bool
 	RepoVisibility  bool
+	PublicRepos     bool
+	PublicDB        *sql.DB
 
 	mirrors sync.Map // repo name -> *gitx.Mirror
 	checks  checksCache
@@ -74,6 +76,11 @@ type Server struct {
 	verifiedSnaps sync.Map
 	refLock       refLocks
 	gitSlots      chan struct{}
+
+	publicGitSlots  chan struct{}
+	publicReadSlots chan struct{}
+	publicHook      atomic.Pointer[func(ctx context.Context, stage string)]
+	routePatterns   []string
 
 	// lab is the experimental Continuous Lab's object store; nil while the lab is off (see
 	// SetContinuousLab). labHook is a test hook run at named points of lab writes.
@@ -103,7 +110,8 @@ func (s *Server) Routes() http.Handler {
 		s.Auth.OnSignIn = s.requeueForActor
 		s.Auth.OnRevoked = s.onRevoked
 	}
-	mux := http.NewServeMux()
+	s.routePatterns = nil
+	mux := newRouteTable(&s.routePatterns)
 	h := func(pattern string, fn func(w http.ResponseWriter, r *http.Request) error) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			if err := fn(w, r); err != nil {
@@ -129,14 +137,14 @@ func (s *Server) Routes() http.Handler {
 	hr := func(pattern string, fn func(w http.ResponseWriter, r *http.Request) error) {
 		h(pattern, func(w http.ResponseWriter, r *http.Request) error { return withReason(fn(w, r)) })
 	}
-	hr("GET /api/repos/{repo}", s.getRepo)
+	hr("GET /api/repos/{repo}", s.memberBrowse(s.getRepo))
 	hr("PATCH /api/repos/{repo}", s.patchRepo)
-	hr("GET /api/repos/{repo}/refs", s.getRefs)
-	hr("GET /api/repos/{repo}/resolve", s.resolveRev)
-	hr("GET /api/repos/{repo}/tree", s.getTree)
-	hr("GET /api/repos/{repo}/blob", s.getBlob)
-	hr("GET /api/repos/{repo}/raw", s.getRaw)
-	hr("GET /api/repos/{repo}/history", s.getHistory)
+	hr("GET /api/repos/{repo}/refs", s.memberBrowse(s.getRefs))
+	hr("GET /api/repos/{repo}/resolve", s.memberBrowse(s.resolveRev))
+	hr("GET /api/repos/{repo}/tree", s.memberBrowse(s.getTree))
+	hr("GET /api/repos/{repo}/blob", s.memberBrowse(s.getBlob))
+	hr("GET /api/repos/{repo}/raw", s.memberBrowse(s.getRaw))
+	hr("GET /api/repos/{repo}/history", s.memberBrowse(s.getHistory))
 	hr("POST /api/repos/{repo}/branches", s.createBranch)
 	hr("DELETE /api/repos/{repo}/branches/{branch...}", s.deleteBranch)
 	hr("POST /api/repos/{repo}/published-branches", s.publishBranch)
@@ -218,7 +226,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/events", s.Events.ServeHTTP)
 	h("POST /webhooks/github", s.webhook)
 
-	root := http.NewServeMux()
+	root := newRouteTable(&s.routePatterns)
 	root.Handle("/healthz", s.Health())
 	root.Handle("/readyz", s.Health())
 	root.HandleFunc("GET /auth/login", s.Auth.Login)
@@ -232,8 +240,27 @@ func (s *Server) Routes() http.Handler {
 	root.Handle("/webhooks/github", mux)
 	// Git smart HTTP authenticates with API tokens itself; cookies and CSRF don't apply.
 	root.Handle("/git/", s.gitHandler())
+	root.Handle("/api/public/", s.publicHandler())
 	root.Handle("/", s.requireUser(mux))
 	return root
+}
+
+type routeTable struct {
+	*http.ServeMux
+	patterns *[]string
+}
+
+func newRouteTable(patterns *[]string) routeTable {
+	return routeTable{ServeMux: http.NewServeMux(), patterns: patterns}
+}
+
+func (t routeTable) Handle(pattern string, h http.Handler) {
+	*t.patterns = append(*t.patterns, pattern)
+	t.ServeMux.Handle(pattern, h)
+}
+
+func (t routeTable) HandleFunc(pattern string, fn func(http.ResponseWriter, *http.Request)) {
+	t.Handle(pattern, http.HandlerFunc(fn))
 }
 
 // logout ends the session. A cross-site page can't sign people out: a request from another
