@@ -975,6 +975,10 @@ renders only the rows on screen and keeps the reader's place in a change's diff
 when a save adds files above it or rewrites the hunk being read (then it stays
 at the same place in that file).
 
+A change page also has a **Checks** section: what agents reported on its
+current head, with findings in its diff, and the latest results for earlier
+heads marked as earlier. See [checks](checks.md).
+
 The browser cannot create, edit or sync a change.
 
 **Review.** On a change's page its owner, with write access, sees **Request
@@ -1015,6 +1019,7 @@ URL.
 | `land_change` | `repo`, `change`, `expectedHead` | the land answer |
 | `request_change_review` | `repo`, `change`, `expectedHead` | the review answer |
 | `abandon_change` | `repo`, `change` | the abandoned change |
+| `list_change_checks` | `repo`, `change` | the change's [checks](checks.md) per head |
 
 Each call below is followed by its answer (`"…"` marks fields left out; they
 are the same as in the REST examples above).

@@ -81,12 +81,6 @@ type checkIn struct {
 	Annotations []checkAnnotation `json:"annotations"`
 }
 
-func checkLimits() map[string]any {
-	return map[string]any{"maxName": checkMaxName, "maxSummary": checkMaxSummary, "maxDetails": checkMaxDetails, "maxUrl": checkMaxURL,
-		"maxAgent": checkMaxAgent, "maxAnnotations": checkMaxAnnotations, "maxTitle": checkMaxTitle, "maxMessage": checkMaxMessage,
-		"reportsKept": checkKeep, "maxNamesPerCommit": checkMaxNames, "maxRequestBytes": checkMaxBody}
-}
-
 func checkInvalid(field, format string, a ...any) error {
 	return errReason(400, "invalid_input", map[string]any{"field": field}, format, a...)
 }

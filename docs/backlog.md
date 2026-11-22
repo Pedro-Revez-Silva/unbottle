@@ -105,6 +105,24 @@ revision stays; a future collector must treat every revision recorded in
 `revisions` for a pull request with a `change_id` as a root (or repair the pins
 first), or the review's history of that revision would stop rendering.
 
+### Review submission: pending comments keep their old positions
+
+A reviewer writes a pending line comment on revision A (say `a.go`, line 20,
+right side; it is stored with `commit_sha` A). The pull request then moves to
+revision B, for example a push or an updated change review that inserts a line
+above that code. The reviewer submits the review on B. `submitReviewFor` in
+`server/internal/api/reviews.go` publishes every pending comment of the
+reviewer with `commit_sha` set to B (`UPDATE comments SET pending=0,
+commit_sha=?`) and the line, side and path written on A unchanged. For a
+GitHub-linked pull request, the review payload it builds (`reviewPayload` with
+`Commit: p.HeadSHA` and each comment's `Path`, `Line` and `Side`) does the same.
+So the comment is published at B line 20, one line above the code it was
+written on. A pending comment must keep the revision it was written on, be
+moved to its line on B, or be refused with the reviewer told, rather than be
+republished at the old position against the new revision. Line comments saved
+at once already state their head (`expectedHeadSha`) and are refused when the
+pull request moved.
+
 ### Phase-two slice: public repositories
 
 Implemented on the server only, off by default (`UNBOTTLE_PUBLIC_REPOS`, effective

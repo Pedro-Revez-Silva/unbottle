@@ -1,0 +1,213 @@
+# Checks
+
+A **check** is what an agent or a tool says about one exact commit: a name, a
+status, a one-line summary, optional Markdown details and a link, and optional
+findings at specific lines (annotations). People see the checks for the commit
+they are looking at on a PR's review page and on a change's page.
+
+Checks are for anything that examines code: a test run, a gate, a reviewer
+model, an agent clicking through a feature. The model knows nothing about any
+particular process; the reporter picks the name and decides what it means.
+
+Checks record results. They do not run anything and they do not gate anything:
+see [what is not built](#not-built-yet).
+
+## The model
+
+A check belongs to a repository and an exact commit (the full 40-character ID).
+Its fields:
+
+| field | meaning |
+|---|---|
+| `name` | a stable key chosen by the reporter, such as `tests`, `gate`, `review/gpt` or `qa/login-flow` |
+| `status` | `running`, `passed`, `failed`, `neutral` or `skipped` |
+| `summary` | one line |
+| `details` | optional Markdown, shown sanitized |
+| `url` | optional `http` or `https` link to the full result |
+| `startedAt`, `finishedAt` | RFC 3339 times. `running` has no `finishedAt` and defaults `startedAt` to now; any other status defaults `finishedAt` to now |
+| `agent` | optional free-text label for the agent or tool, such as a model's name |
+| `annotations` | optional findings, below |
+
+The server adds `id`, `commit`, `reporter` (`{"id", "name"}`: the account that
+reported it) and `reportedAt`.
+
+An annotation has `path` (repository-relative), `startLine`, an optional
+`endLine` (defaults to `startLine`), `side` (`right`, the default, for the new
+version of the file; `left` for the old one, so a finding can sit on a deleted
+line), `level` (`notice`, `warning` or `failure`), an optional one-line `title`
+and a `message`.
+
+### Reporting again replaces, and keeps history
+
+The newest report for a commit and name is the current one. Reporting the same
+name on the same commit again replaces it as current; the earlier reports stay
+in that check's history, newest first. The normal sequence is a `running`
+report when the work starts and a finished report when it ends. Reporting the
+same name on another commit is a separate check.
+
+### A check is about a commit, and commits move
+
+A PR gets new revisions when its branch moves; a change gets a new head with
+every save. A result is never shown as current for a commit other than the one
+it was reported on.
+
+- **Review page.** The checks for the revision shown are current. Results for
+  earlier revisions of the PR are listed separately as earlier, with the
+  revision they were for and how many revisions ago that was. Their findings are
+  not drawn in the diff, since the lines may have moved; the list says how many
+  there were.
+- **Change page.** The same, for the change's current head and its earlier
+  heads (each save is a head).
+- When a name has a result on the current revision or head, the earlier results
+  of that name are not repeated on the page; they stay available from the
+  per-revision and per-head routes.
+- A check for any other commit is stored and can be read by commit.
+
+A report is accepted for a commit the repository's store has, a commit of one
+of its changes, or a head one of its PRs has had. Anything else answers `404`
+with reason `commit_not_found`.
+
+## Access
+
+- Reporting needs `write` on the repository (`403 forbidden` below that).
+- Reading follows what the checks are shown on: a PR's checks need access to
+  the PR, a change's checks need access to the change (and changes turned on),
+  and the commit routes need `read` on the repository in the full view.
+- Checks are invisible to the published and public audiences: someone who can
+  only see a repository's published branches gets the same `404` as for a
+  repository that does not exist, and anonymous callers never reach the API.
+
+A report sends one `checks` event on the repository's event stream to everyone
+who can see the repository; open review and change pages refetch their checks.
+
+## Limits
+
+| limit | value |
+|---|---|
+| `name` | 1 to 100 characters of letters, digits and `. _ : / -`, starting with a letter or digit |
+| `summary`, `agent` | one line, at most 300 and 100 bytes |
+| `details` | at most 64 KiB of UTF-8 |
+| `url` | at most 2048 bytes |
+| annotations per report | 100 |
+| annotation `title` | one line, at most 200 bytes |
+| annotation `message` | 1 to 4096 bytes |
+| request body | 1 MiB; unknown fields are refused |
+| reports kept per commit and name | the newest 20; older ones are deleted |
+| names per commit | 200; a report of a new name past that answers `409 too_many_checks` |
+| heads walked back for a change | 100 |
+
+An invalid field answers `400 invalid_input` with the field in `field` (for
+example `annotations[1].endLine`). Reads apply the same bounds.
+
+## REST
+
+### Report a check
+
+`POST /api/repos/{repo}/checks`
+
+```json
+{
+  "commit": "8f2c3e1d9a4b5c6d7e8f90123456789abcdef012",
+  "name": "tests",
+  "status": "failed",
+  "summary": "2 of 14 tests failed",
+  "details": "Ran `bun test`.",
+  "url": "https://ci.example/runs/42",
+  "agent": "qa-bot",
+  "annotations": [
+    {"path": "src/app.ts", "startLine": 1, "level": "failure", "title": "Version", "message": "The bumped version has no test"},
+    {"path": "src/app.ts", "startLine": 3, "endLine": 4, "level": "warning", "message": "These limits are never checked"},
+    {"path": "src/old.ts", "startLine": 2, "side": "left", "level": "notice", "message": "This deleted guard was the only check"}
+  ]
+}
+```
+
+answers `201` with the report as stored (defaults filled in).
+
+### Read checks
+
+| route | answer |
+|---|---|
+| `GET /api/repos/{repo}/checks?commit=SHA` | `{"commit", "checks": [current report per name], "truncated"}` |
+| `GET /api/repos/{repo}/checks/history?commit=SHA&name=N` | `{"commit", "name", "current", "history": [newest first, current included]}`, or `404 check_not_found` |
+| `GET /api/prs/{id}/checks` | `{"headSha", "revisions": [set, …]}` |
+| `GET /api/repos/{repo}/changes/{change}/checks` | `{"head", "heads": [set, …], "view": […]}` |
+
+A set is `{"commit", "current", "ago", "checks"}`: the current revision or head
+first (`current: true`, `ago: 0`, present even with no checks), then earlier
+ones that have checks, newest first, `ago` counting revisions or heads back. A
+change's `view` is what its page shows: one check per name, the newest across
+the sets, in the shape below.
+
+### On the review page
+
+`GET /api/prs/{id}/status` already carries a PR's checks in the shape the page
+consumes from GitHub. Unbottle's checks are added to the same `checks` list, so
+there is one code path for both. Each entry has `source` (`github` or
+`unbottle`). Unbottle entries also have `commitSha`, `reporter`, `agent` and
+`details`, and an earlier one has `revisionsAgo` and `annotationCount` instead
+of `annotations`. The status's `checkSummary` counts only current checks, and
+only GitHub's failing checks block a merge. For a GitHub-linked repository the
+page shows both sources together and labels each row GitHub or Unbottle.
+
+## MCP tools
+
+Each tool runs the REST handler with the caller's identity, so access, limits
+and answers are the same.
+
+| tool | arguments | answer |
+|---|---|---|
+| `report_check` | `repo`, `commit`, `name`, `status`, `summary`?, `details`?, `url`?, `startedAt`?, `finishedAt`?, `agent`?, `annotations`? | the report |
+| `list_checks` | `repo`, `commit` | the commit's current checks |
+| `get_check` | `repo`, `commit`, `name` | current and history |
+| `list_pr_checks` | `pr` | per revision |
+| `list_change_checks` | `repo`, `change` | per head |
+
+## CLI
+
+```sh
+unbottle check report -repo atlas -commit 8f2c3e1… -name tests -status running -agent qa-bot
+unbottle check report -repo atlas -commit 8f2c3e1… -name tests -status failed \
+  -summary "2 of 14 tests failed" -details-file report.md -annotations findings.json
+unbottle check list -repo atlas -commit 8f2c3e1…
+unbottle check list -pr 12
+```
+
+`-annotations` names a JSON file holding a list of annotations as above.
+`-details` takes the Markdown inline instead of `-details-file`. Add `-json` for
+the server's answer.
+
+Inside a [change directory](changes.md#working-from-a-directory) (or with
+`-dir D`), the server, repository and commit default to that directory's change
+and the head it reflects, so an agent working there reports with just a name
+and a status:
+
+```sh
+unbottle check report -name tests -status passed -summary "14 tests passed"
+unbottle check list
+```
+
+`check list` in a change directory lists the change's checks per head.
+
+## Web
+
+- **Review page.** The checks pill in the review bar counts the current
+  revision's checks (`2/3 checks · 1 failing`) and adds `· N earlier` when
+  earlier revisions have results. Its list shows current checks first, then
+  "Earlier revisions, not this one" with the revision and how long ago. A
+  check's findings and details open under it. Current findings are drawn in the
+  diff at their lines: the last line of a range, the old side for `left`, the
+  old path of a renamed file for `left`. A finding on a path the diff does not
+  contain stays in the list and is not drawn.
+- **Change page.** A Checks section with the same list, for heads, and the
+  current head's findings in the change's diff.
+- Both update live when a check is reported.
+
+## Not built yet
+
+- No gating: no required checks, and checks have no effect on landing a change
+  or merging a PR.
+- No runner: Unbottle runs nothing; agents and tools report what they ran.
+- No link from a check to scenarios or recorded evidence.
+- No deleting a check, other than the history limit and deleting the
+  repository.

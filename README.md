@@ -51,6 +51,12 @@ The review experience includes:
   shows them live: what can land, what conflicts, which files several changes
   touch, and each change's diff, with Land and Abandon for those allowed. Off by
   default (`UNBOTTLE_CHANGES`). See [changes](docs/changes.md).
+- **Checks from agents**: anyone with write access reports what they found on
+  an exact commit (a name, a status, a summary, details and findings at
+  specific lines) over REST, MCP or `unbottle check`. The review page and the
+  change page show the checks for the revision or head shown, with findings in
+  the diff, and mark results for earlier revisions as earlier. They record
+  results only: nothing runs them and they gate nothing. See [checks](docs/checks.md).
 - **Media from CI**: CI uploads screenshots and recordings with an API token, tied to the commit they were made for and grouped per run. Before/after image comparisons are shown with a slider. Videos can be transcribed: captions, a clickable transcript, and search over what was said.
 - **Agent-friendly**: an MCP server at `/mcp` gives agents a PR's full context in walkthrough order (with hunk IDs, review state, failing checks and video transcripts), plus comments, reviews, metadata and suggestions, and lets them propose walkthroughs for the author to accept. `unbottle pr context <id>` prints the same context. See [Agents](#agents).
 
@@ -278,6 +284,8 @@ unbottle change create notes -title "Add notes"           # a change, with UNBOT
 unbottle change checkout notes ch_3k… work src docs/*.md  # only the files asked for, no clone
 unbottle change watch work                   # saves edits as they settle; prints overlaps and conflicts at once
 unbottle change status work | save work | sync work | land work
+unbottle check report -repo app -commit $SHA -name tests -status failed -annotations findings.json   # docs/checks.md
+unbottle check list -pr 12                  # checks per revision; inside a change directory, per head
 ```
 
 ### Trying the GitHub flow without GitHub
@@ -346,6 +354,7 @@ Tools:
 | `create_pr(repo, title, body, base, head, publish, draft, reviewers?, assignees?, labels?)` | Save a PR from available Git refs and optionally queue GitHub publication; `githubNumber` is initially zero until published |
 | `update_pr_meta(pr, add_reviewers?, remove_reviewers?, add_assignees?, remove_assignees?, labels?, draft?, base?)` | Save reviewers, assignees, labels, draft and base branch locally, then synchronize (write access) |
 | `apply_suggestions(pr, items, message?)` | Commit ```` ```suggestion ```` blocks from comments as one commit (write access) |
+| `report_check`, `list_checks`, `get_check`, `list_pr_checks`, `list_change_checks` | Report and read [checks](docs/checks.md) on an exact commit, per PR revision or per change head (reporting needs write access) |
 
 ### Walkthrough proposals
 

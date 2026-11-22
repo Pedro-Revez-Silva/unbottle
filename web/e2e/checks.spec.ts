@@ -1,0 +1,228 @@
+import { test as plain, expect, type Browser, type Page, type TestInfo } from "@playwright/test";
+import { execFileSync, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { port, start, stop, test as linked } from "./fixtures";
+
+type Reporter = (body: Record<string, unknown>) => Promise<{ status: number; body: any }>;
+
+async function hosted(info: TestInfo, browser: Browser) {
+  const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const bin = process.env.UNBOTTLE_E2E_BIN;
+  if (!bin) throw new Error("Run this suite with the Playwright global setup");
+  const dir = info.outputPath("testdata");
+  const work = resolve(dir, "work");
+  mkdirSync(work, { recursive: true });
+  const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(UNBOTTLE_|GITHUB_|GH_|GIT_)/.test(key)));
+  Object.assign(env, {
+    GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0",
+    GIT_AUTHOR_NAME: "Alice Example", GIT_AUTHOR_EMAIL: "alice@acme.example", GIT_COMMITTER_NAME: "Alice Example", GIT_COMMITTER_EMAIL: "alice@acme.example",
+  });
+  const github = `http://127.0.0.1:${await port()}`;
+  const workos = `http://127.0.0.1:${await port()}`;
+  const url = `http://127.0.0.1:${await port()}`;
+  Object.assign(env, {
+    UNBOTTLE_ADDR: url.slice("http://".length), UNBOTTLE_PUBLIC_URL: url,
+    UNBOTTLE_DATA_DIR: resolve(dir, "data"), UNBOTTLE_WEB_DIR: resolve(web, "dist"),
+    UNBOTTLE_AUTH_MODE: "workos",
+    UNBOTTLE_WORKOS_API_KEY: "sk_test_fixture", UNBOTTLE_WORKOS_CLIENT_ID: "client_e2e", UNBOTTLE_WORKOS_BASE_URL: workos,
+    UNBOTTLE_WORKOS_TENANTS: "acme=org_acme01",
+    UNBOTTLE_SECRET: randomBytes(32).toString("hex"),
+    UNBOTTLE_GITHUB_API_URL: `${github}/api/v3`, UNBOTTLE_GITHUB_WEB_URL: github, GITHUB_TOKEN: "tok-fixture",
+    UNBOTTLE_CHANGES: "on",
+  });
+  const children: ChildProcess[] = [];
+  const launch = (name: string, args: string[], log: string) => {
+    const s = start(resolve(bin, name), args, env, info.outputPath(log));
+    children.push(s.child);
+    return s;
+  };
+  const close = async () => {
+    for (const child of children.reverse()) await stop(child);
+  };
+  try {
+    await launch("unbottle-fakegh", ["-addr", github.slice(7)], "github.log").ready(`${github}/api/v3/user`);
+    await launch("unbottle-fakeworkos", ["-addr", workos.slice(7), "-client", "client_e2e",
+      "-member", "user_alice=alice@acme.example:org_acme01:member:Alice Example"], "workos.log").ready(`${workos}/sso/jwks/client_e2e`);
+    await launch("unbottle-server", [], "server.log").ready(`${url}/readyz`);
+    const errors: string[] = [];
+    const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.goto(url);
+    await page.getByRole("link", { name: "Sign in to Unbottle" }).click();
+    await page.getByRole("button", { name: "alice@acme.example" }).click();
+    await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
+    const session = async (method: string, path: string, data?: unknown) => {
+      const me = await (await page.request.get(`${url}/api/me`)).json();
+      const res = await page.request.fetch(`${url}${path}`, { method, data, headers: { "X-CSRF-Token": me.csrf } });
+      if (!res.ok()) throw new Error(`${method} ${path}: ${res.status()} ${await res.text()}`);
+      return res.json();
+    };
+    await session("POST", "/api/repos/native", { name: "atlas" });
+    const { token } = await session("POST", "/api/tokens", { name: "qa-agent" }) as { token: string };
+    const call = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`${url}${path}`, {
+        method, headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: res.status, body: await res.json().catch(() => ({})) };
+    };
+    const report: Reporter = (body) => call("POST", "/api/repos/atlas/checks", body);
+    const git = (...args: string[]) => execFileSync("git", ["-C", work, "-c", "credential.helper=", "-c", 'credential.helper=!f() { echo username=unbottle; echo "password=$FIXTURE_TOKEN"; }; f', ...args], {
+      env: { ...env, FIXTURE_TOKEN: token }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    const repoInfo = await session("GET", "/api/repos/atlas") as { clone: { http: string } };
+    git("init", "-q", "-b", "main");
+    git("remote", "add", "unbottle", repoInfo.clone.http);
+    const push = (files: Record<string, string>, message: string, branch = "main") => {
+      for (const [p, content] of Object.entries(files)) {
+        mkdirSync(dirname(resolve(work, p)), { recursive: true });
+        writeFileSync(resolve(work, p), content);
+      }
+      git("add", "-A");
+      git("-c", "commit.gpgsign=false", "commit", "-qm", message);
+      git("push", "-q", "unbottle", `HEAD:${branch}`);
+      return git("rev-parse", "HEAD");
+    };
+    push({ "src/app.ts": "export const version = 1;\nexport const name = \"atlas\";\n", "README.md": "# Atlas\n" }, "Initial atlas");
+    return { url, page, errors, session, call, report, push, git, close };
+  } catch (e) {
+    await close();
+    throw e;
+  }
+}
+
+const marker = (page: Page) => page.evaluate(() => ((window as any).__noReload = "kept"));
+const kept = (page: Page) => page.evaluate(() => (window as any).__noReload);
+
+const failing = (commit: string) => ({
+  commit, name: "tests", status: "failed", summary: "2 of 14 tests failed", agent: "qa-bot",
+  details: "Ran `bun test`.\n\n- **version** expected 2\n- **limits** unchecked",
+  annotations: [
+    { path: "src/app.ts", startLine: 1, level: "failure", title: "Version", message: "The bumped version has no test" },
+    { path: "src/app.ts", startLine: 3, endLine: 4, level: "warning", title: "Limits", message: "These limits are never checked" },
+  ],
+});
+
+plain("review page of a hosted repository: checks arrive live, findings sit at their lines, a new revision marks them earlier", async ({ browser }, info) => {
+  plain.setTimeout(120_000);
+  const H = await hosted(info, browser);
+  try {
+    const { page } = H;
+    H.git("checkout", "-qb", "feature/limits");
+    const head = H.push({ "src/app.ts": "export const version = 2;\nexport const name = \"atlas\";\nexport const maxMaps = 10;\nexport const maxLayers = 5;\n" }, "Add limits", "feature/limits");
+    const pr = await H.session("POST", "/api/prs", { repo: "atlas", title: "Add map limits", headRef: "feature/limits", baseRef: "main" }) as { id: number };
+    await page.goto(`${H.url}/prs/${pr.id}`);
+    await expect(page.getByText("export const maxLayers = 5;")).toBeVisible();
+    await expect(page.locator(".checks-pill"), "a PR with no reports shows no checks").toHaveCount(0);
+    await marker(page);
+
+    expect((await H.report({ commit: head, name: "tests", status: "running", summary: "Running the suite", agent: "qa-bot" })).status).toBe(201);
+    const pill = page.locator(".checks-pill");
+    await expect(pill).toContainText("0/1 checks · 1 running");
+    expect((await H.report(failing(head))).status).toBe(201);
+    await expect(pill).toContainText("0/1 checks · 1 failing");
+    await expect(page.locator(".annotation")).toHaveCount(2);
+    const version = page.locator(".annotation.level-failure");
+    await expect(version).toContainText("Version: The bumped version has no test");
+    const limits = page.locator(".annotation.level-warning");
+    await expect(limits).toContainText("Limits: These limits are never checked");
+    const lineAbove = async (ann: typeof version) => ann.evaluate((el) => {
+      const index = Number(el.closest("[data-index]")?.getAttribute("data-index"));
+      return el.closest(".vrow")?.parentElement?.querySelector(`[data-index="${index - 1}"]`)?.textContent ?? "";
+    });
+    expect(await lineAbove(version), "the failure is drawn under line 1").toContain("export const version = 2;");
+    expect(await lineAbove(limits), "a range is drawn under its last line").toContain("export const maxLayers = 5;");
+    expect(await kept(page), "the report arrived without a reload").toBe("kept");
+
+    await pill.click();
+    const pop = page.getByRole("dialog", { name: "Checks" });
+    await expect(pop).toContainText("tests");
+    await expect(pop).toContainText("failed");
+    await expect(pop).toContainText("2 of 14 tests failed");
+    await expect(pop).toContainText("2 in diff");
+    await expect(pop).toContainText("by Alice Example · qa-bot");
+    await pop.getByText("2 findings").click();
+    await expect(pop.locator(".check-findings li")).toHaveText([/src\/app\.ts:1 Version: The bumped version has no test/, /src\/app\.ts:3–4 Limits: These limits are never checked/]);
+    await expect(pop.locator(".markdown strong").first()).toHaveText("version");
+    await pill.click();
+
+    const next = H.push({ "src/app.ts": "export const version = 2;\nexport const name = \"atlas\";\nexport const maxMaps = 10;\nexport const maxLayers = 6;\n" }, "Raise the layer limit", "feature/limits");
+    await expect(page.getByText("export const maxLayers = 6;")).toBeVisible({ timeout: 15_000 });
+    await expect(pill).toContainText("no checks on this revision · 1 earlier");
+    await expect(page.locator(".annotation"), "findings for an earlier revision are not drawn on this one").toHaveCount(0);
+    await pill.click();
+    await expect(pop).toContainText("No checks on this revision yet.");
+    await expect(pop).toContainText("Earlier revisions, not this one:");
+    await expect(pop.locator(".check-row.earlier")).toContainText(`on ${head.slice(0, 7)}, 1 revision ago · 2 findings there`);
+    await pill.click();
+
+    expect((await H.report({ commit: next, name: "tests", status: "passed", summary: "14 tests passed", agent: "qa-bot" })).status).toBe(201);
+    await expect(pill).toContainText("1/1 checks");
+    await expect(pill).not.toContainText("earlier");
+    expect(await kept(page)).toBe("kept");
+
+    const perRevision = await H.call("GET", `/api/prs/${pr.id}/checks`);
+    expect(perRevision.body.revisions.map((r: any) => [r.commit, r.current, r.ago, r.checks.map((c: any) => c.status)])).toEqual([[next, true, 0, ["passed"]], [head, false, 1, ["failed"]]]);
+    expect(H.errors).toEqual([]);
+  } finally {
+    await H.close();
+  }
+});
+
+plain("change page: checks for the current head, findings in its diff, a save marks them earlier", async ({ browser }, info) => {
+  plain.setTimeout(120_000);
+  const H = await hosted(info, browser);
+  try {
+    const { page } = H;
+    const CH = "/api/repos/atlas/changes";
+    let c = (await H.call("POST", CH, { title: "Add map limits" })).body;
+    const saveOps = async (content: string) => {
+      const r = await H.call("POST", `${CH}/${c.id}/saves`, { expectedHead: c.head, idempotencyKey: randomBytes(6).toString("hex"), operations: [{ op: "put", path: "src/app.ts", content }] });
+      expect(r.status).toBeLessThan(300);
+      c = r.body.change;
+      return c.head as string;
+    };
+    const first = await saveOps("export const version = 2;\nexport const name = \"atlas\";\nexport const maxMaps = 10;\nexport const maxLayers = 5;\n");
+    await page.goto(`${H.url}/repos/atlas/changes/${c.id}`);
+    const section = page.getByRole("region", { name: "Checks" });
+    await expect(section).toContainText("No checks on this head yet.");
+    await marker(page);
+
+    expect((await H.report(failing(first))).status).toBe(201);
+    await expect(section).toContainText("tests");
+    await expect(section).toContainText("failed");
+    await expect(section).toContainText("2 in diff");
+    await expect(page.locator(".annotation")).toHaveCount(2);
+    await expect(page.locator(".annotation.level-failure")).toContainText("The bumped version has no test");
+    expect(await kept(page), "the report arrived without a reload").toBe("kept");
+
+    await saveOps("export const version = 2;\nexport const name = \"atlas\";\nexport const maxMaps = 10;\nexport const maxLayers = 6;\n");
+    await page.reload();
+    await expect(page.getByText("export const maxLayers = 6;")).toBeVisible();
+    await expect(section).toContainText("No checks on this head yet.");
+    await expect(section).toContainText("Earlier heads, not this one:");
+    await expect(section.locator(".check-row.earlier")).toContainText(`on ${first.slice(0, 7)}, 1 head ago · 2 findings there`);
+    await expect(page.locator(".annotation")).toHaveCount(0);
+    expect(H.errors).toEqual([]);
+  } finally {
+    await H.close();
+  }
+});
+
+linked("a GitHub-linked repository shows GitHub's checks and Unbottle's together, each labelled", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  await app.api(page, "POST", "/api/repos/project/checks", { commit: app.head, name: "review/agent", status: "neutral", summary: "Read the greeting change", agent: "qa-bot" });
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await page.locator(".checks-pill").click();
+  const pop = page.getByRole("dialog", { name: "Checks" });
+  const ours = pop.locator(".check-row").filter({ hasText: "review/agent" });
+  await expect(ours.locator(".tag").first()).toHaveText("Unbottle");
+  const theirs = pop.locator(".check-row").filter({ hasNotText: "review/agent" });
+  expect(await theirs.count()).toBeGreaterThan(0);
+  for (const row of await theirs.all()) await expect(row.locator(".tag").first()).toHaveText("GitHub");
+});
+

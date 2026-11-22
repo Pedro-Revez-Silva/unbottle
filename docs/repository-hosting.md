@@ -219,9 +219,12 @@ the change queue instead of merging (see
 change's content at the reviewed revision; when the target moved since, the
 landed commit is that content merged onto the new tip.
 
-There is no native CI runner, required external-check registration, native
-auto-merge, signed-commit policy, code-owner policy or merge queue yet. Approval
-and thread rules are not a claim that tests have run. Approvals exclude the PR
+Agents and tools can report [checks](checks.md) on any commit of a hosted
+repository, and the review page shows them for the revision shown. They record
+results only. There is no native CI runner, no required checks (a check never
+blocks a merge), no native auto-merge, signed-commit policy, code-owner policy
+or merge queue yet. Approval and thread rules are not a claim that tests have
+run. Approvals exclude the PR
 author, but do not exclude every contributor or the last person who pushed;
 stricter reviewer-independence policies remain future work. Existing GitHub-backed
 merges and GitHub protection remain separate and unchanged.
