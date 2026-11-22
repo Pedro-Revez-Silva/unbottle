@@ -5,6 +5,7 @@ import { api, owns, type Annotation, type Comment, type DiffManifest, type FileD
 import { useHighlight, type Token } from "../lib/highlight";
 import { ago, useEvent, useMediaQuery, useStoredFlag } from "../lib/util";
 import { markdown } from "../lib/markdown";
+import { annotationsAt, indexAnnotations } from "../lib/annotations";
 import { useCommentActions, useCommentCtx } from "../lib/comments";
 import { SyncBadge } from "./SyncStatus";
 
@@ -162,14 +163,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     return byHunkLine;
   }, [p.comments, hunks, files]);
 
-  const annsByLine = useMemo(() => {
-    const m = new Map<string, Annotation[]>();
-    for (const a of p.annotations) {
-      const k = `${a.path}:${a.endLine || a.startLine}`;
-      m.set(k, [...(m.get(k) ?? []), a]);
-    }
-    return m;
-  }, [p.annotations]);
+  const annsByLine = useMemo(() => indexAnnotations(p.annotations), [p.annotations]);
 
   const rows = useMemo(() => {
     const out: Row[] = [];
@@ -215,10 +209,8 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
             out.push({ t: "line", key: `l:${hid}:${li}`, file: f, hunk: h, i: li, sectionKey: s.key });
             const l = body?.[li];
             if (!l) continue;
-            if (l.n && l.k !== "-") {
-              const anns = annsByLine.get(`${f.path}:${l.n}`);
-              if (anns) out.push({ t: "annotation", key: `a:${hid}:${l.n}`, file: f, hunk: h, anns, sectionKey: s.key });
-            }
+            const anns = annotationsAt(annsByLine, f, l);
+            if (anns) out.push({ t: "annotation", key: `a:${hid}:${li}`, file: f, hunk: h, anns, sectionKey: s.key });
             for (const side of ["LEFT", "RIGHT"] as const) {
               const n = side === "LEFT" ? (l.k === "-" ? l.o : undefined) : l.n;
               if (!n) continue;

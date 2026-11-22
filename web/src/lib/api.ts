@@ -284,7 +284,7 @@ export type TranscriptSegment = { start: number; end: number; text: string };
 export type TranscriptHit = { mediaId: number; title: string; start: number; end: number; text: string };
 
 export type Review = { id: number; author: string; authorId?: number; state: string; body?: string; commitSha: string; githubUrl?: string; submittedAt: string; sync?: SyncState };
-export type Annotation = { path: string; startLine: number; endLine: number; level: "notice" | "warning" | "failure"; title?: string; message: string };
+export type Annotation = { path: string; startLine: number; endLine: number; level: "notice" | "warning" | "failure"; title?: string; message: string; side?: "left" | "right" };
 export type Check = {
   name: string;
   status: string;
@@ -294,6 +294,13 @@ export type Check = {
   startedAt?: string;
   completedAt?: string;
   annotations?: Annotation[];
+  source?: "github" | "unbottle";
+  commitSha?: string;
+  revisionsAgo?: number;
+  annotationCount?: number;
+  reporter?: string;
+  agent?: string;
+  details?: string;
 };
 export type Status = {
   reviewers: { user: string; authorId?: number; state: string; commitSha: string; stale: boolean }[];

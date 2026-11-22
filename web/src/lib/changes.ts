@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { req, type DiffManifest, type Line, type RevisionId } from "./api";
+import { req, type Check, type DiffManifest, type Line, type RevisionId } from "./api";
 
 export type Person = { id: number; name: string };
 export type Blocker = "conflict" | "protected_branch" | "target_not_found" | "nothing_to_land" | "review_outdated" | "review_not_ready";
@@ -27,6 +27,8 @@ export type ChangeReview = {
   moved: boolean;
   newerSaves: number;
 };
+
+export type ChangeChecks = { head: string; view: Check[] };
 
 export type Change = {
   id: string;
@@ -139,6 +141,7 @@ export const changesApi = {
     return read<LookupAnswer>(`${repoPath(repo)}?${q}`);
   },
   change: (repo: string, id: string) => read<Change>(`${repoPath(repo)}/${encodeURIComponent(id)}`),
+  checks: (repo: string, id: string) => read<ChangeChecks>(`${repoPath(repo)}/${encodeURIComponent(id)}/checks`),
   diff: (repo: string, id: string, head: string) => read<DiffManifest>(`${repoPath(repo)}/${encodeURIComponent(id)}/diff?${new URLSearchParams({ head })}`),
   hunks: (repo: string, id: string, ids: string[], head: string) =>
     read<Record<string, Line[]>>(`${repoPath(repo)}/${encodeURIComponent(id)}/hunks?${new URLSearchParams({ ids: ids.join(","), head })}`),

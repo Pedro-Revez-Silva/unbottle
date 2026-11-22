@@ -3,7 +3,8 @@ import { DefaultGlobalNotFound, Link, useNavigate, useParams, useSearch } from "
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DiffView } from "../components/DiffView";
-import { ApiError, type DiffManifest, type RepoInfo, type Section } from "../lib/api";
+import { ApiError, type Annotation, type DiffManifest, type RepoInfo, type Section } from "../lib/api";
+import { ChecksList } from "../components/Checks";
 import {
   changesApi,
   loadDiff,
@@ -616,7 +617,11 @@ function ChangeDetail({ r, id }: { r: RepoInfo; id: string }) {
     queryFn: () => changesApi.change(r.name, id),
     retry: (n, e) => !(e instanceof ApiError && e.status < 500) && n < 1,
   });
-  useLiveRefetch(() => change.refetch({ cancelRefetch: false }), { poll: CHANGE_POLL, gap: CHANGE_GAP });
+  const checks = useQuery({ queryKey: ["checks", "change", r.name, id], queryFn: () => changesApi.checks(r.name, id) });
+  useLiveRefetch(
+    () => Promise.all([change.refetch({ cancelRefetch: false }), checks.refetch({ cancelRefetch: false })]),
+    { poll: CHANGE_POLL, gap: CHANGE_GAP },
+  );
   const ch = change.data;
   const diff = useQuery({
     queryKey: ["changes", r.name, "diff", id, ch?.base, ch?.head],
@@ -684,7 +689,18 @@ function ChangeDetail({ r, id }: { r: RepoInfo; id: string }) {
         {ch.description ? <div className="md ch-desc" dangerouslySetInnerHTML={{ __html: markdown(ch.description) }} /> : <p className="muted small">No description.</p>}
       </section>
       {open && ch.status && <Overlaps r={r} ch={ch} />}
-      <ChangeDiff r={r} ch={ch} diff={diff} shown={shownDiff} unseen={unseen} />
+      <section className="ch-section" aria-labelledby="ch-checks">
+        <h3 id="ch-checks">Checks</h3>
+        {checks.data ? <ChecksList checks={checks.data.view} unit="head" /> : checks.error ? <p className="warn small">Checks couldn't be loaded.</p> : <span className="spinner" aria-label="Loading checks" />}
+      </section>
+      <ChangeDiff
+        r={r}
+        ch={ch}
+        diff={diff}
+        shown={shownDiff}
+        unseen={unseen}
+        annotations={checks.data && checks.data.head === shownHead ? checks.data.view.filter((c) => !c.revisionsAgo).flatMap((c) => c.annotations ?? []) : []}
+      />
     </article>
   );
 }
@@ -1025,7 +1041,21 @@ function diffHeight(m: DiffManifest) {
 
 type DiffData = Awaited<ReturnType<typeof loadDiff>>;
 
-function ChangeDiff({ r, ch, diff, shown, unseen }: { r: RepoInfo; ch: Change; diff: UseQueryResult<DiffData>; shown?: DiffData; unseen: Unseen }) {
+function ChangeDiff({
+  r,
+  ch,
+  diff,
+  shown,
+  unseen,
+  annotations,
+}: {
+  r: RepoInfo;
+  ch: Change;
+  diff: UseQueryResult<DiffData>;
+  shown?: DiffData;
+  unseen: Unseen;
+  annotations: Annotation[];
+}) {
   const manifest = shown?.manifest;
   const lazy = useLineLoader((ids) => changesApi.hunks(r.name, ch.id, ids, manifest!.to), `${ch.id}:${manifest?.to ?? ""}`);
   const lines = useMemo(() => {
@@ -1085,7 +1115,7 @@ function ChangeDiff({ r, ch, diff, shown, unseen }: { r: RepoInfo; ch: Change; d
             onReply={asyncNoop}
             onResolve={noop}
             onDeletePending={noop}
-            annotations={[]}
+            annotations={annotations}
             me={0}
             focus={null}
             onActiveSection={noop}

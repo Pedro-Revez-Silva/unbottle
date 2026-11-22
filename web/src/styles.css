@@ -426,7 +426,19 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 /* Each popover opens under the button that toggles it. */
 .popover-anchor { position: relative; display: inline-flex; }
 .popover-anchor > .popover { left: 0; right: auto; }
-.check-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.check-row { display: flex; flex-direction: column; gap: 2px; font-size: 13px; min-width: 0; }
+.check-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.check-meta { display: flex; flex-wrap: wrap; gap: 8px; padding-left: 16px; }
+.check-row.earlier { opacity: 0.75; }
+.check-earlier { color: var(--warn); }
+.checks-list { display: flex; flex-direction: column; gap: 8px; }
+.checks-earlier-head { margin: 4px 0 0; border-top: 1px solid var(--border); padding-top: 6px; }
+.check-details { padding-left: 16px; }
+.check-details > summary { cursor: pointer; color: var(--muted, inherit); }
+.check-findings { margin: 4px 0 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.check-findings .level-failure > code { color: var(--del); }
+.check-findings .level-warning > code { color: var(--warn); }
+.checks-pill.earlier { color: var(--warn); opacity: 0.85; }
 .check-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .check-dot.good { background: var(--add); }
 .check-dot.bad { background: var(--del); }

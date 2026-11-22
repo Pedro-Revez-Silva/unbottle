@@ -477,7 +477,7 @@ func (s *Server) listChangeChecks(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
-	return ok(w, map[string]any{"head": ch.Head, "heads": sets})
+	return ok(w, map[string]any{"head": ch.Head, "heads": sets, "view": checksForView(sets)})
 }
 
 func checkToGH(c checkReport, ago int) gh.Check {

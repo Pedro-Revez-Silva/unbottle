@@ -5,6 +5,7 @@ import { short } from "../lib/util";
 import { useKeepOnScreen } from "../lib/util";
 import { useRevisionBinding, type RevisionBinding } from "../lib/revisionBinding";
 import { LandPopover, ReviewedChange, RevisionMoved } from "./ReviewedChange";
+import { ChecksList } from "./Checks";
 
 // Merge-readiness in the header: reviewers, CI, blockers, and the review/merge actions.
 // canMerge: write access (merging, auto-merge and branch updates all need it).
@@ -56,7 +57,7 @@ export function ReviewBar({ pr, me, comments, canMerge, shown }: ReviewBarProps)
     <div className="review-bar" ref={ref}>
       {pr.change && <ReviewedChange pr={pr} change={pr.change} landed={landed} canClose={canMerge} />}
       {st && <Reviewers st={st} />}
-      {st && st.checkSummary.total > 0 && (
+      {st && st.checks.length > 0 && (
         <span className="popover-anchor">
           <button
             ref={(b) => void (triggers.current.checks = b)}
@@ -65,9 +66,10 @@ export function ReviewBar({ pr, me, comments, canMerge, shown }: ReviewBarProps)
             aria-controls={open === "checks" ? "checks-popover" : undefined}
             onClick={() => toggle("checks")}
           >
-            {checkIcon(st)} {st.checkSummary.passed}/{st.checkSummary.total} checks
+            {checkIcon(st)} {st.checkSummary.total > 0 ? `${st.checkSummary.passed}/${st.checkSummary.total} checks` : "no checks on this revision"}
             {st.checkSummary.failed > 0 && ` · ${st.checkSummary.failed} failing`}
             {st.checkSummary.pending > 0 && ` · ${st.checkSummary.pending} running`}
+            {earlierCount(st) > 0 && ` · ${earlierCount(st)} earlier`}
           </button>
           {open === "checks" && <ChecksPopover checks={st.checks} error={st.checksError} />}
         </span>
@@ -144,37 +146,25 @@ function Reviewers({ st }: { st: Status }) {
 function checkTone(st: Status) {
   if (st.checkSummary.failed) return "bad";
   if (st.checkSummary.pending) return "running";
+  if (!st.checkSummary.total) return "earlier";
   return "good";
 }
+const earlierCount = (st: Status) => st.checks.filter((c) => !!c.revisionsAgo).length;
 function checkIcon(st: Status) {
-  return st.checkSummary.failed ? "✕" : st.checkSummary.pending ? "◌" : "✓";
+  return st.checkSummary.failed ? "✕" : st.checkSummary.pending ? "◌" : st.checkSummary.total ? "✓" : "○";
 }
 
 function ChecksPopover({ checks, error }: { checks: Check[]; error?: string }) {
   const pop = useRef<HTMLDivElement>(null);
   useKeepOnScreen(pop);
-  const sorted = [...checks].sort((a, b) => rank(a) - rank(b));
   return (
     <div ref={pop} className="popover checks-pop" id="checks-popover" role="dialog" aria-label="Checks">
       {error && <p className="warn small">{error}</p>}
-      {sorted.map((c, i) => (
-        <div key={i} className="check-row">
-          <span className={`check-dot ${c.status !== "completed" ? "running" : ok(c) ? "good" : "bad"}`} aria-hidden />
-          <a href={c.url} target="_blank" rel="noreferrer">
-            {c.name}
-          </a>
-          <span className="muted small">{c.status !== "completed" ? c.status.replace("_", " ") : c.conclusion}</span>
-          {c.summary && <span className="muted small ellipsis">{c.summary}</span>}
-          {!!c.annotations?.length && <span className="tag">{c.annotations.length} in diff</span>}
-        </div>
-      ))}
+      <ChecksList checks={checks} unit="revision" />
     </div>
   );
 }
 const headMoved = (e: unknown) => e instanceof ApiError && e.data.reason === "head_changed";
-
-const ok = (c: Check) => ["success", "neutral", "skipped"].includes(c.conclusion);
-const rank = (c: Check) => (c.status !== "completed" ? 1 : ok(c) ? 2 : 0);
 
 type ReviewPopoverProps = { pr: PR; me: number; pending: number; draft: Draft; setDraft: (d: Draft) => void; revision: RevisionBinding; onDone: () => void };
 
