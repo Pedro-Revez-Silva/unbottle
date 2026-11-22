@@ -746,3 +746,371 @@ test("a save that finishes after the editor was reopened keeps the newer draft, 
   await expect(card.getByRole("textbox")).toHaveCount(0);
   await expect(card.getByRole("button")).toHaveCount(0);
 });
+
+test("a double-click on Save sends one save and reports one outcome", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  const card = page.getByRole("region", { name: "Overview" });
+  const saves: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "PATCH" && r.url().endsWith(`/api/prs/${pr.id}`)) saves.push(r.postData() ?? "");
+  });
+  await card.getByRole("button", { name: "Edit title and description" }).click();
+  await card.getByRole("textbox", { name: "Description (Markdown)" }).fill("Saved with a double-click.");
+  await card.getByRole("button", { name: "Save", exact: true }).dblclick();
+  await expect(card.locator(".md")).toHaveText("Saved with a double-click.");
+  await expect(card.getByRole("button", { name: "Edit title and description" })).toBeVisible();
+  await expect(card.getByRole("alert")).toHaveCount(0);
+  expect(saves).toHaveLength(1);
+  expect(await app.api(page, "GET", `/api/prs/${pr.id}`)).toMatchObject({ body: "Saved with a double-click.", textRevision: 2 });
+});
+
+test("when someone else changed the description meanwhile, the editor keeps the person's text and shows exactly what it would replace", async ({ app, page, browser }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  const other = await (await browser.newContext()).newPage();
+  await app.signIn(other, "reviewer");
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  const card = page.getByRole("region", { name: "Overview" });
+  const body = card.getByRole("textbox", { name: "Description (Markdown)" });
+  await card.getByRole("button", { name: "Edit title and description" }).click();
+  await body.fill("The author's own wording.");
+  let holdReads = true;
+  await page.route(`**/api/prs/${pr.id}`, (route) => (route.request().method() === "GET" && holdReads ? new Promise<void>(() => {}) : route.fallback()));
+  const stored = async () => (await app.api(other, "GET", `/api/prs/${pr.id}`)) as { body: string; textRevision: number };
+
+  await app.api(other, "PATCH", `/api/prs/${pr.id}`, { body: "The reviewer's rewrite." });
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  const conflict = card.locator(".overview-conflict");
+  await expect(conflict).toContainText("The title or description changed while you were editing. Your text is still in the editor.");
+  await expect(conflict.locator(".overview-current .md")).toHaveText("The reviewer's rewrite.");
+  await expect(body).toHaveValue("The author's own wording.");
+  expect(await stored()).toMatchObject({ body: "The reviewer's rewrite.", textRevision: 2 });
+
+  await app.api(other, "PATCH", `/api/prs/${pr.id}`, { body: "The reviewer's second rewrite, not yet shown." });
+  await conflict.getByRole("button", { name: "Replace it with mine" }).click();
+  await expect(conflict.locator(".overview-current .md")).toHaveText("The reviewer's second rewrite, not yet shown.");
+  expect(await stored()).toMatchObject({ body: "The reviewer's second rewrite, not yet shown.", textRevision: 3 });
+
+  holdReads = false;
+  await conflict.getByRole("button", { name: "Replace it with mine" }).click();
+  await expect(card.locator(".md")).toHaveText("The author's own wording.");
+  await expect(conflict).toHaveCount(0);
+  expect(await stored()).toMatchObject({ body: "The author's own wording.", textRevision: 4 });
+});
+
+test("a save that succeeds after the reader lost access leaves the page showing that the PR can't be read", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  const card = page.getByRole("region", { name: "Overview" });
+  let releaseSave!: () => void;
+  const saveHeld = new Promise<void>((r) => (releaseSave = r));
+  let releaseRead!: () => void;
+  const readHeld = new Promise<void>((r) => (releaseRead = r));
+  let refuseReads = false;
+  let holdReads = false;
+  let readAsked!: () => void;
+  const readWasAsked = new Promise<void>((r) => (readAsked = r));
+  await page.route(`**/api/prs/${pr.id}`, async (route) => {
+    if (route.request().method() === "PATCH") {
+      const response = await route.fetch();
+      await saveHeld;
+      return route.fulfill({ response });
+    }
+    if (route.request().method() !== "GET") return route.fallback();
+    if (holdReads) {
+      readAsked();
+      await readHeld;
+    }
+    if (refuseReads) return route.fulfill({ status: 404, contentType: "application/json", body: '{"error":"not found"}' }).catch(() => {});
+    return route.fallback().catch(() => {});
+  });
+  await card.getByRole("button", { name: "Edit title and description" }).click();
+  await card.getByRole("textbox", { name: "Description (Markdown)" }).fill("Saved just before access ended.");
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(async () => ((await app.api(page, "GET", `/api/prs/${pr.id}`)) as { body: string }).body).toBe("Saved just before access ended.");
+  refuseReads = true;
+  await page.getByRole("button", { name: "Refresh" }).click();
+  const notFound = page.getByRole("heading", { name: "Pull request not found" });
+  await expect(notFound).toBeVisible({ timeout: 15_000 });
+  holdReads = true;
+  releaseSave();
+  await readWasAsked;
+  await expect(notFound).toBeVisible();
+  await expect(page.getByRole("region", { name: "Overview" })).toHaveCount(0);
+  releaseRead();
+  await expect(notFound).toBeVisible();
+  await expect(page.getByRole("region", { name: "Overview" })).toHaveCount(0);
+});
+
+test("after a save that never answers and a reload, the server keeps the save it accepted and refuses the other", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  const card = page.getByRole("region", { name: "Overview" });
+  const body = card.getByRole("textbox", { name: "Description (Markdown)" });
+  const stuck: Record<string, unknown>[] = [];
+  let holdSaves = true;
+  await page.route(`**/api/prs/${pr.id}`, (route) => {
+    if (route.request().method() !== "PATCH" || !holdSaves) return route.fallback();
+    stuck.push(route.request().postDataJSON());
+    return new Promise<void>(() => {});
+  });
+  const stored = async () => ((await app.api(page, "GET", `/api/prs/${pr.id}`)) as { body: string }).body;
+
+  await card.getByRole("button", { name: "Edit title and description" }).click();
+  await body.fill("Sent first, arrives last.");
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(() => stuck.length).toBe(1);
+  holdSaves = false;
+  await page.reload();
+  await card.getByRole("button", { name: "Edit title and description" }).click();
+  await body.fill("Saved after the reload.");
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(card.locator(".md")).toHaveText("Saved after the reload.");
+  const late = await page.request.fetch(`${app.url}/api/prs/${pr.id}`, {
+    method: "PATCH", data: stuck[0], headers: { "X-CSRF-Token": (await (await page.request.get(`${app.url}/api/me`)).json()).csrf },
+  });
+  expect(late.status()).toBe(409);
+  expect(await stored()).toBe("Saved after the reload.");
+
+  holdSaves = true;
+  await card.getByRole("button", { name: "Edit title and description" }).click();
+  await body.fill("Sent before a reload, arrives first.");
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(() => stuck.length).toBe(2);
+  holdSaves = false;
+  await page.reload();
+  await card.getByRole("button", { name: "Edit title and description" }).click();
+  await body.fill("Written after the reload, based on what it showed.");
+  await app.api(page, "PATCH", `/api/prs/${pr.id}`, stuck[1]);
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  const conflict = card.locator(".overview-conflict");
+  await expect(conflict).toContainText("The title or description changed while you were editing. Your text is still in the editor.");
+  await expect(conflict.locator(".overview-current .md")).toHaveText("Sent before a reload, arrives first.");
+  await expect(body).toHaveValue("Written after the reload, based on what it showed.");
+  expect(await stored()).toBe("Sent before a reload, arrives first.");
+});
+
+test("a save that answers after access was lost and restored leaves the draft opened since then open with its text", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  const card = page.getByRole("region", { name: "Overview" });
+  const body = card.getByRole("textbox", { name: "Description (Markdown)" });
+  const save = card.getByRole("button", { name: "Save", exact: true });
+  let releaseSave!: () => void;
+  const saveHeld = new Promise<void>((r) => (releaseSave = r));
+  let refuseReads = false;
+  await page.route(`**/api/prs/${pr.id}`, async (route) => {
+    if (route.request().method() === "PATCH") {
+      await saveHeld;
+      return route.fallback().catch(() => {});
+    }
+    if (refuseReads) return route.fulfill({ status: 403, contentType: "application/json", body: '{"error":"no access to this repository"}' }).catch(() => {});
+    return route.fallback().catch(() => {});
+  });
+  await card.getByRole("button", { name: "Edit title and description" }).click();
+  await body.fill("Saved before access was lost.");
+  await save.click();
+  refuseReads = true;
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByRole("heading", { name: "Couldn't load this pull request" })).toBeVisible({ timeout: 15_000 });
+  refuseReads = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await card.getByRole("button", { name: "Edit title and description" }).click();
+  await body.fill("Written after access came back.");
+  const saved = page.waitForResponse((r) => r.url().endsWith(`/api/prs/${pr.id}`) && r.request().method() === "PATCH");
+  releaseSave();
+  expect((await saved).status()).toBe(200);
+  await page.waitForResponse((r) => r.url().endsWith(`/api/prs/${pr.id}`) && r.request().method() === "GET");
+  await expect(save).toBeEnabled();
+  await expect(body).toHaveValue("Written after access came back.");
+
+  await save.click();
+  const conflict = card.locator(".overview-conflict");
+  await expect(conflict.locator(".overview-current .md")).toHaveText("Saved before access was lost.");
+  await expect(body).toHaveValue("Written after access came back.");
+  await conflict.getByRole("button", { name: "Replace it with mine" }).click();
+  await expect(card.locator(".md")).toHaveText("Written after access came back.");
+  expect(await app.api(page, "GET", `/api/prs/${pr.id}`)).toMatchObject({ body: "Written after access came back.", textRevision: 3 });
+});
+
+test("a save that never answers does not hold back a draft opened after access was lost and restored", async ({ app, page, browser }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  const other = await (await browser.newContext()).newPage();
+  await app.signIn(other, "reviewer");
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  const card = page.getByRole("region", { name: "Overview" });
+  const edit = card.getByRole("button", { name: "Edit title and description" });
+  const body = card.getByRole("textbox", { name: "Description (Markdown)" });
+  let saves = 0;
+  let refuseReads = false;
+  await page.route(`**/api/prs/${pr.id}`, (route) => {
+    if (route.request().method() === "PATCH" && ++saves === 1) return new Promise<void>(() => {});
+    if (route.request().method() === "GET" && refuseReads) return route.fulfill({ status: 404, contentType: "application/json", body: '{"error":"not found"}' });
+    return route.fallback();
+  });
+  await edit.click();
+  await body.fill("Sent before access was lost, never answered.");
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(() => saves).toBe(1);
+  refuseReads = true;
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByRole("heading", { name: "Pull request not found" })).toBeVisible({ timeout: 15_000 });
+  refuseReads = false;
+  await app.api(other, "PATCH", `/api/prs/${pr.id}`, { title: pr.title });
+  await edit.click();
+  await card.getByRole("button", { name: "Cancel" }).click();
+  await edit.click();
+  await body.fill("Written after access came back.");
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(card.locator(".md")).toHaveText("Written after access came back.");
+  expect(saves).toBe(2);
+});
+
+test("a save whose answer was lost is saved once, and saving again closes the editor", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  const card = page.getByRole("region", { name: "Overview" });
+  const body = card.getByRole("textbox", { name: "Description (Markdown)" });
+  let saves = 0;
+  await page.route(`**/api/prs/${pr.id}`, async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    if (++saves > 1) return route.fallback();
+    await route.fetch();
+    return route.abort("connectionreset");
+  });
+  await card.getByRole("button", { name: "Edit title and description" }).click();
+  await body.fill("Saved, but its answer was lost.");
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(card.getByRole("alert")).toContainText("Couldn't save");
+  expect(await app.api(page, "GET", `/api/prs/${pr.id}`)).toMatchObject({ body: "Saved, but its answer was lost.", textRevision: 2 });
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(card.locator(".md")).toHaveText("Saved, but its answer was lost.");
+  await expect(card.getByRole("textbox")).toHaveCount(0);
+  await expect(card.locator(".overview-conflict")).toHaveCount(0);
+  expect(saves).toBe(2);
+  expect(await app.api(page, "GET", `/api/prs/${pr.id}`)).toMatchObject({ body: "Saved, but its answer was lost.", textRevision: 2 });
+});
+
+test("Edit is not offered while the PR is being read again, so an editor can't open on text about to be replaced", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  const card = page.getByRole("region", { name: "Overview" });
+  const edit = card.getByRole("button", { name: "Edit title and description" });
+  let releaseReads!: () => void;
+  let readsHeld = new Promise<void>((r) => (releaseReads = r));
+  let holdReads = false;
+  let readAsked!: () => void;
+  let readWasAsked = new Promise<void>((r) => (readAsked = r));
+  await page.route(`**/api/prs/${pr.id}`, async (route) => {
+    if (route.request().method() === "GET" && holdReads) {
+      readAsked();
+      await readsHeld;
+    }
+    return route.fallback().catch(() => {});
+  });
+  holdReads = true;
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await readWasAsked;
+  await expect(edit).toHaveCount(0);
+  holdReads = false;
+  releaseReads();
+  await expect(edit).toBeVisible();
+
+  await edit.click();
+  await card.getByRole("textbox", { name: "Description (Markdown)" }).fill("Saved while the next read is held.");
+  readsHeld = new Promise<void>((r) => (releaseReads = r));
+  readWasAsked = new Promise<void>((r) => (readAsked = r));
+  holdReads = true;
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await readWasAsked;
+  await expect(card.getByRole("textbox")).toHaveCount(0);
+  await expect(edit).toHaveCount(0);
+  holdReads = false;
+  releaseReads();
+  await expect(card.locator(".md")).toHaveText("Saved while the next read is held.");
+  await expect(edit).toBeVisible();
+  await edit.click();
+  await expect(card.getByRole("textbox", { name: "Description (Markdown)" })).toHaveValue("Saved while the next read is held.");
+  await card.getByRole("textbox", { name: "Description (Markdown)" }).fill("Saved again without a conflict.");
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(card.locator(".md")).toHaveText("Saved again without a conflict.");
+  await expect(card.locator(".overview-conflict")).toHaveCount(0);
+});
+
+test("a conflict that answers after access was lost and restored stays with its own editor, not the one opened since", async ({ app, page, browser }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  const path = `/api/prs/${pr.id}`;
+  const other = await (await browser.newContext()).newPage();
+  await app.signIn(other, "reviewer");
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  const card = page.getByRole("region", { name: "Overview" });
+  const body = card.getByRole("textbox", { name: "Description (Markdown)" });
+  const edit = card.getByRole("button", { name: "Edit title and description" });
+  const conflict = card.locator(".overview-conflict");
+  await edit.click();
+  await body.fill("Draft from before access was lost.");
+  let refuseReads = false;
+  let releaseOldConflict!: () => void;
+  const oldConflictHeld = new Promise<void>((r) => (releaseOldConflict = r));
+  let oldConflictReady!: (status: number) => void;
+  const oldConflictStatus = new Promise<number>((r) => (oldConflictReady = r));
+  const saves: unknown[] = [];
+  await page.route(`**${path}`, async (route) => {
+    if (route.request().method() === "PATCH") {
+      saves.push(route.request().postDataJSON());
+      if (saves.length > 1) return route.fallback();
+      const response = await route.fetch();
+      oldConflictReady(response.status());
+      await oldConflictHeld;
+      return route.fulfill({ response });
+    }
+    if (route.request().method() === "GET" && refuseReads) return route.fulfill({ status: 403, contentType: "application/json", body: '{"error":"no access to this repository"}' });
+    return route.fallback();
+  });
+
+  await app.api(other, "PATCH", path, { body: "Collaborator's revision 2." });
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  expect(await oldConflictStatus).toBe(409);
+  refuseReads = true;
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByRole("heading", { name: "Couldn't load this pull request" })).toBeVisible({ timeout: 15_000 });
+  refuseReads = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(card.locator(".md")).toHaveText("Collaborator's revision 2.");
+  await edit.click();
+  await expect(body).toHaveValue("Collaborator's revision 2.");
+  await body.fill("Draft from after access returned.");
+  await expect(card.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+
+  const oldAnswer = page.waitForResponse((r) => r.url().endsWith(path) && r.request().method() === "PATCH");
+  releaseOldConflict();
+  expect((await oldAnswer).status()).toBe(409);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0)))));
+  expect(await conflict.count()).toBe(0);
+  expect(await card.getByRole("alert").count()).toBe(0);
+  await expect(body).toHaveValue("Draft from after access returned.");
+
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(card.locator(".md")).toHaveText("Draft from after access returned.");
+  expect(saves).toMatchObject([
+    { expectedTextRevision: 1, body: "Draft from before access was lost." },
+    { expectedTextRevision: 2, body: "Draft from after access returned." },
+  ]);
+});
