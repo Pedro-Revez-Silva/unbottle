@@ -57,10 +57,10 @@ func chWatchCmd(ctx context.Context, args []string) error {
 	}
 	defer d.Close()
 	wt := &chWatcher{d: d, api: newAPI(d.St.Server), held: map[string]string{}}
-	if err := wt.step(ctx, inc, *settle); err != nil {
+	if err := wt.step(ctx, inc, *settle); err != nil && !(serverTransient(err) && wt.transient(err)) {
 		return err
 	}
-	if err := wt.pollServer(ctx); err != nil {
+	if err := wt.pollServer(ctx); err != nil && !(serverTransient(err) && wt.transient(err)) {
 		return err
 	}
 	tick := time.NewTicker(*interval)

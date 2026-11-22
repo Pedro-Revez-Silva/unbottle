@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type agentOutcome struct {
@@ -19,26 +20,34 @@ type agentOutcome struct {
 	err    error
 }
 
-func agentLand(ctx context.Context, f *changeFixture, c client, title, file, content string) agentOutcome {
-	var ch changeT
-	code, body, err := reqJSON(ctx, c, "POST", f.base, map[string]any{"title": title}, &ch)
-	if err != nil || code != 201 {
-		return agentOutcome{file: file, code: code, err: fmt.Errorf("create: %d %s %v", code, body, err)}
+var busyAnswers atomic.Int64
+
+func reqUntilNotBusy(ctx context.Context, c client, method, path string, in any, out any) (int, []byte, error) {
+	for {
+		code, body, err := reqJSON(ctx, c, method, path, in, out)
+		if err != nil || code != 503 || !strings.Contains(string(body), `"reason":"busy"`) {
+			return code, body, err
+		}
+		busyAnswers.Add(1)
+		select {
+		case <-ctx.Done():
+			return code, body, ctx.Err()
+		case <-time.After(time.Duration(busyRetryAfterSeconds) * time.Second):
+		}
 	}
-	return agentSaveLand(ctx, f, c, ch, file, content)
 }
 
 func agentSaveLand(ctx context.Context, f *changeFixture, c client, ch changeT, file, content string) agentOutcome {
 	out := agentOutcome{file: file}
 	var saved changeWriteT
-	code, body, err := reqJSON(ctx, c, "POST", f.base+"/"+ch.ID+"/saves", map[string]any{"expectedHead": ch.Head, "idempotencyKey": nextKey(),
+	code, body, err := reqUntilNotBusy(ctx, c, "POST", f.base+"/"+ch.ID+"/saves", map[string]any{"expectedHead": ch.Head, "idempotencyKey": nextKey(),
 		"operations": []map[string]any{put(file, content)}}, &saved)
 	if err != nil || code != 201 {
 		out.code, out.err = code, fmt.Errorf("save: %d %s %v", code, body, err)
 		return out
 	}
 	var landed map[string]any
-	code, body, err = reqJSON(ctx, c, "POST", f.base+"/"+ch.ID+"/land", map[string]any{"expectedHead": saved.Change.Head}, &landed)
+	code, body, err = reqUntilNotBusy(ctx, c, "POST", f.base+"/"+ch.ID+"/land", map[string]any{"expectedHead": saved.Change.Head}, &landed)
 	out.code, out.err = code, err
 	if code != 200 {
 		out.reason = string(body)
@@ -74,37 +83,90 @@ func TestChangeConcurrentAgents(t *testing.T) {
 	start := f.tip()
 	const agents = 300
 	writers := []client{f.dan, f.carol}
-	results := make([]agentOutcome, agents)
-	var wg sync.WaitGroup
-	for i := 0; i < agents; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			results[i] = agentLand(ctx, f, writers[i%2], fmt.Sprintf("agent %d", i), fmt.Sprintf("agents/a%03d/out.txt", i), fmt.Sprintf("agent %d\n", i))
-		}(i)
+	busyFor := func(d time.Duration) {
+		release := holdWriteLock(t, f.e.srv.DB)
+		time.AfterFunc(d, release)
 	}
-	wg.Wait()
-	var want []string
-	for _, r := range results {
-		if r.err != nil || r.code != 200 {
-			t.Fatalf("agent %s: %d %v %s", r.file, r.code, r.err, r.reason)
+	pastTimeout := 12 * time.Second
+	files := make([]string, agents)
+	saved := make([]changeT, agents)
+	inParallel := func(each func(i int) error) {
+		t.Helper()
+		errs := make([]error, agents)
+		var wg sync.WaitGroup
+		for i := 0; i < agents; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				errs[i] = each(i)
+			}(i)
 		}
-		want = append(want, r.file)
-	}
-	if commits := f.linearHistory(t, start); len(commits) != agents {
-		t.Fatalf("%d commits landed, want %d", len(commits), agents)
-	}
-	sort.Strings(want)
-	got := strings.Split(gitIn(t, f.mainDir(), "ls-tree", "-r", "--name-only", "main", "agents"), "\n")
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("final tree has %d agent files, want %d", len(got), len(want))
-	}
-	for _, p := range []string{"README.md", "src/app.go"} {
-		if gitIn(t, f.mainDir(), "rev-parse", "main:"+p) != gitIn(t, f.mainDir(), "rev-parse", start+":"+p) {
-			t.Fatalf("%s changed", p)
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("agent %d: %v", i, err)
+			}
 		}
 	}
-	gitIn(t, f.mainDir(), "fsck", "--strict", "--no-dangling")
+
+	if !t.Run("creates saves and syncs that meet a busy database answer busy and apply once when sent again", func(t *testing.T) {
+		busyAnswers.Store(0)
+		busyFor(pastTimeout)
+		inParallel(func(i int) error {
+			c := writers[i%2]
+			files[i] = fmt.Sprintf("agents/a%03d/out.txt", i)
+			var ch changeT
+			if code, body, err := reqUntilNotBusy(ctx, c, "POST", f.base, map[string]any{"title": fmt.Sprintf("agent %d", i)}, &ch); err != nil || code != 201 {
+				return fmt.Errorf("create: %d %s %v", code, body, err)
+			}
+			var out changeWriteT
+			if code, body, err := reqUntilNotBusy(ctx, c, "POST", f.base+"/"+ch.ID+"/saves", map[string]any{"expectedHead": ch.Head, "idempotencyKey": nextKey(),
+				"operations": []map[string]any{put(files[i], fmt.Sprintf("agent %d\n", i))}}, &out); err != nil || code != 201 {
+				return fmt.Errorf("save: %d %s %v", code, body, err)
+			}
+			if code, body, err := reqUntilNotBusy(ctx, c, "POST", f.base+"/"+ch.ID+"/sync", map[string]any{"expectedHead": out.Change.Head, "idempotencyKey": nextKey()}, nil); err != nil || code >= 300 {
+				return fmt.Errorf("sync: %d %s %v", code, body, err)
+			}
+			saved[i] = out.Change
+			return nil
+		})
+		if busyAnswers.Load() == 0 {
+			t.Fatal("the database was never too busy, so creates, saves and syncs did not meet a busy answer")
+		}
+		for i := range saved {
+			if got := f.get(writers[i%2], saved[i].ID); got.Saves != 1 || got.Head != saved[i].Head {
+				t.Fatalf("agent %d: %d saves at %s, want exactly its one save", i, got.Saves, got.Head)
+			}
+		}
+		t.Logf("%d busy answers to creates, saves and syncs, each sent again until it went through", busyAnswers.Load())
+	}) {
+		return
+	}
+
+	t.Run("lands of every saved change then land each one once, without a busy database", func(t *testing.T) {
+		inParallel(func(i int) error {
+			code, body, err := reqJSON(ctx, writers[i%2], "POST", f.base+"/"+saved[i].ID+"/land", map[string]any{"expectedHead": saved[i].Head}, nil)
+			if err != nil || code != 200 {
+				return fmt.Errorf("land: %d %s %v", code, body, err)
+			}
+			return nil
+		})
+		if commits := f.linearHistory(t, start); len(commits) != agents {
+			t.Fatalf("%d commits landed, want %d", len(commits), agents)
+		}
+		want := append([]string(nil), files...)
+		sort.Strings(want)
+		got := strings.Split(gitIn(t, f.mainDir(), "ls-tree", "-r", "--name-only", "main", "agents"), "\n")
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("final tree has %d agent files, want %d", len(got), len(want))
+		}
+		for _, p := range []string{"README.md", "src/app.go"} {
+			if gitIn(t, f.mainDir(), "rev-parse", "main:"+p) != gitIn(t, f.mainDir(), "rev-parse", start+":"+p) {
+				t.Fatalf("%s changed", p)
+			}
+		}
+		gitIn(t, f.mainDir(), "fsck", "--strict", "--no-dangling")
+	})
 }
 
 func TestChangeConcurrentSameFile(t *testing.T) {

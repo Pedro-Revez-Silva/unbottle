@@ -58,7 +58,7 @@ func (s *samples) add(op string, start time.Time, d time.Duration) {
 }
 
 type counters struct {
-	conflicts, replays, errors, retries, stale atomic.Int64
+	conflicts, replays, errors, retries, stale, busy atomic.Int64
 }
 
 type loader struct {
@@ -138,27 +138,42 @@ type apiError struct {
 func (e *apiError) Error() string { return fmt.Sprintf("HTTP %d %s: %s", e.status, e.reason, e.body) }
 
 func (l *loader) call(ctx context.Context, method, path string, in, out any) error {
+	for {
+		wait, err := l.callOnce(ctx, method, path, in, out)
+		if wait == 0 {
+			return err
+		}
+		l.n.busy.Add(1)
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+	}
+}
+
+func (l *loader) callOnce(ctx context.Context, method, path string, in, out any) (time.Duration, error) {
 	var body []byte
 	if in != nil {
 		var err error
 		if body, err = json.Marshal(in); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(l.cfg.base, "/")+path, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+l.cfg.token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := l.client.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if resp.StatusCode >= 300 {
 		var e struct {
@@ -169,12 +184,19 @@ func (l *loader) call(ctx context.Context, method, path string, in, out any) err
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
-		return &apiError{status: resp.StatusCode, reason: e.Reason, body: msg}
+		if resp.StatusCode == http.StatusServiceUnavailable && e.Reason == "busy" {
+			wait := time.Second
+			if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 {
+				wait = time.Duration(s) * time.Second
+			}
+			return wait, &apiError{status: resp.StatusCode, reason: e.Reason, body: msg}
+		}
+		return 0, &apiError{status: resp.StatusCode, reason: e.Reason, body: msg}
 	}
 	if out != nil {
-		return json.Unmarshal(b, out)
+		return 0, json.Unmarshal(b, out)
 	}
-	return nil
+	return 0, nil
 }
 
 func (l *loader) timed(op string, fn func() error) error {
@@ -295,8 +317,8 @@ func (l *loader) report(wall time.Duration) {
 		}
 		fmt.Printf("%-7s %7d %9.2f %9.1f %9s %9s %9s %9s\n", op, len(ds), span, rate, ms(percentile(ds, .5)), ms(percentile(ds, .95)), ms(percentile(ds, .99)), ms(percentile(ds, 1)))
 	}
-	fmt.Printf("land conflicts %d, stale heads %d, save replays %d, transport retries %d, errors %d\n",
-		l.n.conflicts.Load(), l.n.stale.Load(), l.n.replays.Load(), l.n.retries.Load(), l.n.errors.Load())
+	fmt.Printf("land conflicts %d, stale heads %d, save replays %d, transport retries %d, busy answers sent again %d, errors %d\n",
+		l.n.conflicts.Load(), l.n.stale.Load(), l.n.replays.Load(), l.n.retries.Load(), l.n.busy.Load(), l.n.errors.Load())
 	for msg, n := range l.errs {
 		fmt.Printf("  %dx %s\n", n, msg)
 	}

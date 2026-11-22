@@ -749,7 +749,7 @@ func (s *Server) changeRoutes(h func(string, func(http.ResponseWriter, *http.Req
 	}
 	const p = "/api/repos/{repo}/changes"
 	c("GET "+p, s.listChanges)
-	c("POST "+p, s.createChange)
+	c("POST "+p, retryable(s.createChange))
 	c("GET "+p+"/{change}", s.getChange)
 	c("GET "+p+"/{change}/tree", s.getChangeTree)
 	c("GET "+p+"/{change}/files", s.getChangeFiles)
@@ -759,8 +759,8 @@ func (s *Server) changeRoutes(h func(string, func(http.ResponseWriter, *http.Req
 	c("POST "+p+"/{change}/export", s.exportChange)
 	c("GET "+p+"/{change}/checks", s.listChangeChecks)
 	c("GET "+p+"/{change}/conflicts", s.getChangeConflicts)
-	c("POST "+p+"/{change}/saves", s.saveChange)
-	c("POST "+p+"/{change}/sync", s.syncChange)
+	c("POST "+p+"/{change}/saves", retryable(s.saveChange))
+	c("POST "+p+"/{change}/sync", retryable(s.syncChange))
 	c("POST "+p+"/{change}/land", s.landChange)
 	c("POST "+p+"/{change}/abandon", s.abandonChange)
 	c("POST "+p+"/{change}/review", s.requestChangeReview)

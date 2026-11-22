@@ -428,6 +428,9 @@ func writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	msg := err.Error()
 	switch {
 	case errors.As(err, &he) && he.reason != "":
+		if after, ok := he.extra["retryAfter"].(int); ok {
+			w.Header().Set("Retry-After", strconv.Itoa(after))
+		}
 		body := map[string]any{}
 		for k, v := range he.extra {
 			body[k] = v

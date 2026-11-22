@@ -109,6 +109,38 @@ func (a *chAPI) sendWith(ctx context.Context, client *http.Client, method, p str
 	return resp, nil
 }
 
+const (
+	chBusyAttempts = 5
+	chBusyMaxWait  = 5 * time.Second
+)
+
+func busyWait(err error) (time.Duration, bool) {
+	var ae *chAPIError
+	if !errors.As(err, &ae) || ae.Status != http.StatusServiceUnavailable || ae.Reason != "busy" {
+		return 0, false
+	}
+	wait := time.Second
+	if s, ok := ae.Body["retryAfter"].(float64); ok && s > 0 {
+		wait = time.Duration(s * float64(time.Second))
+	}
+	return min(wait, chBusyMaxWait), true
+}
+
+func (a *chAPI) sendWhileBusy(ctx context.Context, client *http.Client, method, p string, body []byte) (*http.Response, error) {
+	for attempt := 1; ; attempt++ {
+		resp, err := a.sendWith(ctx, client, method, p, body, "application/json")
+		wait, busy := busyWait(err)
+		if !busy || attempt == chBusyAttempts {
+			return resp, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(wait):
+		}
+	}
+}
+
 func (a *chAPI) call(ctx context.Context, method, p string, in, out any) error {
 	return a.callWith(ctx, chHTTP, method, p, in, out)
 }
@@ -127,7 +159,7 @@ func (a *chAPI) callWith(ctx context.Context, client *http.Client, method, p str
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	resp, err := a.sendWith(ctx, client, method, p, body, "application/json")
+	resp, err := a.sendWhileBusy(ctx, client, method, p, body)
 	if err != nil {
 		return err
 	}
@@ -152,6 +184,12 @@ func reasonOf(err error) string {
 		return ce.Reason
 	}
 	return ""
+}
+
+func serverTransient(err error) bool {
+	var ae *chAPIError
+	var ne *chNetErr
+	return errors.As(err, &ae) && ae.Status >= 500 || errors.As(err, &ne)
 }
 
 func definite(err error) bool {

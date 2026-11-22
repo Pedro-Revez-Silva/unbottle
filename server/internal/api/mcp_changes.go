@@ -186,7 +186,7 @@ func (s *Server) addChangeMCPTools(srv *mcp.Server) {
 		Description: "Start a change on a branch of a repository hosted by Unbottle. You edit it with save_change and read it with read_change_files, without a clone. " +
 			"The answer's head is the expectedHead of your first save.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createChangeArgs) (*mcp.CallToolResult, any, error) {
-		return s.changeTool(ctx, http.MethodPost, s.createChange, in.Repo, "", nil, map[string]any{"target": in.Target, "title": in.Title, "description": in.Description})
+		return s.changeTool(ctx, http.MethodPost, retryable(s.createChange), in.Repo, "", nil, map[string]any{"target": in.Target, "title": in.Title, "description": in.Description})
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "get_change",
@@ -234,14 +234,14 @@ func (s *Server) addChangeMCPTools(srv *mcp.Server) {
 		Description: "Save file operations to your change atomically (all or none). Pass the head you edited as expectedHead; a different head answers stale_head with currentHead. " +
 			"The answer carries the new head and the change's status (mergeable, conflicts, overlaps with other open changes). Deletes apply before puts, so a file can become a directory in one save.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in saveChangeArgs) (*mcp.CallToolResult, any, error) {
-		return s.changeTool(ctx, http.MethodPost, s.saveChange, in.Repo, in.Change, nil, req.Params.Arguments)
+		return s.changeTool(ctx, http.MethodPost, retryable(s.saveChange), in.Repo, in.Change, nil, req.Params.Arguments)
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "sync_change",
 		Description: "Bring your change onto the target branch's current tip. A clean merge moves the base to the tip. A conflicting one answers the conflicting paths and changes nothing, " +
 			"unless resolutions give a put or delete for every conflicting path.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in syncChangeArgs) (*mcp.CallToolResult, any, error) {
-		return s.changeTool(ctx, http.MethodPost, s.syncChange, in.Repo, in.Change, nil, req.Params.Arguments)
+		return s.changeTool(ctx, http.MethodPost, retryable(s.syncChange), in.Repo, in.Change, nil, req.Params.Arguments)
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "land_change",
