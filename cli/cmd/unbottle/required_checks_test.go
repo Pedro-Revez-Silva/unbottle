@@ -35,7 +35,7 @@ func TestPRStatusShowsRequiredChecks(t *testing.T) {
 	e.api("POST", "/api/prs", map[string]any{"repo": e.repo, "title": "Feat", "headRef": "feat", "baseRef": "main"}, 201, &pr)
 	e.api("POST", "/api/repos/"+e.repo+"/checks", map[string]any{"commit": head, "name": "lint", "status": "running"}, 201, nil)
 	out := e.top("pr", "status", strconv.FormatInt(pr.ID, 10))
-	if !strings.Contains(out, "Required checks:\n  tests: no passing result on this commit\n  lint: running\n") || strings.Contains(out, "Ready to merge.") {
+	if !strings.Contains(out, "Required checks:\n  tests: no passing result\n  lint: running\n") || strings.Contains(out, "Ready to merge.") {
 		t.Fatalf("pr status before the checks passed:\n%s", out)
 	}
 	for _, name := range []string{"tests", "lint"} {
@@ -57,13 +57,13 @@ func TestChangeCLIShowsRequiredChecksAndLandsOnceTheyPass(t *testing.T) {
 	head := e.change(id).Head
 	e.api("POST", "/api/repos/"+e.repo+"/checks", map[string]any{"commit": head, "name": "lint", "status": "failed"}, 201, nil)
 	out := e.must("status", dir)
-	for _, want := range []string{"not landable (checks_required)", "required check tests: no passing result on this commit", "required check lint: failed"} {
+	for _, want := range []string{"not landable (checks_required)", "required check tests: no passing result", "required check lint: failed"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("status before the checks passed lacks %q:\n%s", want, out)
 		}
 	}
 	refused := e.fails("checks_required", "land", dir)
-	if !strings.Contains(refused["error"].(string), "tests has no passing result on this commit; lint failed") {
+	if !strings.Contains(refused["error"].(string), "tests (no passing result), lint (failed)") {
 		t.Fatalf("land before the checks passed: %v", refused)
 	}
 	for _, name := range []string{"tests", "lint"} {
@@ -94,7 +94,7 @@ func TestChangeCLILandNamesEachRequiredCheckWhenTheReviewIsNotReady(t *testing.T
 	if err == nil {
 		t.Fatalf("a land without approval or checks succeeded:\n%s", out)
 	}
-	for _, want := range []string{"approval", "unbottle: required check tests: no passing result on this commit\n", "unbottle: required check lint: running\n"} {
+	for _, want := range []string{"approval", "unbottle: required check tests: no passing result\n", "unbottle: required check lint: running\n"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("plain land output lacks %q:\n%s", want, out)
 		}

@@ -154,7 +154,7 @@ func (s *Server) nativeReadiness(ctx context.Context, q execer, p PR, repo Repo,
 		if r.RequireResolvedThreads && unresolved > 0 {
 			block("%d unresolved thread(s)", unresolved)
 		}
-		if err := st.applyRequiredChecks(ctx, q, repo, []string{head}); err != nil {
+		if err := st.applyRequiredChecks(ctx, q, repo, []string{head}, head); err != nil {
 			return st, err
 		}
 	}
@@ -170,7 +170,7 @@ func (st *nativeStatus) blockedExtra() map[string]any {
 	return extra
 }
 
-func (st *nativeStatus) applyRequiredChecks(ctx context.Context, q execer, repo Repo, content []string) error {
+func (st *nativeStatus) applyRequiredChecks(ctx context.Context, q execer, repo Repo, content []string, named string) error {
 	if st.checkBlocker != "" {
 		kept := st.Blockers[:0]
 		for _, b := range st.Blockers {
@@ -190,7 +190,7 @@ func (st *nativeStatus) applyRequiredChecks(ctx context.Context, q execer, repo 
 	}
 	st.RequiredChecks = list
 	if unmet := unmetChecks(list); len(unmet) > 0 {
-		st.checkBlocker = requiredChecksMessage(content[0], unmet)
+		st.checkBlocker = requiredChecksSentence(named, list)
 		st.Blockers = append(st.Blockers, st.checkBlocker)
 	}
 	return nil
@@ -214,7 +214,7 @@ func (s *Server) nativeStatusFor(ctx context.Context, p PR, repo Repo) (nativeSt
 	if moved, err := m.RefValue(ctx, "refs/heads/"+branch); err == nil && moved != gitx.NullOID && moved != p.HeadSHA {
 		st.Blockers = append(st.Blockers, fmt.Sprintf("%s moved to %s; the PR shows it once it is refreshed", branch, short7(moved)))
 		st.CanMerge = false
-		if err := st.applyRequiredChecks(ctx, s.DB, repo, []string{moved}); err != nil {
+		if err := st.applyRequiredChecks(ctx, s.DB, repo, []string{moved}, moved); err != nil {
 			return st, err
 		}
 	}
@@ -394,7 +394,8 @@ func (s *Server) mergeNative(w http.ResponseWriter, r *http.Request, p PR, repo 
 		case "stale_ref":
 			return errReason(409, "stale_ref", nil, "%s changed during the merge; reload and try again", p.BaseRef)
 		case "checks_required":
-			return errReason(409, "merge_blocked", map[string]any{"blockers": []string{out[0].Msg}, "requiredChecks": out[0].checks}, "can't merge: %s", out[0].Msg)
+			sentence := requiredChecksSentence(head, out[0].checks)
+			return errReason(409, "merge_blocked", map[string]any{"blockers": []string{sentence}, "requiredChecks": out[0].checks}, "can't merge: %s", sentence)
 		}
 		return e
 	}

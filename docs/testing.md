@@ -152,7 +152,7 @@ bundle import and creating a branch through the API) is refused while a required
 check is missing, `running`, `failed`, `neutral`, `skipped`, or `passed` and
 then replaced by a `failed`, and `passed` only on another commit (a PR's earlier
 head, a change's earlier head, the pushed tip's parent, or the branch's old tip as
-a merge's second parent), which reads as no passing result on this commit; each refusal names every required check with its
+a merge's second parent), which reads as no passing result for the content; each refusal names every required check with its
 state and commit, the PR's status and the change's status (and the changes
 index) say the same before anyone tries, and the move is accepted once all have
 passed on the right commit. A failing report committed between the request and
@@ -166,7 +166,11 @@ A protection edit whose author stops being an administrator before it is
 stored is refused; a push refusal names all 20 longest required checks in full;
 a PR whose head branch a land moved shows the checks of the new tip before the
 PR is refreshed; an outdated review shows the change head's checks, also when an
-older failure and a pass on the captured revision came before; and
+older failure and a pass on the captured revision came before; a refusal from
+either land route and the PR status name the content moved and never the commit
+a report sits on (a pass on the change head and a failure on the captured
+revision); readiness reports interleaved between its reads never combine into a
+state that did not exist; and
 `review_not_ready` names the required checks too. Without required checks
 (no rule, or a rule that requires none) the PR status while its head branch moved,
 a change's status and the index carry no `requiredChecks`, and a land, a push

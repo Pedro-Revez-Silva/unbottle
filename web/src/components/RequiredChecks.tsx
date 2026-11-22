@@ -1,14 +1,14 @@
 import { ApiError, type RequiredCheck } from "../lib/api";
 import { short } from "../lib/util";
 
-export const requiredChecksBlocker = (b: string) => b.startsWith("required checks have not passed on ");
+export const requiredChecksBlocker = (b: string) => b.includes("required checks have not passed for the content of ");
 
 function stateWords(c: RequiredCheck) {
   switch (c.state) {
     case "passed":
       return "passed";
     case "missing":
-      return "no passing result on this version";
+      return "no passing result";
     case "running":
       return "still running";
     case "failed":

@@ -243,9 +243,9 @@ the land dialog of a reviewed change whose captured revision passed every
 required check, with nothing running; save different content to the change from
 another client; the dialog keeps showing the pass and Land, while a fresh status
 says the review is outdated and the new head has no result. `main` has the same
-gap for a review that becomes outdated. What holds: Land is refused by the
-server, and the refusal lists each unmet required check and reads the status
-again.
+gap for a review that becomes outdated. What holds: a Land submitted then is
+refused as `review_outdated` (the review is checked before required checks are
+evaluated), and the dialog reads the status again.
 
 ### Review submission: pending comments keep their old positions
 

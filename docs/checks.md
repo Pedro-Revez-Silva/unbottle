@@ -139,9 +139,15 @@ move. Merges and lands use the same evaluation as the status reads.
 **What people and agents are told.** Each required check has exactly one state,
 read on the exact content being merged, landed or pushed and on no other commit:
 the status of its newest report there (`passed`, `running`, `failed`, `neutral`
-or `skipped`), or `missing` when there is none. A refusal says a missing check
-"has no passing result on this commit", which is true whether or not another
-commit has a pass. The [checks list](#a-check-is-about-a-commit-and-commits-move)
+or `skipped`), or `missing` when there is none. All the required names are read
+in one statement, so a status is always a state that existed. Every refusal and
+blocker is worded by one function from that list: "required checks have not
+passed for the content of <commit>: tests (failed), lint (no passing result)",
+where the commit is the one the caller asked to move, and each check has only
+its name and state (`missing` reads "no passing result"). A sentence never says
+which commit a report is on: reports are matched by content, so a pass or a
+failure may sit on another commit with the same content. The commit of each
+report is only in the structured `commit` field. The [checks list](#a-check-is-about-a-commit-and-commits-move)
 keeps showing results on earlier revisions and heads with its own label; required
 checks do not repeat or reinterpret them. The list is `requiredChecks`, each entry
 `{"name", "state", "commit"}` (`commit` is the commit of the report, absent when
@@ -157,8 +163,10 @@ checks do not repeat or reinterpret them. The list is `requiredChecks`, each ent
   `GET /api/prs/{id}/status` (and the MCP tool `get_status`), `requiredChecks`
   and the blocker `checks_required` in a change's status (`get_change`,
   `unbottle change status`, the changes index), the merge and land dialogs and
-  the change page. A merge or land refused for them lists each one in the dialog
-  and reads the status again. Without a rule that requires checks, every status,
+  the change page. A merge or land refused for them lists each unmet one in the
+  dialog, one line each and without the aggregate sentence, and reads the status
+  again. A protection edit publishes a `protection` event, which refreshes open
+  PR statuses and change pages. Without a rule that requires checks, every status,
   refusal and move is as it was before required checks existed. The PR status
   counts them on the head branch's tip when the
   branch moved and the pull request has not been refreshed yet, with a blocker

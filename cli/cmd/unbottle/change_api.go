@@ -252,7 +252,7 @@ func refusedChecks(err error) []requiredCheckIn {
 func requiredCheckLine(c requiredCheckIn) string {
 	switch c.State {
 	case "missing":
-		return c.Name + ": no passing result on this commit"
+		return c.Name + ": no passing result"
 	}
 	return c.Name + ": " + c.State
 }

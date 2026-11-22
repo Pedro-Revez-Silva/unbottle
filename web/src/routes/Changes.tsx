@@ -890,7 +890,7 @@ function Actions({ r, ch, shownHead, diffShown, unseen, onDone, reload }: Action
       setLanded(a);
       return onDone(a.change);
     },
-    onError: (e) => e instanceof ApiError && e.status === 409 && reload(),
+    onError: (e) => e instanceof ApiError && e.data.requiredChecks !== undefined && reload(),
   });
   const abandon = useMutation({ mutationFn: () => changesApi.abandon(r.name, ch.id), onSuccess: onDone });
   const canAbandon = (ch.isOwner && r.permission !== "read") || r.permission === "admin";

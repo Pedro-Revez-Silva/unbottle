@@ -2,9 +2,7 @@ package api
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 )
@@ -58,30 +56,36 @@ func inList(n int) string {
 }
 
 func requiredChecksOn(ctx context.Context, q execer, repoID int64, names []string, content []string) ([]requiredCheck, error) {
+	args := append([]any{repoID}, anyOf(names)...)
+	args = append(args, anyOf(content)...)
+	args = append(args, anyOf(content)...)
+	rows, err := q.QueryContext(ctx, `SELECT c.name, c.commit_sha, c.status FROM check_reports c
+		WHERE c.repo_id=? AND c.name IN (`+inList(len(names))+`) AND c.commit_sha IN (`+inList(len(content))+`)
+		AND c.id=(SELECT MAX(x.id) FROM check_reports x WHERE x.repo_id=c.repo_id AND x.name=c.name AND x.commit_sha IN (`+inList(len(content))+`))`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	found := map[string]requiredCheck{}
+	for rows.Next() {
+		var rc requiredCheck
+		if err := rows.Scan(&rc.Name, &rc.Commit, &rc.State); err != nil {
+			return nil, err
+		}
+		found[rc.Name] = rc
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	out := make([]requiredCheck, 0, len(names))
 	for _, name := range names {
-		rc, err := currentRequiredCheck(ctx, q, repoID, name, content)
-		if err != nil {
-			return nil, err
+		rc, ok := found[name]
+		if !ok {
+			rc = requiredCheck{Name: name, State: "missing"}
 		}
 		out = append(out, rc)
 	}
 	return out, nil
-}
-
-func currentRequiredCheck(ctx context.Context, q execer, repoID int64, name string, content []string) (requiredCheck, error) {
-	rc := requiredCheck{Name: name, State: "missing"}
-	args := append([]any{repoID, name}, anyOf(content)...)
-	var commit, status string
-	err := q.QueryRowContext(ctx, `SELECT commit_sha, status FROM check_reports WHERE repo_id=? AND name=? AND commit_sha IN (`+inList(len(content))+`)
-		ORDER BY id DESC LIMIT 1`, args...).Scan(&commit, &status)
-	switch {
-	case err == nil:
-		rc.State, rc.Commit = status, commit
-	case !errors.Is(err, sql.ErrNoRows):
-		return rc, err
-	}
-	return rc, nil
 }
 
 func anyOf(list []string) []any {
@@ -102,26 +106,18 @@ func unmetChecks(list []requiredCheck) []requiredCheck {
 	return out
 }
 
-func requiredCheckWords(c requiredCheck) string {
-	switch c.State {
-	case "missing":
-		return c.Name + " has no passing result on this commit"
-	case "running":
-		return c.Name + " is still running"
-	case "failed":
-		return c.Name + " failed"
-	case "neutral":
-		return c.Name + " is neutral, not passed"
-	case "skipped":
-		return c.Name + " was skipped, not passed"
+func requiredCheckState(c requiredCheck) string {
+	if c.State == "missing" {
+		return "no passing result"
 	}
-	return c.Name + " is " + c.State
+	return c.State
 }
 
-func requiredChecksMessage(commit string, unmet []requiredCheck) string {
+func requiredChecksSentence(named string, list []requiredCheck) string {
+	unmet := unmetChecks(list)
 	words := make([]string, len(unmet))
 	for i, c := range unmet {
-		words[i] = requiredCheckWords(c)
+		words[i] = fmt.Sprintf("%s (%s)", c.Name, requiredCheckState(c))
 	}
-	return fmt.Sprintf("required checks have not passed on %s: %s", short7(commit), strings.Join(words, "; "))
+	return fmt.Sprintf("required checks have not passed for the content of %s: %s", short7(named), strings.Join(words, ", "))
 }
