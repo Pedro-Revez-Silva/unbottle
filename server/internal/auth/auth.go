@@ -141,7 +141,10 @@ type Service struct {
 	refreshing    map[int64]*sync.Mutex
 	refreshFailed map[int64]time.Time
 	locks         map[string]*sync.Mutex
+	recordingUse  sync.Map
 }
+
+const tokenUseInterval = time.Minute
 
 type cachedClient struct {
 	c      *gh.Client
@@ -445,8 +448,8 @@ func (s *Service) fromAPIToken(ctx context.Context, tok string) (*Identity, erro
 
 func (s *Service) fromTokenHash(ctx context.Context, h string) (*Identity, error) {
 	var uid, tid, tenantID int64
-	var exp string
-	if err := s.DB.QueryRowContext(ctx, `SELECT id, user_id, tenant_id, expires_at FROM api_tokens WHERE hash=?`, h).Scan(&tid, &uid, &tenantID, &exp); err != nil {
+	var exp, lastUsed string
+	if err := s.DB.QueryRowContext(ctx, `SELECT id, user_id, tenant_id, expires_at, last_used_at FROM api_tokens WHERE hash=?`, h).Scan(&tid, &uid, &tenantID, &exp, &lastUsed); err != nil {
 		return nil, ErrUnauthenticated
 	}
 	expiry := parseTS(exp)
@@ -457,7 +460,7 @@ func (s *Service) fromTokenHash(ctx context.Context, h string) (*Identity, error
 	if err != nil || !s.usable(t) {
 		return nil, ErrUnauthenticated
 	}
-	s.DB.ExecContext(ctx, `UPDATE api_tokens SET last_used_at=? WHERE id=?`, ts(s.now()), tid)
+	s.recordTokenUse(tid, parseTS(lastUsed))
 	id, err := s.identity(ctx, uid, t)
 	if err != nil {
 		return nil, err
@@ -466,6 +469,23 @@ func (s *Service) fromTokenHash(ctx context.Context, h string) (*Identity, error
 	id.TokenHash = h
 	id.TokenExpiresAt = expiry
 	return id, nil
+}
+
+func (s *Service) recordTokenUse(tid int64, last time.Time) {
+	now := s.now()
+	if now.Sub(last) < tokenUseInterval {
+		return
+	}
+	if _, busy := s.recordingUse.LoadOrStore(tid, true); busy {
+		return
+	}
+	go func() {
+		defer s.recordingUse.Delete(tid)
+		if _, err := s.DB.ExecContext(context.Background(), `UPDATE api_tokens SET last_used_at=? WHERE id=? AND last_used_at<?`,
+			ts(now), tid, ts(now.Add(-tokenUseInterval))); err != nil {
+			slog.Warn("recording API token use", "token", tid, "err", err)
+		}
+	}()
 }
 
 // Querier is the part of *sql.DB and *sql.Tx that StillActive needs.
