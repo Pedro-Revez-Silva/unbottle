@@ -289,6 +289,22 @@ ten-minute default per package (600 s, no test failing); the whole Go job took
 9 min 32 s on GitHub. The 20-minute limit in `deploy/ci/go.Dockerfile` is
 headroom, not the fix: make the package faster or split it.
 
+### Browser test duration
+
+The "Frontend build and browser tests" job on GitHub went from 6 min 38 s on
+`0d6280f` (88 tests) to 14 min 52 s on `dd1055e` (113 tests), whose first attempt
+was cancelled at the job's old 15-minute limit with 99 tests finished; one of them,
+`reading.spec.ts:282`, failed there in 22.9 s and passed on the rerun in 7.9 s. In
+the passing run, setup took 65 s, the end-to-end step spent 59 s before its first
+test (type check and the frontend and Go builds in `e2e/global-setup.ts`), and the
+tests took 12 min 37 s on the two workers `web/playwright.config.ts` sets. The
+slowest tests were the visible-to-hidden refresh test (50 s), the live changes view
+(47 s), the hosted repository flow on desktop (44 s) and on phone (36 s), the
+1,000-change scale test (35 s) and the lab autosave, continuous lab and lab
+integration tests (32 to 33 s); `changes.spec.ts` alone took 275 s of test time and
+`lab.spec.ts` 231 s. The 30-minute limit in `.github/workflows/ci.yml` is headroom,
+not the fix: make the slow tests faster or split the suite across jobs.
+
 ## P3: evaluate after the pilot
 
 - Optional external permission providers beyond GitHub inheritance and native grants.
