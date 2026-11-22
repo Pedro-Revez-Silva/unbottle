@@ -5,6 +5,8 @@ import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState
 import { DiffView } from "../components/DiffView";
 import { ApiError, type Annotation, type DiffManifest, type RepoInfo, type Section } from "../lib/api";
 import { ChecksList } from "../components/Checks";
+import { RequiredChecksList } from "../components/RequiredChecks";
+import { checksRefusal } from "../components/ReviewedChange";
 import {
   changesApi,
   loadDiff,
@@ -73,7 +75,7 @@ export function ChangePage() {
   return <ChangesFrame name={name}>{(r) => <ChangeDetail key={change} r={r} id={change} />}</ChangesFrame>;
 }
 
-const glyph: Record<Standing, string> = { ready: "✓", conflict: "✕", nothing_to_land: "○", protected_branch: "⊘", target_not_found: "!", review_outdated: "↻", review_not_ready: "⊘" };
+const glyph: Record<Standing, string> = { ready: "✓", conflict: "✕", nothing_to_land: "○", protected_branch: "⊘", target_not_found: "!", review_outdated: "↻", review_not_ready: "⊘", checks_required: "◌" };
 
 export function StatePill({ standing, target, label }: { standing: Standing; target: string; label?: string }) {
   return (
@@ -600,6 +602,7 @@ function standsSentence(ch: Change) {
   if (s.blockers.includes("protected_branch")) extra.push(`${t}'s protection rule requires a pull request or approvals, so it can't land yet`);
   if (s.blockers.includes("review_outdated")) extra.push("it was saved after the version its review shows, so the review has to be updated before it can land");
   if (s.blockers.includes("review_not_ready")) extra.push(`its review doesn't yet have what ${t}'s protection rule asks for (approvals, no requested changes, resolved threads)`);
+  if (s.blockers.includes("checks_required")) extra.push(`${t}'s protection rule requires checks that haven't passed on this version`);
   const text = `${where}; ${merge}${extra.length ? `, but ${extra.join(", and ")}` : ""}.`;
   return text[0].toUpperCase() + text.slice(1);
 }
@@ -740,6 +743,7 @@ function WhereItStands({ r, ch }: { r: RepoInfo; ch: Change }) {
       <p className="ch-sentence" data-testid="standing">
         {standsSentence(ch)}
       </p>
+      <RequiredChecksList checks={s.requiredChecks} commit={ch.head} />
       {!s.mergeable && s.conflicts.length > 0 && (
         <ul className="ch-conflicts" aria-label="Conflicting paths">
           {s.conflicts.map((p) => (
@@ -771,6 +775,8 @@ function landRefusal(e: unknown, target: string) {
       return `It was saved after the version its review shows; update the review first. ${untouched}`;
     case "review_not_ready":
       return `Its review isn't ready: ${((e.data.blockers as string[] | undefined) ?? [e.message]).join("; ")}. ${untouched}`;
+    case "checks_required":
+      return `${checksRefusal(e)} ${untouched}`;
     case "review_changed":
       return `Its review changed while it was landing. Check it, then land again. ${untouched}`;
     case "target_not_found":
@@ -939,6 +945,7 @@ function Actions({ r, ch, shownHead, diffShown, unseen, onDone }: ActionsProps) 
             Land <strong>{ch.title}</strong> on <code>{ch.target}</code>? It becomes one commit on top of {ch.target}'s tip, at the version saved{" "}
             <code>{short(seen)}</code>.
           </p>
+          {seen === ch.head && ch.status?.requiredChecks?.some((c) => c.state !== "passed") && <RequiredChecksList checks={ch.status.requiredChecks} commit={ch.head} />}
           {blind && (
             <div className="ch-blind" role="alert">
               <p>

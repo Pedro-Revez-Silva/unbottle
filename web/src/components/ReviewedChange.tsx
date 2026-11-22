@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useRef, useState, type ReactNode } from "react";
-import { ApiError, api, type NativeMergeStatus, type PR, type PRChange } from "../lib/api";
+import { ApiError, api, type NativeMergeStatus, type PR, type PRChange, type RequiredCheck } from "../lib/api";
 import { changesApi } from "../lib/changes";
+import { RequiredChecksList, requiredCheckWords, requiredChecksBlocker } from "./RequiredChecks";
 import { useRevisionBinding, type RevisionBinding } from "../lib/revisionBinding";
 import { short, useKeepOnScreen } from "../lib/util";
 
@@ -118,6 +119,8 @@ function landRefusal(e: Error, target: string) {
       return `The change was saved after this revision; its owner has to update the review first. ${untouched}`;
     case "review_not_ready":
       return `${list("blockers") || e.message}. ${untouched}`;
+    case "checks_required":
+      return `${checksRefusal(e)} ${untouched}`;
     case "review_changed":
       return `The review changed while it was landing; the page now shows it. Check it, then land again. ${untouched}`;
     case "head_changed":
@@ -129,6 +132,13 @@ function landRefusal(e: Error, target: string) {
       return `${target} is busy right now. Try again in a moment. ${untouched}`;
   }
   return `${e.message}. ${untouched}`;
+}
+
+export function checksRefusal(e: ApiError) {
+  const checks = (e.data.requiredChecks as RequiredCheck[] | undefined) ?? [];
+  const unmet = checks.filter((c) => c.state !== "passed");
+  if (!unmet.length) return `${e.message}.`;
+  return `Its protection rule requires checks that haven't passed: ${unmet.map((c) => `${c.name} ${requiredCheckWords(c)}`).join("; ")}.`;
 }
 
 export type StatusCheck = { error: Error | null; checking: boolean; check: () => void };
@@ -173,15 +183,18 @@ export function LandPopover({ pr, change, n, shown, notice, onLanded, onDone }: 
   return (
     <div ref={pop} className="popover merge-pop" id="merge-popover" role="dialog" aria-labelledby="land-review-title">
       <strong id="land-review-title">Land on {change.target}</strong>
-      {n.blockers.length > 0 ? (
-        <ul className="blockers" aria-label="Blocking the land">
-          {n.blockers.map((b) => (
-            <li key={b}>{b}</li>
-          ))}
-        </ul>
-      ) : (
+      {n.blockers.length === 0 ? (
         <p className="good-text">Ready to land.</p>
+      ) : (
+        n.blockers.some((b) => !requiredChecksBlocker(b)) && (
+          <ul className="blockers" aria-label="Blocking the land">
+            {n.blockers.filter((b) => !requiredChecksBlocker(b)).map((b) => (
+              <li key={b}>{b}</li>
+            ))}
+          </ul>
+        )
       )}
+      <RequiredChecksList checks={n.requiredChecks} commit={n.headSha} />
       <div className="row-end">
         <span className="muted small spacer">
           {revision.ready ? (

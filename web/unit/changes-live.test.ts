@@ -116,6 +116,17 @@ test("a changes event reaches the subscribed views without invalidating any quer
   expect(heard).toBe(1);
 });
 
+test("a checks event refreshes change views too, so a required check's report reaches the change page", async () => {
+  const qc = new QueryClient();
+  qc.setQueryData(["status", 7], { blockers: [] });
+  let heard = 0;
+  const unsubscribe = onChangesEvent(() => heard++);
+  await applyLiveEvent(qc, { type: "checks" });
+  unsubscribe();
+  expect(heard).toBe(1);
+  expect(qc.getQueryState(["status", 7])?.isInvalidated).toBe(true);
+});
+
 test("the state a newcomer reads first", () => {
   expect(standingOf({ landable: true, blockers: [] })).toBe("ready");
   expect(standingOf({ landable: false, blockers: ["protected_branch", "conflict"] })).toBe("conflict");
@@ -128,6 +139,10 @@ test("the state a newcomer reads first", () => {
   expect(standingOf({ landable: false, blockers: ["review_not_ready", "conflict"] })).toBe("conflict");
   expect(standingLabel("review_outdated", "main")).toBe("Review is behind the change");
   expect(standingLabel("review_not_ready", "main")).toBe("Review not ready to land");
+  expect(standingOf({ landable: false, blockers: ["checks_required"] })).toBe("checks_required");
+  expect(standingOf({ landable: false, blockers: ["checks_required", "protected_branch"] })).toBe("protected_branch");
+  expect(standingOf({ landable: false, blockers: ["checks_required", "conflict"] })).toBe("conflict");
+  expect(standingLabel("checks_required", "main")).toBe("Waiting for required checks");
 });
 
 const realFetch = globalThis.fetch;

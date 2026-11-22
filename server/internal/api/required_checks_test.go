@@ -387,6 +387,11 @@ func TestRequiredChecksGateALandWithoutAReview(t *testing.T) {
 			t.Fatalf("status with %s: %+v", what, got.Status)
 		}
 		sameChecks(t, "status with "+what, got.Status.RequiredChecks, want)
+		var idx indexT
+		if code := f.erin.do("GET", f.base+"?view=index&target=main", nil, &idx); code != 200 || len(idx.Changes) != 1 ||
+			idx.Changes[0].Status.Landable || strings.Join(idx.Changes[0].Status.Blockers, ",") != "checks_required" {
+			t.Fatalf("index with %s: %d %+v", what, code, idx)
+		}
 		code, body := f.land(f.dan, ch.ID, commit)
 		if code != 409 || body["reason"] != "checks_required" || body["commit"] != commit || body["rule"] != "main" {
 			t.Fatalf("land with %s: %d %v", what, code, body)
@@ -414,6 +419,10 @@ func TestRequiredChecksGateALandWithoutAReview(t *testing.T) {
 		t.Fatalf("status with both passed: %+v", got.Status)
 	}
 	sameChecks(t, "status with both passed", got.Status.RequiredChecks, []requiredCheck{{Name: "tests", State: "passed", Commit: ch.Head}, {Name: "lint", State: "passed", Commit: ch.Head}})
+	var idx indexT
+	if code := f.erin.do("GET", f.base+"?view=index&target=main", nil, &idx); code != 200 || len(idx.Changes) != 1 || !idx.Changes[0].Status.Landable {
+		t.Fatalf("index with both passed: %d %+v", code, idx)
+	}
 	if code, body := f.land(f.dan, ch.ID, ch.Head); code != 200 {
 		t.Fatalf("land with both passed: %d %v", code, body)
 	}

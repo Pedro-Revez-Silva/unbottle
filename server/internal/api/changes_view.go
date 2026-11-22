@@ -342,6 +342,9 @@ func (s *Server) indexStatus(ctx context.Context, st *changes.Store, repo Repo, 
 	if err := s.applyReviewBlockers(ctx, st, repo, ch, rules, status); err != nil {
 		return out, err
 	}
+	if err := s.applyCheckBlockers(ctx, st, repo, ch, rules, status); err != nil {
+		return out, err
+	}
 	out.UpToDate, out.Mergeable, out.ConflictCount, out.Landable, out.Blockers = status.UpToDate, status.Mergeable, len(status.Conflicts), status.Landable, status.Blockers
 	return out, nil
 }

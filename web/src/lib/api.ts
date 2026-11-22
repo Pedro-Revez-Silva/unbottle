@@ -362,8 +362,11 @@ export type BranchProtection = {
   requireResolvedThreads: boolean;
   allowForcePush: boolean;
   allowDeletion: boolean;
+  requiredChecks: string[];
   updatedAt?: string;
 };
+export type RequiredCheckState = "passed" | "missing" | "running" | "failed" | "neutral" | "skipped" | "passed_earlier";
+export type RequiredCheck = { name: string; state: RequiredCheckState; commit?: string };
 export type ProtectionInput = Omit<BranchProtection, "id" | "updatedAt">;
 export type RepoInfo = Repo & {
   description: string;
@@ -455,6 +458,7 @@ export type NativeMergeStatus = {
   approvalsAtHead: number;
   changesRequested: number;
   unresolvedThreads: number;
+  requiredChecks?: RequiredCheck[];
   canMerge: boolean;
   blockers: string[];
 };

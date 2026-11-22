@@ -6,6 +6,7 @@ import { useKeepOnScreen } from "../lib/util";
 import { useRevisionBinding, type ContentProblem, type RevisionBinding, type ShownContent } from "../lib/revisionBinding";
 import { LandPopover, ReviewedChange, RevisionMoved, StatusBehind, type StatusCheck } from "./ReviewedChange";
 import { ChecksList } from "./Checks";
+import { RequiredChecksList, requiredChecksBlocker } from "./RequiredChecks";
 
 // Merge-readiness in the header: reviewers, CI, blockers, and the review/merge actions.
 // canMerge: write access (merging, auto-merge and branch updates all need it).
@@ -424,15 +425,18 @@ function NativeMergePopover({ pr, n, shown, notice, status, onDone }: MergeProps
   return (
     <div ref={pop} className="popover merge-pop" id="merge-popover" role="dialog" aria-labelledby="native-merge-title">
       <strong id="native-merge-title">Merge into {n.baseRef}</strong>
-      {n.blockers.length > 0 ? (
-        <ul className="blockers" aria-label="Blocking the merge">
-          {n.blockers.map((b) => (
-            <li key={b}>{b}</li>
-          ))}
-        </ul>
-      ) : (
+      {n.blockers.length === 0 ? (
         <p className="good-text">Ready to merge.</p>
+      ) : (
+        n.blockers.some((b) => !requiredChecksBlocker(b)) && (
+          <ul className="blockers" aria-label="Blocking the merge">
+            {n.blockers.filter((b) => !requiredChecksBlocker(b)).map((b) => (
+              <li key={b}>{b}</li>
+            ))}
+          </ul>
+        )
       )}
+      <RequiredChecksList checks={n.requiredChecks} commit={n.headSha} />
       {n.protection && (
         <p className="muted small">
           {n.baseRef} is protected

@@ -344,10 +344,17 @@ function describe(p: BranchProtection) {
   if (p.requiredApprovals) parts.push(`${p.requiredApprovals} approval${p.requiredApprovals === 1 ? "" : "s"} at the latest commit`);
   if (p.blockOnChangesRequested) parts.push("requested changes block merging");
   if (p.requireResolvedThreads) parts.push("all threads resolved");
+  if (p.requiredChecks?.length) parts.push(`checks ${p.requiredChecks.join(", ")} passed`);
   parts.push(p.allowForcePush ? "force pushes allowed" : "no force pushes");
   parts.push(p.allowDeletion ? "can be deleted" : "can't be deleted");
   return parts.join(" · ");
 }
+
+const checkNames = (text: string) =>
+  text
+    .split(/[\s,]+/)
+    .map((n) => n.trim())
+    .filter(Boolean);
 
 const fresh = (pattern: string): ProtectionInput => ({
   pattern,
@@ -357,6 +364,7 @@ const fresh = (pattern: string): ProtectionInput => ({
   requireResolvedThreads: false,
   allowForcePush: false,
   allowDeletion: false,
+  requiredChecks: [],
 });
 
 function Rules({ r, rules, error, retry, busy }: { r: RepoInfo; rules?: BranchProtection[]; error: Error | null; retry: () => void; busy: boolean }) {
@@ -428,7 +436,8 @@ function ProtectionForm({
   onClose: () => void;
 }) {
   const qc = useQueryClient();
-  const [p, setP] = useState<ProtectionInput>(() => (rule ? { ...rule } : fresh(pattern)));
+  const [p, setP] = useState<ProtectionInput>(() => (rule ? { ...rule, requiredChecks: rule.requiredChecks ?? [] } : fresh(pattern)));
+  const [checksText, setChecksText] = useState(() => (rule?.requiredChecks ?? []).join(", "));
   const [removing, setRemoving] = useState(false);
   const id = useId();
   const done = () => {
@@ -445,6 +454,7 @@ function ProtectionForm({
         requireResolvedThreads: p.requireResolvedThreads,
         allowForcePush: p.allowForcePush,
         allowDeletion: p.allowDeletion,
+        requiredChecks: checkNames(checksText),
       };
       return rule ? api.updateProtection(r.name, rule.id, body) : api.createProtection(r.name, body);
     },
@@ -490,6 +500,20 @@ function ProtectionForm({
         <span />
         <span className="muted small" id={`${id}-approvals-hint`}>
           Approvals by others than the author, on the pull request's latest commit.
+        </span>
+        <label htmlFor={`${id}-checks`}>Required checks</label>
+        <input
+          id={`${id}-checks`}
+          value={checksText}
+          placeholder="tests, lint"
+          autoComplete="off"
+          spellCheck={false}
+          aria-describedby={`${id}-checks-hint`}
+          onChange={(e) => (setChecksText(e.target.value), save.reset())}
+        />
+        <span />
+        <span className="muted small" id={`${id}-checks-hint`}>
+          Check names, separated by commas, that must have passed on exactly what is merged, landed or pushed. Anyone with write access can report a check.
         </span>
       </div>
       <fieldset className="checks">

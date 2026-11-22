@@ -48,6 +48,7 @@ export function applyLiveEvent(qc: QueryClient, ev: LiveEvent): Promise<void> {
       announceChanges();
       return Promise.resolve();
     case "checks":
+      announceChanges();
       return refresh(qc, [["status"], ["checks"]]);
   }
   return Promise.resolve();

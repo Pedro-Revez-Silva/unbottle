@@ -453,6 +453,8 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .radio .muted { grid-column: 2; }
 .radio.disabled { opacity: 0.5; cursor: default; }
 .blockers { margin: 0; padding-left: 18px; color: var(--warn); font-size: 13px; }
+.required-checks p { margin: 4px 0 0; }
+.required-checks ul { margin: 2px 0 0; padding-left: 18px; font-size: 13px; }
 .good-text { color: var(--add); margin: 0; }
 .reply { margin-left: 18px; border-left: 2px solid var(--border); padding-left: 10px; margin-top: 6px; }
 .reply-box { width: 100%; text-align: left; color: var(--muted); margin-top: 8px; }

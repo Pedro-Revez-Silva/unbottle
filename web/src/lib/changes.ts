@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
-import { req, type Check, type DiffManifest, type Line, type RevisionId } from "./api";
+import { req, type Check, type DiffManifest, type Line, type RequiredCheck, type RevisionId } from "./api";
 
 export type Person = { id: number; name: string };
-export type Blocker = "conflict" | "protected_branch" | "target_not_found" | "nothing_to_land" | "review_outdated" | "review_not_ready";
+export type Blocker = "conflict" | "protected_branch" | "target_not_found" | "nothing_to_land" | "review_outdated" | "review_not_ready" | "checks_required";
 
 export type Overlap = { change: string; title: string; owner: Person; paths: string[]; pathsTruncated: boolean };
 
@@ -17,6 +17,7 @@ export type ChangeStatus = {
   overlapsTruncated: boolean;
   landable: boolean;
   blockers: Blocker[];
+  requiredChecks?: RequiredCheck[];
 };
 
 export type ChangeReview = {
@@ -265,7 +266,7 @@ export function useLiveRefetch(refetch: () => Promise<unknown>, { poll, gap }: {
   }, [poll, gap]);
 }
 
-const blockerOrder: Blocker[] = ["conflict", "target_not_found", "nothing_to_land", "review_outdated", "review_not_ready", "protected_branch"];
+const blockerOrder: Blocker[] = ["conflict", "target_not_found", "nothing_to_land", "review_outdated", "review_not_ready", "protected_branch", "checks_required"];
 
 export type Standing = "ready" | Blocker;
 
@@ -290,5 +291,7 @@ export function standingLabel(s: Standing, target: string) {
       return "Review is behind the change";
     case "review_not_ready":
       return "Review not ready to land";
+    case "checks_required":
+      return "Waiting for required checks";
   }
 }
