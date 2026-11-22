@@ -40,7 +40,7 @@ func TestChangesMigrationKeepsExistingDataAndCascades(t *testing.T) {
 	var v, repos int
 	m.QueryRow(`PRAGMA user_version`).Scan(&v)
 	m.QueryRow(`SELECT COUNT(*) FROM repos`).Scan(&repos)
-	if v != 18 || repos != 2 {
+	if v != len(migrations) || repos != 2 {
 		t.Fatalf("version %d, repos %d", v, repos)
 	}
 	for _, q := range []string{

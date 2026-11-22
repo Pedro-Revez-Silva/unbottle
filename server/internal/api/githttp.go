@@ -11,6 +11,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,11 +37,12 @@ import (
 // every other write, which re-checks the token, membership and grant in the transaction
 // that changes the refs. No repository hook or client-supplied configuration runs.
 
+var gitRequestTimeout = 30 * time.Minute
+
 const (
-	gitRequestTimeout = 30 * time.Minute
-	maxNegotiation    = 64 << 20
-	maxPushCommands   = 1000
-	gitConcurrency    = 8
+	maxNegotiation  = 64 << 20
+	maxPushCommands = 1000
+	gitConcurrency  = 8
 )
 
 const receiveCaps = "report-status delete-refs side-band-64k quiet atomic ofs-delta object-format=sha1 agent=unbottle"
@@ -135,13 +138,16 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request) error {
 	if err != nil || !repo.Native {
 		return errf(404, "repository not found")
 	}
-	p, err := s.permission(ctx, repo)
-	if err != nil || p < permRead {
+	view, p, err := s.readerView(ctx, repo)
+	if err != nil || view == viewNone {
 		return errf(404, "repository not found")
 	}
 	write := service == "git-receive-pack"
 	if write && p < permWrite {
 		return errf(403, "you need write access to push to %s", repo.Name)
+	}
+	if _, err := s.gitStore(ctx, repo, view); err != nil {
+		return err
 	}
 	select {
 	case s.gitSlots <- struct{}{}:
@@ -152,7 +158,7 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	m, err := s.mirror(repo)
+	m, err := s.verifiedGitStore(ctx, repo, view)
 	if err != nil {
 		return err
 	}
@@ -170,7 +176,7 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request) error {
 		}
 		var adv bytes.Buffer
 		if err := m.UploadPack(ctx, true, nil, &adv); err != nil {
-			return err
+			return s.uploadPackFailed(repo, view, m, err)
 		}
 		w.Write(buf.Bytes())
 		w.Write(adv.Bytes())
@@ -192,12 +198,62 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request) error {
 	}
 	if !write {
 		w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
-		if err := m.UploadPack(ctx, false, body, w); err != nil && ctx.Err() == nil {
+		out := &firstByteWriter{w: w}
+		err := m.UploadPack(ctx, false, body, out)
+		switch {
+		case err != nil && !out.wrote:
+			return s.uploadPackFailed(repo, view, m, err)
+		case err != nil && ctx.Err() == nil:
 			slog.WarnContext(ctx, "git upload-pack", "repo", repo.ID, "err", err)
 		}
 		return nil
 	}
 	return s.receivePack(ctx, w, repo, m, body)
+}
+
+type firstByteWriter struct {
+	w     io.Writer
+	wrote bool
+}
+
+func (f *firstByteWriter) Write(p []byte) (int, error) {
+	if len(p) > 0 {
+		f.wrote = true
+	}
+	return f.w.Write(p)
+}
+
+func (s *Server) verifiedGitStore(ctx context.Context, repo Repo, view repoView) (*gitx.Mirror, error) {
+	if view != viewPublished {
+		return s.mirror(repo)
+	}
+	st, err := s.currentPublications(ctx, repo.ID)
+	if err != nil {
+		return nil, err
+	}
+	if m, ok := s.alreadyVerified(st); ok {
+		return m, nil
+	}
+	return nil, errf(503, "%s: %v", reasonPublishedUnavailable, errPublishedUnavailable(repo))
+}
+
+func (s *Server) uploadPackFailed(repo Repo, view repoView, m *gitx.Mirror, err error) error {
+	slog.Error("git upload-pack failed before answering", "repo", repo.ID, "err", err)
+	if _, statErr := os.Stat(filepath.Join(m.Dir, "HEAD")); view == viewPublished && statErr != nil {
+		return errf(503, "%s: %v", reasonPublishedUnavailable, errPublishedUnavailable(repo))
+	}
+	return err
+}
+
+func (s *Server) gitStore(ctx context.Context, repo Repo, view repoView) (*gitx.Mirror, error) {
+	m, err := s.storeFor(ctx, repo, view)
+	switch {
+	case isHTTP(err, 404):
+		return nil, errf(404, "repository not found")
+	case hasReason(err, reasonPublishedUnavailable):
+		return nil, errf(503, "%s: %v", reasonPublishedUnavailable, err)
+	}
+	return m, err
 }
 
 func pktLine(w *bytes.Buffer, s string) {

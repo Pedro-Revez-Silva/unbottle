@@ -137,11 +137,14 @@ func (s *Server) resolveRevision(ctx context.Context, repo Repo, m *gitx.Mirror,
 		return resolved{SHA: sha, Ref: "refs/heads/" + def, Kind: "branch"}, nil
 	case gitx.IsSHA(rev):
 		key := repoCacheKey(repo) + "@" + rev
-		if !s.reach.known(key) {
+		published := s.isPublishedStore(m)
+		if published || !s.reach.known(key) {
 			if !m.CommitReachable(ctx, rev) {
 				return resolved{}, errReason(404, "revision_not_found", nil, "revision %s isn't in %s", rev, repo.Name)
 			}
-			s.reach.add(key)
+			if !published {
+				s.reach.add(key)
+			}
 		}
 		return resolved{SHA: rev, Kind: "commit"}, nil
 	}
@@ -227,13 +230,13 @@ func (s *Server) defaultBranch(ctx context.Context, repo Repo, m *gitx.Mirror) s
 }
 
 // browseRepo loads the URL's repository for a reader, with its mirror.
-func (s *Server) browseRepo(r *http.Request) (Repo, perm, *gitx.Mirror, error) {
-	repo, p, err := s.accessRepo(r)
+func (s *Server) browseRepo(r *http.Request) (Repo, repoView, perm, *gitx.Mirror, error) {
+	repo, view, p, err := s.viewedRepo(r)
 	if err != nil {
-		return repo, p, nil, err
+		return repo, view, p, nil, err
 	}
-	m, err := s.mirror(repo)
-	return repo, p, m, err
+	m, err := s.storeFor(r.Context(), repo, view)
+	return repo, view, p, m, err
 }
 
 func (s *Server) cloneURL(repo Repo) string {
@@ -256,6 +259,7 @@ func (s *Server) githubWebURL(repo Repo) string {
 
 type repoDetail struct {
 	Repo
+	View          repoView     `json:"view"`
 	Backend       string       `json:"backend"`
 	DefaultBranch string       `json:"defaultBranch"`
 	Head          *RevisionID  `json:"head"`
@@ -275,7 +279,7 @@ type cloneInfo struct {
 }
 
 func (s *Server) repoDetailFor(ctx context.Context, repo Repo, p perm, m *gitx.Mirror) (repoDetail, error) {
-	d := repoDetail{Repo: repo, Backend: "git", ReadOnly: !repo.Native, Permission: p.String(),
+	d := repoDetail{Repo: repo, View: viewFull, Backend: "git", ReadOnly: !repo.Native, Permission: p.String(),
 		CanWrite: p >= permWrite, CanAdmin: p >= permAdmin, GitHubURL: s.githubWebURL(repo)}
 	d.DefaultBranch = s.defaultBranch(ctx, repo, m)
 	if sha, err := m.Peel(ctx, "refs/heads/"+d.DefaultBranch); err == nil {
@@ -291,12 +295,15 @@ func (s *Server) repoDetailFor(ctx context.Context, repo Repo, p perm, m *gitx.M
 }
 
 func (s *Server) getRepo(w http.ResponseWriter, r *http.Request) error {
-	repo, p, m, err := s.browseRepo(r)
+	repo, view, p, m, err := s.browseRepo(r)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), browseTimeout)
 	defer cancel()
+	if view == viewPublished {
+		return ok(w, s.publishedDetailFor(ctx, repo, m))
+	}
 	d, err := s.repoDetailFor(ctx, repo, p, m)
 	if err != nil {
 		return err
@@ -305,13 +312,15 @@ func (s *Server) getRepo(w http.ResponseWriter, r *http.Request) error {
 }
 
 type branchInfo struct {
-	Name         string      `json:"name"`
-	Ref          string      `json:"ref"`
-	Revision     *RevisionID `json:"revision"`
-	Default      bool        `json:"default"`
-	Protected    bool        `json:"protected"`
-	ProtectionID *int64      `json:"protectionId"`
-	UpdatedAt    string      `json:"updatedAt"`
+	Name         string             `json:"name"`
+	Ref          string             `json:"ref"`
+	Revision     *RevisionID        `json:"revision"`
+	Default      bool               `json:"default"`
+	Protected    bool               `json:"protected"`
+	ProtectionID *int64             `json:"protectionId"`
+	Published    bool               `json:"published"`
+	Publication  *branchPublication `json:"publication"`
+	UpdatedAt    string             `json:"updatedAt"`
 }
 
 type tagInfo struct {
@@ -322,16 +331,28 @@ type tagInfo struct {
 }
 
 func (s *Server) getRefs(w http.ResponseWriter, r *http.Request) error {
-	repo, _, m, err := s.browseRepo(r)
+	repo, view, _, m, err := s.browseRepo(r)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), browseTimeout)
 	defer cancel()
+	if view == viewPublished {
+		out, err := s.publishedRefs(ctx, repo, m)
+		if err != nil {
+			return err
+		}
+		return ok(w, out)
+	}
 	rules, err := s.protections(ctx, repo)
 	if err != nil {
 		return err
 	}
+	pubs, err := s.currentPublications(ctx, repo.ID)
+	if err != nil {
+		return err
+	}
+	published := pubs.byName()
 	def := s.defaultBranch(ctx, repo, m)
 	heads, err := m.Refs(ctx, "refs/heads/", maxRefsListed+1)
 	if err != nil {
@@ -350,6 +371,11 @@ func (s *Server) getRefs(w http.ResponseWriter, r *http.Request) error {
 		}
 		name := strings.TrimPrefix(h.Name, "refs/heads/")
 		b := branchInfo{Name: name, Ref: h.Name, Revision: gitRevision(h.Commit), Default: name == def, UpdatedAt: h.Date}
+		if p, ok := published[name]; ok {
+			d := describePublication(p, h.Object)
+			b.Published, b.Publication = true, &d
+			delete(published, name)
+		}
 		if rule := matchProtection(rules, name); rule != nil {
 			b.Protected, b.ProtectionID = true, &rule.ID
 		}
@@ -366,11 +392,21 @@ func (s *Server) getRefs(w http.ResponseWriter, r *http.Request) error {
 		ts = append(ts, tagInfo{Name: strings.TrimPrefix(t.Name, "refs/tags/"), Ref: t.Name, Revision: gitRevision(t.Commit), Object: t.Object})
 	}
 	out["branches"], out["tags"] = branches, ts
+	unbranched := []unbranchedPublication{}
+	for _, p := range pubs.rows {
+		if _, listed := published[p.Name]; !listed {
+			continue
+		}
+		if tip, err := m.RefValue(ctx, "refs/heads/"+p.Name); err != nil || tip == gitx.NullOID {
+			unbranched = append(unbranched, unbranchedPublication{Name: p.Name, Ref: "refs/heads/" + p.Name, Publication: describePublication(p, "")})
+		}
+	}
+	out["publishedWithoutBranch"] = unbranched
 	return ok(w, out)
 }
 
 func (s *Server) resolveRev(w http.ResponseWriter, r *http.Request) error {
-	repo, _, m, err := s.browseRepo(r)
+	repo, _, _, m, err := s.browseRepo(r)
 	if err != nil {
 		return err
 	}
@@ -430,7 +466,7 @@ func entryType(e gitx.TreeEntry) string {
 }
 
 func (s *Server) getTree(w http.ResponseWriter, r *http.Request) error {
-	repo, _, m, err := s.browseRepo(r)
+	repo, _, _, m, err := s.browseRepo(r)
 	if err != nil {
 		return err
 	}
@@ -493,7 +529,7 @@ func validUTF8Prefix(b []byte) []byte {
 }
 
 func (s *Server) getBlob(w http.ResponseWriter, r *http.Request) error {
-	repo, _, m, err := s.browseRepo(r)
+	repo, _, _, m, err := s.browseRepo(r)
 	if err != nil {
 		return err
 	}
@@ -553,7 +589,7 @@ func imageType(b []byte) string {
 // getRaw serves a blob's bytes as a download (or, for raster images with inline=1, as an
 // image). Nothing from a repository is ever served as an active document.
 func (s *Server) getRaw(w http.ResponseWriter, r *http.Request) error {
-	repo, _, m, err := s.browseRepo(r)
+	repo, _, _, m, err := s.browseRepo(r)
 	if err != nil {
 		return err
 	}
@@ -628,7 +664,7 @@ func decodeCursor(c string) (string, int, bool) {
 }
 
 func (s *Server) getHistory(w http.ResponseWriter, r *http.Request) error {
-	repo, _, m, err := s.browseRepo(r)
+	repo, _, _, m, err := s.browseRepo(r)
 	if err != nil {
 		return err
 	}

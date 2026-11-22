@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -39,6 +40,9 @@ func (s *Server) mcpRepoRead(ctx context.Context, fn func(http.ResponseWriter, *
 	req.SetPathValue("repo", repo)
 	rec := httptest.NewRecorder()
 	if err := withReason(fn(rec, req)); err != nil {
+		if hasReason(err, reasonPublishedUnavailable) {
+			return nil, fmt.Errorf("%s: %w", reasonPublishedUnavailable, err)
+		}
 		return nil, err
 	}
 	var out any

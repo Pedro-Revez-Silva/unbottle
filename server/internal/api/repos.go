@@ -44,15 +44,16 @@ type Repo struct {
 	IdentityConflict string `json:"-"`
 	// Description is free text set by the repository's administrators.
 	Description string `json:"description"`
+	Visibility  string `json:"visibility"`
 }
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
-const repoCols = `id, name, source, github_owner, github_repo, COALESCE(last_fetched,''), tenant_id, authority, mirror, github_repo_id, identity_conflict, transport, description`
+const repoCols = `id, name, source, github_owner, github_repo, COALESCE(last_fetched,''), tenant_id, authority, mirror, github_repo_id, identity_conflict, transport, description, visibility`
 
 func scanRepo(sc interface{ Scan(...any) error }) (Repo, error) {
 	var r Repo
-	err := sc.Scan(&r.ID, &r.Name, &r.Source, &r.GitHubOwner, &r.GitHubRepo, &r.LastFetched, &r.TenantID, &r.Authority, &r.Mirror, &r.GitHubRepoID, &r.IdentityConflict, &r.Transport, &r.Description)
+	err := sc.Scan(&r.ID, &r.Name, &r.Source, &r.GitHubOwner, &r.GitHubRepo, &r.LastFetched, &r.TenantID, &r.Authority, &r.Mirror, &r.GitHubRepoID, &r.IdentityConflict, &r.Transport, &r.Description, &r.Visibility)
 	r.Native = r.Source == "" && r.GitHubOwner == ""
 	return r, err
 }
@@ -159,10 +160,12 @@ func (s *Server) listRepos(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	out := []Repo{}
+	out := []any{}
 	for _, x := range repos {
 		if readable[x.ID] {
-			out = append(out, x)
+			out = append(out, repoListItem{Repo: x, View: viewFull})
+		} else if item, ok := s.publishedListItem(r.Context(), x); ok {
+			out = append(out, item)
 		}
 	}
 	return ok(w, out)
@@ -377,11 +380,11 @@ func (s *Server) fetchRepo(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) listBranches(w http.ResponseWriter, r *http.Request) error {
-	repo, err := s.repoByPath(r)
+	repo, view, _, err := s.viewedRepo(r)
 	if err != nil {
 		return err
 	}
-	m, err := s.mirror(repo)
+	m, err := s.storeFor(r.Context(), repo, view)
 	if err != nil {
 		return err
 	}

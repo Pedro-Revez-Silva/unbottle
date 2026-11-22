@@ -5,7 +5,8 @@ GitHub credentials send review work to GitHub. It adds to [security.md](security
 which describes identity, tenants, sessions and revocation.
 
 Status: implemented and covered by synthetic tests (Go: `server/internal/api/repo_permissions_test.go`,
-`server/internal/db/migrate12_test.go`; browser: `web/e2e/repo-access.spec.ts`). It has not been
+`server/internal/api/published_branches_test.go`, `server/internal/db/migrate12_test.go`,
+`server/internal/db/migrate19_test.go`; browser: `web/e2e/repo-access.spec.ts`). It has not been
 tested against a live WorkOS project or a live GitHub App.
 
 ## Three separate decisions
@@ -15,13 +16,14 @@ tested against a live WorkOS project or a live GitHub App.
 | **Authority**: who may access the repository | `github`: each person's own linked GitHub permission. `local`: grants made in Unbottle | A repository administrator, after typing the repository name to confirm | `github` for GitHub repositories, `local` for repositories hosted by Unbottle |
 | **Grants** (local authority only) | `read`, `write`, `admin` per workspace member | Repository administrators | The person who switched the repository, or who created it, is its administrator |
 | **Transport**: whose credentials copy review work to GitHub | `user`: each person's own linked account. `bot`: the server's GitHub App or bot token | A repository administrator, after typing the repository name to confirm | `user` |
+| **Visibility** (hosted repositories with local authority only) | `private`: grants only. `workspace`: every active member of the workspace can also read the branches that were published | A repository administrator, after typing the repository name to confirm, when the server enables it | `private` |
 
 Each decision is independent. The transport never grants access, and the bot's access to
 GitHub never makes a repository visible to anyone. A WorkOS workspace role grants no
 repository content either.
 
 Existing deployments are unchanged until an administrator acts. Every repository keeps
-GitHub permissions and user transport.
+GitHub permissions, user transport and private visibility.
 
 ## Effective access
 
@@ -31,6 +33,10 @@ Access requires all of the following:
 2. one of these, depending on the repository's authority:
    - `github`: the caller's own linked GitHub account has permission, verified with GitHub. This is unchanged;
    - `local`: a `local` grant for the caller. No GitHub account is needed.
+
+A `workspace` repository adds one exception, described in
+[Workspace-readable repositories](#workspace-readable-repositories-and-published-branches):
+an active member without a grant can read its published branches and nothing else.
 
 Reads need `read`. Changes need `write`. GitHub-style review actions need only `read`:
 comments, reviews, viewed state, media and walkthrough proposals. Resolving a thread needs
@@ -58,7 +64,7 @@ anything Unbottle sends to GitHub. Local authority decides only who uses the rep
 
 | Endpoint | Who | Notes |
 | --- | --- | --- |
-| `GET /api/repos/{repo}/access` | Anyone who can read the repository | Shows the authority, transport and the caller's permission. Administrators also see grants and workspace members |
+| `GET /api/repos/{repo}/access` | Anyone who can read the repository | Shows the authority, transport, visibility, whether the server allows visibility changes (`visibilityAvailable`) and the caller's permission. Administrators also see grants and workspace members. The published view gets `404` |
 | `PUT /api/repos/{repo}/access/grants/{userId}` `{"permission":"read\|write\|admin"}` | Repository admin | Only for local authority. The target must be an active member of this workspace |
 | `DELETE /api/repos/{repo}/access/grants/{userId}` | Repository admin | Only for local authority |
 
@@ -75,6 +81,160 @@ People with the WorkOS role `admin` get these endpoints:
 - `POST /api/admin/repos/{repo}/recover-admin` `{"userId":N,"confirm":"<repo>"}`: appoint an administrator for a local-authority repository that has no active administrator left. The appointee must be another active member, never the workspace administrator themselves. This never applies to a GitHub-permission repository. It is audited as `repo.admin_recovered`.
 
 The Settings page shows the inventory and the audit-log download to workspace administrators.
+
+## Workspace-readable repositories and published branches
+
+A repository hosted by Unbottle with local authority can be made readable by its whole
+workspace while keeping work in progress private. Readers without a grant see only
+**publications**: a branch name and one exact commit that a person chose to publish.
+
+- People with a grant (`read`, `write` or `admin`) keep the **full view**, unchanged. They
+  see every branch, PR and setting their grant allows, and branch listings show each
+  branch's publication.
+- An active member of the workspace without a grant gets the **published view**. They can
+  list the repository, read its detail, list the published branches, browse trees, read and
+  download files and read history at a published branch or at a commit reachable from one,
+  through REST, the MCP repository tools and Git clone or fetch with their API token. They
+  see each published branch at its published commit, never at a later one.
+- Everything else answers exactly as for a branch, commit or repository that does not
+  exist: unpublished branches and commits, tags, PRs and their lists, inbox entries,
+  stacks, comments, media, the Continuous Lab, the access and settings pages, protection
+  rules, branch administration and bundle imports. A push, or a request for the push
+  advertisement, is refused with the usual "you need write access" answer before any ref
+  or command is read, so the answer is the same whether or not the target branch exists.
+- People in other workspaces see nothing, as before.
+- Workspace administrators (the WorkOS `admin` role) still see the workspace audit log and
+  repository inventory, which name private branches and commits of pushes. That is
+  unchanged by this feature.
+
+### What publishing means
+
+- **Publishing is explicit and per commit.** Only the publish action, the withdraw action
+  and the visibility switch change what the published view shows.
+- **Pushing to a published branch does not publish.** A push, force-push, bundle import,
+  branch deletion or recreation, default-branch change or merge into a published branch
+  leaves its publication exactly as it was. To show newer work, publish the branch again
+  at its new commit. There is no automatic following yet.
+- **Withdrawing does not recall what was already fetched.** A clone or a downloaded file
+  that a reader already has stays with them.
+- A publication outlives its branch: if the branch is deleted, the published commit stays
+  readable until someone withdraws it.
+- Merged commits become readable only when someone publishes the branch they landed on.
+  At that point everything reachable from the published commit is readable, including the
+  messages of merged commits.
+
+### Turning it on
+
+The server must allow it: `UNBOTTLE_REPO_VISIBILITY=on` (default `off`; also `1`/`true`
+and `0`/`false`; any other value stops the server). While it is `off`, the three endpoints
+below answer `404 {"reason":"repo_visibility_disabled"}`, every repository is served as
+private, and recorded visibility and publications are kept for when it is turned back on.
+
+### Contract
+
+**Switch visibility**: repository administrator, rechecked inside the transaction that
+makes the change.
+
+```http
+PUT /api/repos/notes/access/visibility
+{"visibility":"workspace","confirm":"notes"}
+→ 204
+```
+
+- `visibility` is `private` or `workspace` (otherwise `400`). `confirm` must be the
+  repository name (`400`), as for the authority switch.
+- `409` when the repository already has that visibility, or for `workspace` when it isn't
+  hosted by Unbottle with Unbottle permissions.
+- To `workspace` publishes the default branch at its current commit if it exists, and
+  nothing else. To `private` removes every publication and the published copy.
+- Audited as `repo.visibility_changed`: `{"from":"private","to":"workspace","published":["main"]}`
+  or `{"from":"workspace","to":"private","withdrawn":2}`.
+
+**Publish a branch at the commit you saw**: `write`.
+
+```http
+POST /api/repos/notes/published-branches
+{"name":"feature","expectedRevision":"5ee1d2eacbf9fddaefe47e90774d2637bbb5b629"}
+→ 201 (first publication) or 200 (moved, or already at that commit)
+{"name":"feature","ref":"refs/heads/feature","revision":{"backend":"git","id":"5ee1d2eacbf9fddaefe47e90774d2637bbb5b629"},
+ "published":true,"publishedBy":7,"publishedAt":"2026-11-22T10:00:00Z"}
+```
+
+- Allowed only when `expectedRevision` is the branch's current commit:
+  `409 {"reason":"stale_ref","expected":…,"actual":…}` otherwise. A missing branch is
+  `404 revision_not_found`. Other errors: `400 invalid_input`, `400 expected_revision_required`,
+  `400 invalid_revision`, `409 not_workspace_visible` (the repository is private).
+- Publishing an already published branch moves its publication to the new commit.
+- If an operator pruned a published commit from the repository's store by hand, a
+  publish or withdrawal that needs a new published copy answers
+  `409 {"reason":"published_commit_missing","publications":["old"]}`, unless the request
+  itself withdraws those publications or publishes their branches again; see
+  [repository hosting](repository-hosting.md#published-branches).
+- Git can't hold two refs where one name is a directory of the other, so `feature` and
+  `feature/v2` can't both be published: `409 {"reason":"publication_conflict","conflictsWith":"feature"}`.
+  Withdraw the other publication first.
+- The caller's credential and write grant are rechecked after the request takes the
+  repository's lock and again in the transaction that records the change. Every change is
+  recorded with its audit entry or not at all.
+- Audited as `branch.published`: `{"branch":"feature","revision":"<sha>"}`, plus
+  `"previous":"<sha>"` when it moved.
+
+**Withdraw a publication**: `write`. A name with slashes is written as is, as for branch
+deletion.
+
+```http
+DELETE /api/repos/notes/published-branches/team/feature
+→ 204
+```
+
+- `404 {"reason":"not_published"}` when there is no such publication. A publication whose
+  branch was deleted can still be withdrawn.
+- Audited as `branch.withdrawn`: `{"branch":"team/feature","revision":"<sha>"}`.
+
+**Full-view additions.** `GET /api/repos/{repo}` and each full-view item of
+`GET /api/repos` gain `"visibility"` and `"view":"full"`. `GET /api/repos/{repo}/access`
+gains `"visibility"` and `"visibilityAvailable"` (whether the server setting is on).
+`GET /api/repos/{repo}/refs` gains, per branch, `published` and `publication`, and lists
+publications whose branch no longer exists:
+
+```json
+{"branches":[{"name":"feature","ref":"refs/heads/feature","revision":{"backend":"git","id":"<branch tip>"},
+  "default":false,"protected":false,"protectionId":null,"published":true,
+  "publication":{"revision":{"backend":"git","id":"<published commit>"},"moved":true,
+                 "publishedBy":7,"publishedAt":"2026-11-22T10:00:00Z"},
+  "updatedAt":"…"}],
+ "publishedWithoutBranch":[{"name":"old","ref":"refs/heads/old","publication":{…,"moved":true}}],
+ "defaultBranch":"main","head":{…},"tags":[…],"truncated":false}
+```
+
+`publication` is `null` for unpublished branches. `moved` is true when the branch's
+current commit differs from the published one, or the branch is gone.
+
+**Published-view shapes.** A member without a grant gets reduced shapes without
+permissions, protection rules, authority, transport or GitHub linkage:
+
+```json
+GET /api/repos → [{"id":3,"name":"notes","description":"","visibility":"workspace","view":"published",
+                   "defaultBranch":"main","clone":{"http":"https://unbottle.example.com/git/3.git","enabled":true}}]
+GET /api/repos/notes → the same fields plus "backend":"git","head":{"backend":"git","id":"<sha>"},"empty":false
+GET /api/repos/notes/refs → {"branches":[{"name","ref","revision","default","published":true,"updatedAt"}],
+                             "tags":[],"defaultBranch":"main","head":{…},"truncated":false}
+```
+
+`defaultBranch` is the repository's default branch when it is published, otherwise a
+published branch or `main`. If the repository's published copy can't be served, its
+published-view requests answer `503 {"reason":"published_view_unavailable"}`, and its
+list item has an empty `defaultBranch`. Existing clients keep working: every added field is new, and
+only members without a grant, who previously got `404`, receive the reduced shapes.
+
+How published copies are built and served is described in
+[repository hosting](repository-hosting.md#published-branches).
+
+### Not built yet
+
+There is no UI for visibility or publishing, no automatic following of a branch, no
+anonymous or public access, no PR visibility for the published view, no published tags,
+and no copy of published branches to GitHub.
 
 ## Repositories hosted by Unbottle
 

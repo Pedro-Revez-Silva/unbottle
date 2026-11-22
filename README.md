@@ -242,6 +242,7 @@ GitHub App permissions: Pull requests (read/write), Contents (read/write, to app
 | `UNBOTTLE_SESSION_TTL` | `168h` WorkOS, `720h` compatibility | Absolute local session lifetime (Go duration) |
 | `UNBOTTLE_API_TOKEN_TTL` | `2160h` | Maximum lifetime of tenant-bound API tokens (Go duration) |
 | `UNBOTTLE_SYNC_PULL_INTERVAL` | `10m` | Refresh known PRs and discover missed new/reopened PRs through the explicit account connection or configured App/bot. `0` disables periodic reads while retaining webhooks and manual pulls |
+| `UNBOTTLE_REPO_VISIBILITY` | `off` | `on` lets administrators make hosted repositories readable by their workspace, limited to explicitly published branches ([details](docs/repository-permissions.md#workspace-readable-repositories-and-published-branches)) |
 | `UNBOTTLE_S3_ENDPOINT` / `_ACCESS_KEY` / `_SECRET_KEY` / `_BUCKET` / `_REGION` / `_SSL` | – / – / – / `unbottle` / `us-east-1` / `false` | Media storage |
 | `UNBOTTLE_STORAGE_DIR` | – | Store media on the local filesystem instead of S3 (used when `UNBOTTLE_S3_ENDPOINT` is unset) |
 | `UNBOTTLE_SETUP_TOKEN` | – | Unlocks `/setup` (GitHub App creation) for non-loopback clients while sign-in is unconfigured |

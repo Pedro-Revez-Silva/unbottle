@@ -104,13 +104,87 @@ native merge. Tags can be created by writers; moving or deleting one requires
 admin. Internal namespaces such as `refs/unbottle/` cannot be written through
 Git. They are omitted from advertisements, but hidden refs are not an object
 confidentiality boundary: repository readers can read that repository's source
-objects. Private future workspaces need a separate authorization design.
+objects. That is why the published view of a workspace-readable repository is
+served from a separate object store, described below, and not from hidden refs.
 
 Bundles now respect branch protection. Non-fast-forward bundle updates require
 `force=1` and a policy that allows them. Optional repeated
 `expect=<branch>:<old SHA>` parameters assert the expected previous values.
 Bundle imports are atomic across their branch updates. Git pushes support
 `--atomic`; ordinary multi-ref pushes can accept some refs and refuse others.
+
+## Published branches
+
+A repository administrator can make a hosted repository readable by its whole
+workspace (`UNBOTTLE_REPO_VISIBILITY=on`, then **visibility** `workspace`; see
+[repository permissions](repository-permissions.md#workspace-readable-repositories-and-published-branches)).
+Members without a grant then read and clone only the publications: branch names at
+the exact commits someone published.
+
+The publications in the database are the only source of truth. Readers never touch
+the repository's own store: they read a **published store**, an immutable bare
+repository derived from the publications.
+
+- Every publish, withdrawal or visibility switch builds a complete new published
+  store in a fresh server-generated directory under `published/` in the mirror
+  root. It holds one pack with the objects reachable from the published commits
+  (`git pack-objects` from the repository's own store into `git index-pack
+  --strict`), exactly one ref per publication, no tags, no other refs, no alternates, and a
+  `HEAD` naming the default branch if it is published, otherwise a published
+  branch, or `main` when nothing is published. No Git transport is used and
+  `protocol.allow` stays `never`.
+- The new store is verified before use: its complete ref listing, symbolic refs
+  included, must equal the publications, `HEAD` must name a published branch, and
+  `git fsck --connectivity-only` must pass. Then one database transaction, under the
+  repository's ref lock, rechecks the caller and the current publications and
+  switches the publications and the store path together. A store is never changed
+  after it is in use.
+- If the build or the transaction fails, the request fails, the previous
+  publications and store stay in place and the new directory is removed.
+- The superseded store is removed right after the switch. A request already
+  streaming from it, such as a clone in progress, either finishes from the store
+  it started with (its open files survive the removal) or fails mid-stream. A
+  request that selected it but hasn't started answers an error status
+  (`503 published_view_unavailable` over Git). A retry succeeds against the new
+  store. No request ever reads another store's content, because store
+  directories are never reused.
+- Every `workspace` repository has its own store, including one with nothing
+  published: a store with no refs, which clones as an empty repository.
+- A store is served only after the running server has verified it against the
+  publications, once per store. If a store is missing or doesn't match, the request
+  takes the repository's lock and verifies or rebuilds it once. If that fails, the
+  published view of that repository (REST, MCP and Git) answers
+  `503 {"reason":"published_view_unavailable"}` and nothing is served from it; the
+  full view is unaffected, and the repository still appears in the list (with an
+  empty `defaultBranch`), because the list reads the database.
+- At start, with the setting on, the server verifies or rebuilds the store of every
+  `workspace` repository, then deletes every directory under `published/` that no
+  repository references. With the setting off it does neither and serves nothing.
+- Ref writes (Git push, bundle import, the branch API, branch deletion,
+  default-branch changes and native merges) never touch publications or published
+  stores. A failed audit write, an older version of Unbottle, or a branch deleted
+  and recreated cannot publish anything.
+
+Every change rebuilds the whole store, so it takes time proportional to the
+published history. On this repository's own history (47 commits, 1,225 objects,
+1.2 MiB packed), building and verifying a store takes about 0.14 s on a 24-thread
+workstation.
+
+A build copies only from the repository's own store. The server never prunes that
+store, so a published commit stays there even after its branch is deleted or
+rewritten. If an operator prunes it by hand (for example with `git gc --prune`),
+the published store in use keeps serving the publication, but any change that
+needs a new build answers `409 {"reason":"published_commit_missing","publications":[…]}`
+naming the affected publications. Withdrawing them, or publishing their branches
+again at commits the repository has, resolves it; that request itself goes
+through. Until then the published store holds the only copy of those commits, and
+a lost published store can't be rebuilt: back up `published/` together with the
+rest of the repository storage. Migration 019
+adds the `visibility` and `published_store` columns and the `published_branches`
+table (repository, name, commit, who, when); every existing repository stays
+`private`. Code from before this migration ignores them and serves every
+repository as private. After rolling back to it and forward again, the
+publications are exactly as they were before the rollback.
 
 ## Review and merge
 
@@ -135,7 +209,9 @@ merges and GitHub protection remain separate and unchanged.
 ## Serving and operating Git
 
 `UNBOTTLE_GIT_HTTP=on` (default) enables `/git/{repoId}.git`. Set it to `off` to
-disable Git transport. Repository browsing and bundle imports remain available;
+disable Git transport. `UNBOTTLE_REPO_VISIBILITY=on` (default `off`) allows
+administrators to make repositories readable by their workspace, as described in
+[Published branches](#published-branches). Repository browsing and bundle imports remain available;
 turning transport off does not make a repository read-only through other APIs.
 The proxy must route `/git/` to the app and preserve `Authorization` and Git
 content types. Use HTTPS outside loopback development.

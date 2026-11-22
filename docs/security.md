@@ -32,6 +32,25 @@ no object garbage collection or global storage quota, and no independent approva
 or executable CI attestation requirement. It does not change ordinary Git branch
 protection or imply that a passing declarative check proves code is safe.
 
+## Workspace-readable repositories
+
+`UNBOTTLE_REPO_VISIBILITY` is `off` by default. When an operator turns it on, an
+administrator of a repository hosted by Unbottle with Unbottle permissions can make it
+readable by its workspace. Active members without a grant can then read the branches that
+were explicitly published, each at the exact commit someone published, served from a
+separate, verified object store that holds only those commits' objects, and nothing else
+of that repository. Pushing to a published branch does not publish the new commits. To them, private branches,
+commits, PRs and settings answer exactly as things that do not exist, and pushes are
+refused before any ref is read. Grants, other workspaces, GitHub repositories and live
+events are unchanged: the tenant-wide `repos` event a member receives after any change
+carries no repository, branch or commit, only a request to reload the list. Workspace
+administrators keep their audit log and inventory, which name private branches of pushes.
+A published store is served only after the running server has verified that it holds
+exactly the publications.
+Turning the setting off serves every repository as private again. See
+[repository permissions](repository-permissions.md#workspace-readable-repositories-and-published-branches).
+There are no anonymous readers.
+
 ## Modes
 
 `UNBOTTLE_AUTH_MODE` selects how people sign in. Configuration problems stop the server

@@ -152,6 +152,12 @@ func run() error {
 	if srv.PullInterval == 0 {
 		srv.PullInterval = -1 // explicitly disabled: webhooks and manual sync only
 	}
+	if srv.RepoVisibility, err = repoVisibility(); err != nil {
+		return err
+	}
+	if srv.RepoVisibility {
+		slog.Info("workspace-readable repositories are on: members without a grant can read published branches of repositories set to workspace visibility")
+	}
 	lab, err := continuousLab(dataDir)
 	if err != nil {
 		return err
@@ -284,6 +290,17 @@ func run() error {
 		srv.Media.Wait()
 	}
 	return nil
+}
+
+func repoVisibility() (bool, error) {
+	switch v := strings.ToLower(os.Getenv("UNBOTTLE_REPO_VISIBILITY")); v {
+	case "", "off", "0", "false":
+		return false, nil
+	case "on", "1", "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("UNBOTTLE_REPO_VISIBILITY must be on or off, not %q", v)
+	}
 }
 
 // duration reads a Go duration (e.g. 168h, 10m) from the environment.

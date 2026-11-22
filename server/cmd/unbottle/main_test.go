@@ -166,6 +166,29 @@ func TestAdoptRepo(t *testing.T) {
 	if err := adoptRepo(ctx, []string{"--repo", "web", "--to", "acme", "--confirm-owner", "Jane Doe (CTO) confirmed by email 2026-10-23"}); err == nil {
 		t.Fatal("adopted a repository that isn't quarantined")
 	}
+
+	store := filepath.Join(data, "mirrors", "published", "pub.git")
+	os.MkdirAll(store, 0o755)
+	d.Exec(`INSERT INTO repos(id, tenant_id, name, source, authority, mirror, visibility, published_store) VALUES(2, 3, 'notes', '', 'local', 'store/full', 'workspace', 'published/pub')`)
+	if _, err := d.Exec(`INSERT INTO published_branches(repo_id, name, tip) VALUES(2, 'main', 'abc')`); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	if err := adoptRepo(ctx, []string{"--repo", "notes", "--from", "local", "--to", "acme", "--confirm-owner", "Jane Doe (CTO) confirmed by email 2026-10-23"}); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = db.Open(filepath.Join(data, "unbottle.db"))
+	defer d.Close()
+	var visibility, published string
+	var publications int
+	d.QueryRow(`SELECT visibility, published_store FROM repos WHERE id=2`).Scan(&visibility, &published)
+	d.QueryRow(`SELECT COUNT(*) FROM published_branches WHERE repo_id=2`).Scan(&publications)
+	if visibility != "private" || published != "" || publications != 0 {
+		t.Fatalf("adopted a workspace-readable repository as %s %q with %d publications", visibility, published, publications)
+	}
+	if _, err := os.Stat(store); !os.IsNotExist(err) {
+		t.Fatalf("published store kept: %v", err)
+	}
 }
 
 // claim-account: an operator gives a WorkOS user the account from GitHub sign-in, keeping
@@ -361,5 +384,26 @@ func TestChangesSwitch(t *testing.T) {
 	err := enableChanges(ctx, newServer(t))
 	if err == nil || !strings.Contains(err.Error(), "UNBOTTLE_CHANGES is on but changes can't start") || !strings.Contains(err.Error(), "git 2.45 or later") {
 		t.Fatalf("a git without the needed features: %v", err)
+	}
+}
+
+func TestRepoVisibilityFlag(t *testing.T) {
+	for _, v := range []string{"", "0", "off", "false", "OFF"} {
+		t.Setenv("UNBOTTLE_REPO_VISIBILITY", v)
+		if on, err := repoVisibility(); err != nil || on {
+			t.Fatalf("%q: %v %v", v, on, err)
+		}
+	}
+	for _, v := range []string{"1", "on", "true", "ON"} {
+		t.Setenv("UNBOTTLE_REPO_VISIBILITY", v)
+		if on, err := repoVisibility(); err != nil || !on {
+			t.Fatalf("%q: %v %v", v, on, err)
+		}
+	}
+	for _, v := range []string{"yes", "2", "workspace", " on"} {
+		t.Setenv("UNBOTTLE_REPO_VISIBILITY", v)
+		if _, err := repoVisibility(); err == nil {
+			t.Fatalf("%q accepted", v)
+		}
 	}
 }

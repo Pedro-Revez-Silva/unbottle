@@ -105,6 +105,11 @@ GitHub tokens. Proxy/tunnel body and request-duration limits may be lower than
 the server's 512 MiB incoming-pack and 30-minute request limits. SSH Git is not
 implemented. See [hosting, branch protection and native merges](repository-hosting.md).
 
+`UNBOTTLE_REPO_VISIBILITY=on` lets repository administrators make hosted
+repositories readable by their workspace, limited to the branches they publish
+(see [repository permissions](repository-permissions.md#workspace-readable-repositories-and-published-branches)).
+It is off by default; turning it off again serves every repository as private.
+
 The optional [Continuous Lab POC](continuous-lab.md) is off by default. Enable
 `UNBOTTLE_CONTINUOUS_POC=1` explicitly to try it with synthetic data. Its default
 object directory is inside `/data`; include it with SQLite in every consistent

@@ -76,6 +76,27 @@ the host, render active file contents or leak another repository's cached data.
 Freeze revisions for browsing, review and merge; no unreviewed head may replace
 the head whose evidence authorized the merge.
 
+### Phase-two slice: workspace-readable repositories with published branches
+
+Implemented on the server only, off by default (`UNBOTTLE_REPO_VISIBILITY`), with
+synthetic Go coverage: an administrator makes a hosted repository readable by its
+workspace; members without a grant read and clone only explicitly published
+branches, each at the commit someone published, served from a separate published
+object store, and every other branch, commit, PR and setting answers as if it did
+not exist. See
+[repository permissions](repository-permissions.md#workspace-readable-repositories-and-published-branches).
+
+Not built yet, in a suggested order: a web UI for visibility and publishing;
+optional automatic following of a published branch; PR
+visibility for readers without a grant; anonymous (public) readers; published
+tags; copying published branches to GitHub; repository deletion, which must also
+remove the published store.
+
+Existing callers of `gitx.Mirror.HasCommit` (`media.go`, `prs.go`, `inbound.go`,
+`diff.go`, `repo_admin.go`) treat any Git failure as "not a commit" and fail
+closed (a refetch, a 404 or a refused write); publication uses `CommitPresent`,
+which tells an absent commit from a failure.
+
 Subsequent phase-two scope includes external code publication and divergence
 handling, repository metadata and stars/community integration, and a defined
 issues/project-management scope. GitHub mirrors are not writable native copies

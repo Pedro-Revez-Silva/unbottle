@@ -138,12 +138,25 @@ func adoptRepo(ctx context.Context, args []string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM repo_grants WHERE repo_id=?`, repoID); err != nil {
 		return err
 	}
+	var publishedStore string
+	tx.QueryRowContext(ctx, `SELECT published_store FROM repos WHERE id=?`, repoID).Scan(&publishedStore)
+	if _, err := tx.ExecContext(ctx, `UPDATE repos SET visibility='private', published_store='' WHERE id=?`, repoID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM published_branches WHERE repo_id=?`, repoID); err != nil {
+		return err
+	}
 	var prs int
 	tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM prs WHERE repo_id=?`, repoID).Scan(&prs)
 	audit.Record(ctx, tx, audit.Entry{TenantID: toID, ActorKind: audit.KindOperator, Action: "repo.adopted", Target: fmt.Sprintf("repo:%d", repoID),
 		Detail: map[string]any{"repo": *repo, "from": *from, "to": *to, "githubRepoId": *githubRepoID, "confirmation": strings.TrimSpace(*confirm), "prs": prs, "syncJobs": jobs}})
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if publishedStore != "" {
+		if err := os.RemoveAll(filepath.Join(env("UNBOTTLE_DATA_DIR", "./data"), "mirrors", publishedStore+".git")); err != nil {
+			fmt.Printf("note: the repository's published copy (%s) could not be removed: %v. It is no longer served; delete it by hand.\n", publishedStore, err)
+		}
 	}
 	var bound int64
 	d.QueryRowContext(ctx, `SELECT github_repo_id FROM repos WHERE id=?`, repoID).Scan(&bound)

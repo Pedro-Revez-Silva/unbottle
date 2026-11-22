@@ -39,6 +39,27 @@ uses exclusive per-run port leases outside the outgoing ephemeral range;
 `web/unit/ports.test.ts` checks cross-process allocation, occupied ports and
 bounded exhaustion without retrying failed application servers.
 
+`published_branches_test.go` covers workspace-readable repositories: the REST, MCP
+and Git surface of a member without a grant compared with responses for things that
+do not exist; publishing, publishing again and withdrawing at exact commits; ref
+writes of every kind (refused, duplicate, pushes, force-pushes, bundles, deletion and
+same-commit recreation, default-branch changes, untitled merges with the setting on
+and off) leaving publications unchanged; the published store's contents on disk;
+verification before serving (stray branches, tags, symbolic refs and `HEAD`, a failed
+check at start, removal of unreferenced stores); failed builds keeping the previous
+snapshot; name conflicts between publications; builds after the repository's store
+lost a published commit (`409 published_commit_missing` until a request resolves it);
+changes refused when their audit entry can't be written; a writer revoked while
+waiting for the repository's lock; a store that vanishes after verification (rebuilt,
+or `503` everywhere while it can't be); a clone of a repository with nothing
+published; a reader of a superseded store; switching
+back to private and turning
+`UNBOTTLE_REPO_VISIBILITY` off; other workspaces; the two-administrator switch; cache
+isolation in both directions; changes (REST and MCP) answering as for a missing
+repository to the published view; the start-up sweep leaving `change-stores/` alone;
+and the live event stream during a private push.
+`server/internal/db/migrate19_test.go` covers the migration.
+
 Review actions are saved in Unbottle first and copied to GitHub by a durable sync
 queue. Integration tests run that queue deterministically with `drainAll`, which
 also fails the test if any job is left queued, blocked or failing; assertions about

@@ -51,6 +51,11 @@ func Record(ctx context.Context, db execer, e Entry) {
 	slog.DebugContext(ctx, "audit", "action", e.Action, "tenant", e.TenantID, "actor", e.ActorID, "kind", e.ActorKind, "target", e.Target)
 }
 
+func RecordRequired(ctx context.Context, db execer, e Entry) error {
+	_, err := write(ctx, db, e)
+	return err
+}
+
 // write appends e and returns its ID, for callers whose own change must not commit
 // without its audit entry.
 func write(ctx context.Context, db execer, e Entry) (int64, error) {

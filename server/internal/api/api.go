@@ -51,6 +51,7 @@ type Server struct {
 	// GitHTTPDisabled turns off Git smart HTTP (clone, fetch, push) for repositories hosted
 	// by Unbottle; clone URLs are then not advertised.
 	GitHTTPDisabled bool
+	RepoVisibility  bool
 
 	mirrors sync.Map // repo name -> *gitx.Mirror
 	checks  checksCache
@@ -70,6 +71,7 @@ type Server struct {
 	viewedPulls   sync.Map // "pr:user" -> time.Time of the last pull of GitHub's viewed files
 	repoChecked   sync.Map // repo ID -> time.Time its GitHub identity was last confirmed
 	reach         reachCache
+	verifiedSnaps sync.Map
 	refLock       refLocks
 	gitSlots      chan struct{}
 
@@ -137,6 +139,8 @@ func (s *Server) Routes() http.Handler {
 	hr("GET /api/repos/{repo}/history", s.getHistory)
 	hr("POST /api/repos/{repo}/branches", s.createBranch)
 	hr("DELETE /api/repos/{repo}/branches/{branch...}", s.deleteBranch)
+	hr("POST /api/repos/{repo}/published-branches", s.publishBranch)
+	hr("DELETE /api/repos/{repo}/published-branches/{branch...}", s.withdrawBranch)
 	hr("GET /api/repos/{repo}/protections", s.listProtections)
 	hr("POST /api/repos/{repo}/protections", s.createProtection)
 	hr("PUT /api/repos/{repo}/protections/{pid}", s.updateProtection)
@@ -149,6 +153,7 @@ func (s *Server) Routes() http.Handler {
 	h("DELETE /api/repos/{repo}/access/grants/{uid}", s.revokeGrant)
 	h("PUT /api/repos/{repo}/access/authority", s.setAuthority)
 	h("PUT /api/repos/{repo}/access/transport", s.setTransport)
+	h("PUT /api/repos/{repo}/access/visibility", s.setVisibility)
 	h("GET /api/admin/repos", s.adminRepos)
 	h("POST /api/admin/repos/{repo}/recover-admin", s.recoverRepoAdmin)
 
