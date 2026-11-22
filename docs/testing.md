@@ -14,6 +14,14 @@ rebase, frozen candidates, server validation and release promotion. Fault tests
 check object/metadata boundaries, missing content, transaction rollback and restart.
 The configured validator runs declarative rules, not arbitrary build commands.
 
+PR text revisions are covered by `server/internal/api/pr_text_revision_test.go`
+and `server/internal/db/migrate23_test.go`: the revision rises on every title or
+description write and on nothing else, including a rename imported from GitHub, a
+change review rewriting the text and an older binary's write after a rollback; a
+stale `expectedTextRevision` is refused with the current text; of concurrent
+edits from one revision exactly one wins; a request without a revision still
+writes, and only the fields it names; and lists and the inbox carry the revision.
+
 [Changes](changes.md) are covered by `server/internal/api/changes*_test.go` and
 `server/internal/db/migrate18_test.go`: trees built by random saves compared
 with real Git's, save semantics and limits, merge and overlap status, sync with

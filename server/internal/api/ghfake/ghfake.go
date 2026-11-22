@@ -43,6 +43,12 @@ func (f *Fake) AddPR(head, base, sha, author string) int {
 	return n
 }
 
+func (f *Fake) SetTitle(n int, title string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.prs[n]["title"] = title
+}
+
 func (f *Fake) PR(n int) map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()

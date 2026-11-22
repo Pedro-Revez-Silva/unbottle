@@ -59,7 +59,7 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) error {
 		var meta, lastSeen string
 		st := &PRStats{}
 		if err := rows.Scan(&it.ID, &it.Repo, &it.Title, &it.Body, &it.Author, &it.BaseRef, &it.HeadRef, &it.BaseSHA, &it.HeadSHA, &it.MergeBase, &it.State, &it.Draft,
-			&it.GitHubNumber, &it.GitHubURL, &it.CreatedAt, &it.UpdatedAt, &meta, &it.AuthorID, &repoID, &st.Comments, &st.Media, &it.Open, &lastSeen); err != nil {
+			&it.GitHubNumber, &it.GitHubURL, &it.CreatedAt, &it.UpdatedAt, &meta, &it.AuthorID, &it.TextRevision, &repoID, &st.Comments, &st.Media, &it.Open, &lastSeen); err != nil {
 			rows.Close()
 			return err
 		}

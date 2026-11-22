@@ -537,6 +537,15 @@ Acceptance: capture initial load, diff navigation and memory use with and withou
 media, and compare any optimization to the same fixture. Parser benchmarks alone
 do not establish browser performance.
 
+### Concurrent PR text edits
+
+`PATCH /api/prs/{id}` refuses a title or description edit made from an older
+revision when the client sends `expectedTextRevision`. No client sends it yet:
+the web editor, the CLI and the MCP tools still write last-wins, so an edit made
+from an older version can replace newer text, as before. The next change makes
+the web editor send the revision it opened on and show the current text on a
+409; add the revision to the CLI and MCP tools when they edit PR text.
+
 ### Go test duration
 
 The `server/internal/api` package's race run (`go test -race ./server/internal/api/`

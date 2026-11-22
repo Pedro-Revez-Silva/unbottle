@@ -384,6 +384,15 @@ In the walkthrough panel, each proposal shows as a banner ("@bot proposed a walk
 - **Hunk IDs** are content hashes (file + changed lines), so viewed state and walkthrough assignments survive pushes that leave a hunk unchanged. When a push rewrites an assigned hunk, the file's new hunks take its place in the same section.
 - **Media:** uploads stream straight to S3 (or a local directory). Videos are transcoded to H.264 MP4 with a poster frame and GIF preview, and are served through the API with Range support. HTML is served with a CSP sandbox and rendered in a sandboxed iframe. Media is flagged stale when the files it references change after the commit it was made for.
 - **Transcripts:** when `UNBOTTLE_TRANSCRIBE_CMD` is set, the processor extracts 16 kHz mono audio after transcoding, runs the command, and parses the VTT, SRT or whisper JSON it writes into timed segments. The segments are indexed with SQLite FTS5 and served as a WebVTT caption track.
+- **PR text:** a PR's title and description carry a `textRevision`. A database
+  trigger raises it whenever either changes, whatever writes it (an edit, a
+  rename imported from GitHub, a change review asked for again, or an older
+  binary after a rollback), so a writer added later is covered too.
+  `PATCH /api/prs/{id}` writes only the fields it names and answers with the
+  revision it committed (`committedTextRevision`). With `expectedTextRevision`
+  it is refused with 409 when the text changed since: the error carries
+  `reason: "text_changed"` and the current `textRevision`, `title` and `body`,
+  so an edit based on an older version can't replace a newer one.
 - **Reviews:** pending comments stay private until the reviewer submits a verdict.
   The verdict, reviewed revision, comments, and outgoing work are saved locally.
   GitHub synchronization uses the original actor and stable operation markers;

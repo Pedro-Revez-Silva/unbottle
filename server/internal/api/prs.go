@@ -18,29 +18,31 @@ import (
 )
 
 type PR struct {
-	ID           int64         `json:"id"`
-	Repo         string        `json:"repo"`
-	Title        string        `json:"title"`
-	Body         string        `json:"body"`
-	Author       string        `json:"author"`
-	AuthorID     int64         `json:"authorId,omitempty"` // stable local account; 0 for unowned imports
-	BaseRef      string        `json:"baseRef"`
-	HeadRef      string        `json:"headRef"`
-	BaseSHA      string        `json:"baseSha"`
-	HeadSHA      string        `json:"headSha"`
-	MergeBase    string        `json:"mergeBase"`
-	State        string        `json:"state"`
-	Draft        bool          `json:"draft"`
-	GitHubNumber int           `json:"githubNumber"`
-	GitHubURL    string        `json:"githubUrl"`
-	CreatedAt    string        `json:"createdAt"`
-	UpdatedAt    string        `json:"updatedAt"`
-	Stats        *PRStats      `json:"stats,omitempty"`
-	Revisions    []Revision    `json:"revisions,omitempty"`
-	Commits      []gitx.Commit `json:"commits,omitempty"`
-	LastReviewed string        `json:"lastReviewed,omitempty"`
-	Meta         gh.Meta       `json:"meta"`
-	Sync         *PRSync       `json:"sync,omitempty"`
+	ID                    int64         `json:"id"`
+	Repo                  string        `json:"repo"`
+	Title                 string        `json:"title"`
+	Body                  string        `json:"body"`
+	Author                string        `json:"author"`
+	AuthorID              int64         `json:"authorId,omitempty"` // stable local account; 0 for unowned imports
+	BaseRef               string        `json:"baseRef"`
+	HeadRef               string        `json:"headRef"`
+	BaseSHA               string        `json:"baseSha"`
+	HeadSHA               string        `json:"headSha"`
+	MergeBase             string        `json:"mergeBase"`
+	State                 string        `json:"state"`
+	Draft                 bool          `json:"draft"`
+	GitHubNumber          int           `json:"githubNumber"`
+	GitHubURL             string        `json:"githubUrl"`
+	CreatedAt             string        `json:"createdAt"`
+	UpdatedAt             string        `json:"updatedAt"`
+	TextRevision          int64         `json:"textRevision"`
+	CommittedTextRevision int64         `json:"committedTextRevision,omitempty"`
+	Stats                 *PRStats      `json:"stats,omitempty"`
+	Revisions             []Revision    `json:"revisions,omitempty"`
+	Commits               []gitx.Commit `json:"commits,omitempty"`
+	LastReviewed          string        `json:"lastReviewed,omitempty"`
+	Meta                  gh.Meta       `json:"meta"`
+	Sync                  *PRSync       `json:"sync,omitempty"`
 	// Permission is the current viewer's repository permission, on the detail response.
 	// It guides controls only; every mutation independently enforces server access.
 	Permission string       `json:"permission,omitempty"`
@@ -61,12 +63,12 @@ type Revision struct {
 	SeenAt  string `json:"seenAt"`
 }
 
-const prCols = `p.id, r.name, p.title, p.body, p.author, p.base_ref, p.head_ref, p.base_sha, p.head_sha, p.merge_base, p.state, p.draft, p.github_number, p.github_url, p.created_at, p.updated_at, p.meta, p.author_id`
+const prCols = `p.id, r.name, p.title, p.body, p.author, p.base_ref, p.head_ref, p.base_sha, p.head_sha, p.merge_base, p.state, p.draft, p.github_number, p.github_url, p.created_at, p.updated_at, p.meta, p.author_id, p.text_revision`
 
 func scanPR(sc interface{ Scan(...any) error }) (PR, error) {
 	var p PR
 	var meta string
-	err := sc.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &meta, &p.AuthorID)
+	err := sc.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &meta, &p.AuthorID, &p.TextRevision)
 	p.Meta = parseMeta(meta)
 	return p, err
 }
@@ -171,7 +173,7 @@ func (s *Server) listPRsFor(ctx context.Context, state, repoName string) ([]PR, 
 		var repoID int64
 		var meta string
 		st := &PRStats{}
-		if err := rows.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &meta, &p.AuthorID, &repoID, &st.Comments, &st.Media); err != nil {
+		if err := rows.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &meta, &p.AuthorID, &p.TextRevision, &repoID, &st.Comments, &st.Media); err != nil {
 			return nil, err
 		}
 		p.Meta = parseMeta(meta)
@@ -348,29 +350,24 @@ func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	var in struct {
-		Title *string `json:"title"`
-		Body  *string `json:"body"`
-		State *string `json:"state"`
+		Title                *string `json:"title"`
+		Body                 *string `json:"body"`
+		State                *string `json:"state"`
+		ExpectedTextRevision *int64  `json:"expectedTextRevision"`
 	}
 	if err := decode(r, &in); err != nil {
 		return err
 	}
 	ctx := r.Context()
-	before := p
-	if in.Title != nil {
-		if strings.TrimSpace(*in.Title) == "" {
-			return errf(400, "title can't be empty")
-		}
-		p.Title = *in.Title
-	}
-	if in.Body != nil {
-		p.Body = *in.Body
+	seen := p
+	if in.Title != nil && strings.TrimSpace(*in.Title) == "" {
+		return errf(400, "title can't be empty")
 	}
 	if in.State != nil {
 		if *in.State != "open" && *in.State != "closed" {
 			return errf(400, "state must be open or closed")
 		}
-		if p.State == "merged" {
+		if seen.State == "merged" {
 			return errf(409, "PR is already merged")
 		}
 		p.State = *in.State
@@ -379,10 +376,10 @@ func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if backed && p.State == "open" && before.State != "open" {
+	if backed && p.State == "open" && seen.State != "open" {
 		return errChangeReview("PR %d reviews change %s: reopen it by requesting a review of the change again", p.ID, review.ChangeID)
 	}
-	closing := backed && p.State == "closed" && before.State == "open"
+	closing := backed && p.State == "closed" && seen.State == "open"
 	if closing {
 		unlock := s.refLock.lock(repo.ID)
 		defer unlock()
@@ -392,11 +389,36 @@ func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE prs SET title=?, body=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, p.Title, p.Body, p.ID); err != nil {
+	var before PR
+	if err := tx.QueryRowContext(ctx, `SELECT title, body, text_revision FROM prs WHERE id=?`, p.ID).Scan(&before.Title, &before.Body, &before.TextRevision); err != nil {
 		return err
 	}
-	if p.State != before.State {
-		res, err := tx.ExecContext(ctx, `UPDATE prs SET state=? WHERE id=? AND state=? AND head_sha=?`, p.State, p.ID, before.State, before.HeadSHA)
+	if in.ExpectedTextRevision != nil && *in.ExpectedTextRevision != before.TextRevision {
+		return errReason(http.StatusConflict, "text_changed", map[string]any{"textRevision": before.TextRevision, "title": before.Title, "body": before.Body},
+			"the title or description changed after revision %d; it is now at revision %d", *in.ExpectedTextRevision, before.TextRevision)
+	}
+	after := before
+	if in.Title != nil {
+		after.Title = *in.Title
+	}
+	if in.Body != nil {
+		after.Body = *in.Body
+	}
+	sets, args := []string{"updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')"}, []any{}
+	if in.Title != nil {
+		sets, args = append(sets, "title=?"), append(args, after.Title)
+	}
+	if in.Body != nil {
+		sets, args = append(sets, "body=?"), append(args, after.Body)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE prs SET `+strings.Join(sets, ", ")+` WHERE id=?`, append(args, p.ID)...); err != nil {
+		return err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT text_revision FROM prs WHERE id=?`, p.ID).Scan(&after.TextRevision); err != nil {
+		return err
+	}
+	if p.State != seen.State {
+		res, err := tx.ExecContext(ctx, `UPDATE prs SET state=? WHERE id=? AND state=? AND head_sha=?`, p.State, p.ID, seen.State, seen.HeadSHA)
 		if err != nil {
 			return err
 		}
@@ -407,16 +429,16 @@ func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) error {
 	queued := false
 	if s.mirrored(ctx, tx, p, repo) {
 		var title *string
-		if p.Title != before.Title {
-			title = &p.Title
+		if after.Title != before.Title {
+			title = &after.Title
 		}
-		if title != nil || p.Body != before.Body {
-			if err := queueText(ctx, tx, p.ID, userOf(ctx), userIDOf(ctx), title, p.Body != before.Body); err != nil {
+		if title != nil || after.Body != before.Body {
+			if err := queueText(ctx, tx, p.ID, userOf(ctx), userIDOf(ctx), title, after.Body != before.Body); err != nil {
 				return err
 			}
 			queued = true
 		}
-		if p.State != before.State {
+		if p.State != seen.State {
 			if _, err := enqueue(ctx, tx, newJob{Kind: jobPRState, PRID: p.ID, Entity: fmt.Sprintf("pr:%d", p.ID), Actor: userOf(ctx),
 				Payload: statePayload{p.State}, Keys: []jobKey{subj(fmt.Sprintf("pr:%d:state", p.ID))}}); err != nil {
 				return err
@@ -439,6 +461,7 @@ func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	p.CommittedTextRevision = after.TextRevision
 	return ok(w, p)
 }
 
