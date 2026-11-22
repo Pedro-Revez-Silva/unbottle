@@ -285,6 +285,13 @@ every way a file leaves that directory (save, watch, conflict resolution, the
 write journal, a checkout nested in another) to keep a secret's bytes out, for
 example by holding back any file whose content matches a placed secret.
 
+### Inline GitHub App private key under Compose
+
+`deploy/.env.example` says `UNBOTTLE_GITHUB_APP_PRIVATE_KEY` may hold the key
+inline, but `deploy/compose.yml` doesn't pass it, so only the mounted key file
+(`UNBOTTLE_GITHUB_APP_PRIVATE_KEY_FILE`) works in the Compose deployment. Pass
+it, or change the example to describe the file alone.
+
 ### API token scopes
 
 Every API token can do everything its owner can, and any signed-in browser

@@ -524,6 +524,24 @@ failure artifacts for seven days.
 Actions are pinned to commit SHAs; the workflow requests only repository read
 access and needs no application secrets.
 
+The Go image also copies `deploy/compose.yml` and `deploy/.env.example` for
+`TestTheComposeDeploymentPassesEverySettingTheServerReads` in
+`server/cmd/unbottle`. It reads the `UNBOTTLE_*` names written as string
+literals in that package (with `_FILE` for each `secretEnv` setting) and fails
+when the Compose `unbottle` service doesn't receive one, gives it a value other
+than an interpolation of that same setting (`${NAME}`, `${NAME:-default}` or
+`${NAME:?message}`; `UNBOTTLE_ACCESS_LEASE` alone falls back to
+`UNBOTTLE_ACCESS_GRACE`), or passes one `deploy/.env.example` doesn't show. It
+also fails on any Compose merge tag (`!reset`, `!override`) in the file, which
+it can't follow.
+Names that are deliberately not passed are listed in the test with the reason.
+It is a tripwire for a forgotten line, not proof that every setting reaches the
+server: it misses a setting whose name is built at run time, read in another
+package or written with lowercase letters, a second YAML document appended to
+`compose.yml`, and anything an override file or `env_file` does to the
+environment.
+Catching those would need the server to report the settings it read.
+
 Hosted CI is verified when a pushed branch's Actions run passes. The configuration
 and local commands alone do not establish that result. Branch protection and
 required checks are repository settings and are not changed by this workflow.

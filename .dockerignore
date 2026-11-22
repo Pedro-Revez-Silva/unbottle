@@ -3,6 +3,8 @@ bin
 data
 deploy
 !deploy/ci/go-test.sh
+!deploy/compose.yml
+!deploy/.env.example
 docs
 **/node_modules
 web/dist
