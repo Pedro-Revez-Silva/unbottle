@@ -302,8 +302,22 @@ slowest tests were the visible-to-hidden refresh test (50 s), the live changes v
 (47 s), the hosted repository flow on desktop (44 s) and on phone (36 s), the
 1,000-change scale test (35 s) and the lab autosave, continuous lab and lab
 integration tests (32 to 33 s); `changes.spec.ts` alone took 275 s of test time and
-`lab.spec.ts` 231 s. The 30-minute limit in `.github/workflows/ci.yml` is headroom,
-not the fix: make the slow tests faster or split the suite across jobs.
+`lab.spec.ts` 231 s.
+
+The suite now runs as three Playwright shards, each a job with its own setup and
+builds, and the browser jobs keep a Go build cache of their own instead of the one
+the backup and restore job saved under the same key. With that cache warm, the time
+before the first test fell from 59 s to 8 to 9 s. In branch run 45025147952 the
+three shards took 6 min 36 s, 3 min 36 s and 2 min 53 s, so the browser tests took
+6 min 36 s of wall time instead of 14 min 52 s; two shards took 9 min 8 s and
+3 min 45 s in run 45023147734. With the cache cold, as on the first run on `main`
+after this change and whenever the key changes or the cache is evicted, two shards
+took 10 min 16 s and 5 min 23 s in run 45021879360, 77 to 81 s of each before the
+first test. Playwright splits shards by test count in file order, so
+`changes.spec.ts` and `lab.spec.ts` share shard 1, which sets the wall time. The
+"Go tests and build" job took 11 to 17 minutes in those three runs and now sets the
+workflow's wall time. The 30-minute limit in `.github/workflows/ci.yml` is
+headroom, not the fix: make the slow tests faster or balance the shards.
 
 ## P3: evaluate after the pilot
 

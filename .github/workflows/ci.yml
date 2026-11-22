@@ -24,9 +24,13 @@ jobs:
         run: docker build --progress=plain --file deploy/ci/go.Dockerfile --tag unbottle:ci-go .
 
   browser:
-    name: Frontend build and browser tests
+    name: Frontend build and browser tests (shard ${{ matrix.shard }} of 3)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     defaults:
       run:
         working-directory: web
@@ -37,6 +41,9 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            web/e2e/global-setup.ts
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '26'
@@ -64,13 +71,14 @@ jobs:
             -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$TMPDIR/media-check.mp4"
           test "$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$TMPDIR/media-check.mp4")" = 1.000000
           rm "$TMPDIR/media-check.mp4"
-      - run: bun run test:unit
-      - run: bun run test:e2e
+      - if: ${{ matrix.shard == 1 }}
+        run: bun run test:unit
+      - run: bun run test:e2e --shard=${{ matrix.shard }}/3
       - name: Upload browser report and failure evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: browser-test-report
+          name: browser-test-report-${{ matrix.shard }}
           path: |
             web/playwright-report/
             web/test-results/
