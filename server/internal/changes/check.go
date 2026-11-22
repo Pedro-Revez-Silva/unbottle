@@ -9,6 +9,13 @@ import (
 )
 
 func CheckGit(ctx context.Context, scratch string) error {
+	if err := checkGit(ctx, scratch); err != nil {
+		return fmt.Errorf("the installed git lacks what changes need (cat-file --batch-command, merge-tree --write-tree --stdin with a merge base, update-ref --stdin transactions; git 2.45 or later): %w", err)
+	}
+	return nil
+}
+
+func checkGit(ctx context.Context, scratch string) error {
 	if err := os.MkdirAll(scratch, 0o700); err != nil {
 		return err
 	}
@@ -19,7 +26,7 @@ func CheckGit(ctx context.Context, scratch string) error {
 	defer os.RemoveAll(dir)
 	main := filepath.Join(dir, "main.git")
 	if _, err := run(ctx, dir, "init", "--bare", "-q", main); err != nil {
-		return fmt.Errorf("git init: %w", err)
+		return err
 	}
 	store := filepath.Join(dir, "changes.git")
 	if err := Create(ctx, main, store); err != nil {
@@ -30,10 +37,7 @@ func CheckGit(ctx context.Context, scratch string) error {
 		return err
 	}
 	defer s.Close()
-	if err := s.probe(ctx); err != nil {
-		return fmt.Errorf("the installed git lacks what changes need (cat-file --batch-command, merge-tree --write-tree --stdin with a merge base, update-ref --stdin transactions; git 2.45 or later): %w", err)
-	}
-	return nil
+	return s.probe(ctx)
 }
 
 func (s *Store) probe(ctx context.Context) error {

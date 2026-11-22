@@ -318,3 +318,48 @@ func TestContinuousLabFlag(t *testing.T) {
 		t.Fatal("unusable store accepted")
 	}
 }
+
+func TestChangesSwitch(t *testing.T) {
+	newServer := func(t *testing.T) *api.Server {
+		data := t.TempDir()
+		d, err := db.Open(filepath.Join(data, "unbottle.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { d.Close() })
+		srv := &api.Server{DB: d, MirrorRoot: filepath.Join(data, "mirrors"), Events: api.NewHub()}
+		t.Cleanup(srv.DisableChanges)
+		return srv
+	}
+	stores := func(srv *api.Server) bool {
+		_, err := os.Stat(filepath.Join(srv.MirrorRoot, "change-stores"))
+		return err == nil
+	}
+	ctx := context.Background()
+	t.Setenv("UNBOTTLE_CHANGES", "maybe")
+	if err := enableChanges(ctx, newServer(t)); err == nil || !strings.Contains(err.Error(), "UNBOTTLE_CHANGES must be on or off") {
+		t.Fatalf("an unknown value: %v", err)
+	}
+	for _, off := range []string{"", "off", "0", "false"} {
+		t.Setenv("UNBOTTLE_CHANGES", off)
+		srv := newServer(t)
+		if err := enableChanges(ctx, srv); err != nil || stores(srv) {
+			t.Fatalf("%q: %v, change stores prepared: %v", off, err, stores(srv))
+		}
+	}
+	t.Setenv("UNBOTTLE_CHANGES", "on")
+	srv := newServer(t)
+	if err := enableChanges(ctx, srv); err != nil || !stores(srv) {
+		t.Fatalf("on: %v, change stores prepared: %v", err, stores(srv))
+	}
+
+	fake := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fake, "git"), []byte("#!/bin/sh\necho 'git: unknown option' >&2\nexit 129\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fake)
+	err := enableChanges(ctx, newServer(t))
+	if err == nil || !strings.Contains(err.Error(), "UNBOTTLE_CHANGES is on but changes can't start") || !strings.Contains(err.Error(), "git 2.45 or later") {
+		t.Fatalf("a git without the needed features: %v", err)
+	}
+}
