@@ -32,7 +32,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const media = useQuery({ queryKey: ["media", id], queryFn: () => api.media(id) });
   const status = useQuery({ queryKey: ["status", id, head], queryFn: () => api.status(id), enabled: !!head });
   const proposals = useQuery({ queryKey: ["proposals", id], queryFn: () => api.proposals(id) });
-  const annotations = useMemo(() => (status.data && status.data.headSha === head ? status.data.checks.flatMap((c) => c.annotations ?? []) : []), [status.data, head]);
+  const annotations = useMemo(() => (status.data && status.data.headSha === head && manifest.data?.to === head ? status.data.checks.flatMap((c) => c.annotations ?? []) : []), [status.data, head, manifest.data]);
   const { lines, request } = useHunkLines(id, range, `${head}:${rangeKey}`);
 
   const [focus, setFocus] = useState<Focus | null>(null);

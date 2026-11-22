@@ -72,7 +72,9 @@ with reason `commit_not_found`.
 
 ## Access
 
-- Reporting needs `write` on the repository (`403 forbidden` below that).
+- Reporting needs `write` on the repository (`403 forbidden` below that). For a
+  repository whose access Unbottle grants, the grant is checked again when the
+  report is stored, so a report that arrives after a revocation is refused.
 - Reading follows what the checks are shown on: a PR's checks need access to
   the PR, a change's checks need access to the change (and changes turned on),
   and the commit routes need `read` on the repository in the full view.
@@ -142,7 +144,7 @@ A set is `{"commit", "current", "ago", "checks"}`: the current revision or head
 first (`current: true`, `ago: 0`, present even with no checks), then earlier
 ones that have checks, newest first, `ago` counting revisions or heads back.
 Every report has `annotationCount`; reports in an earlier set carry an empty
-`annotations` list (read them by commit). A change's `view` is what its page
+`annotations` list and empty `details` (read them by commit). A change's `view` is what its page
 shows: one check per name, the newest across the sets, in the shape below.
 
 ### On the review page
@@ -200,7 +202,8 @@ unbottle check list
 
 `check list` in a change directory lists the change's checks per head, and says
 so when the directory reflects an older head than the change's current one
-(`-json` adds `directoryHead`). `-json` prints the server's answer unchanged.
+(`-json` adds `directoryHead`). `-dir` with a `-repo` that is not the
+directory's repository is refused. `-json` prints the server's answer unchanged.
 
 ## Web
 

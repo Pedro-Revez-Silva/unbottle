@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -78,6 +79,9 @@ func resolveCheckTarget(dir, repo, commit string) (*checkTarget, error) {
 			return nil, err
 		}
 		defer d.Close()
+		if explicit && t.repo != "" && t.repo != d.St.Repo {
+			return nil, chFail("usage", nil, "-repo %s is not the repository of %s (%s); drop -repo or -dir", t.repo, dir, d.St.Repo)
+		}
 		if explicit || t.repo == "" || t.repo == d.St.Repo {
 			t.api = newAPI(d.St.Server)
 			t.repo = d.St.Repo
@@ -258,13 +262,15 @@ func checkListCmd(ctx context.Context, args []string) error {
 			return err
 		}
 		var withDir map[string]any
-		if err := json.Unmarshal(raw, &withDir); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&withDir); err != nil {
 			return err
 		}
 		withDir["directoryHead"] = t.dirHead
 		return emit(withDir, func(w io.Writer) {
 			if out.Head != t.dirHead {
-				fmt.Fprintf(w, "this directory reflects %s; the change is now at %s (run unbottle change sync to bring it up to date)\n", short(t.dirHead), short(out.Head))
+				fmt.Fprintf(w, "this directory reflects %s; the change is now at %s\n", short(t.dirHead), short(out.Head))
 			}
 			printSets(w, out.Heads, "head")
 		})

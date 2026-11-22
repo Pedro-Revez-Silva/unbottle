@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/changes"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 )
@@ -247,10 +249,8 @@ func (s *Server) reportCheck(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer tx.Rollback()
-	if repo.Native && repo.Authority == "local" {
-		if _, err := s.stillWriter(ctx, tx, repo, permWrite); err != nil {
-			return withReason(err)
-		}
+	if err := s.stillCheckWriter(ctx, tx, repo); err != nil {
+		return withReason(err)
 	}
 	var names, existing int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT name), COUNT(*) FILTER (WHERE name=?) FROM check_reports WHERE repo_id=? AND commit_sha=?`,
@@ -296,7 +296,7 @@ func (s *Server) reportCheck(w http.ResponseWriter, r *http.Request) error {
 const checkColumns = `c.id, c.commit_sha, c.name, c.status, c.summary, c.details, c.url, c.started_at, c.finished_at, c.reporter_id,
 	COALESCE(NULLIF(u.name,''), u.login, ''), c.agent, c.annotations, c.created_at, json_array_length(c.annotations)`
 
-var checkColumnsLight = strings.Replace(checkColumns, "c.annotations,", "'[]',", 1)
+var checkColumnsLight = strings.NewReplacer("c.annotations,", "'[]',", "c.details,", "'',").Replace(checkColumns)
 
 func scanCheck(sc interface{ Scan(...any) error }) (checkReport, error) {
 	var c checkReport
@@ -566,4 +566,30 @@ func checkWord(c gh.Check) string {
 		return "failed"
 	}
 	return c.Conclusion
+}
+
+func (s *Server) stillCheckWriter(ctx context.Context, tx *sql.Tx, repo Repo) error {
+	if repo.Native {
+		_, err := s.stillWriter(ctx, tx, repo, permWrite)
+		return err
+	}
+	if repo.Authority != "local" || auth.IsSystem(ctx) || s.Auth == nil || s.Auth.CurrentMode() == auth.ModeDev {
+		return nil
+	}
+	id, ok := auth.FromContext(ctx)
+	if !ok {
+		return errf(401, "sign in required")
+	}
+	if !s.Auth.StillActive(ctx, tx, id) {
+		return errReason(401, "signed_out", nil, "your credentials or workspace membership are no longer valid")
+	}
+	var p int
+	tx.QueryRowContext(ctx, `SELECT perm FROM repo_grants WHERE tenant_id=? AND user_id=? AND repo_id=? AND source='local'`, id.Tenant.ID, id.User.ID, repo.ID).Scan(&p)
+	switch {
+	case perm(p) < permRead:
+		return errf(404, "repo not found")
+	case perm(p) < permWrite:
+		return errReason(403, "forbidden", nil, "you need write access to %s to report checks", repo.Name)
+	}
+	return nil
 }

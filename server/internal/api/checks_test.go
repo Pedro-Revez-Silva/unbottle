@@ -12,17 +12,18 @@ import (
 )
 
 type checkT struct {
-	ID          int64             `json:"id"`
-	Commit      string            `json:"commit"`
-	Name        string            `json:"name"`
-	Status      string            `json:"status"`
-	Summary     string            `json:"summary"`
-	Details     string            `json:"details"`
-	StartedAt   string            `json:"startedAt"`
-	FinishedAt  string            `json:"finishedAt"`
-	Agent       string            `json:"agent"`
-	Reporter    checkReporter     `json:"reporter"`
-	Annotations []checkAnnotation `json:"annotations"`
+	ID              int64             `json:"id"`
+	Commit          string            `json:"commit"`
+	Name            string            `json:"name"`
+	Status          string            `json:"status"`
+	Summary         string            `json:"summary"`
+	Details         string            `json:"details"`
+	StartedAt       string            `json:"startedAt"`
+	FinishedAt      string            `json:"finishedAt"`
+	Agent           string            `json:"agent"`
+	Reporter        checkReporter     `json:"reporter"`
+	Annotations     []checkAnnotation `json:"annotations"`
+	AnnotationCount int               `json:"annotationCount"`
 }
 
 func (f *changeFixture) report(c client, body map[string]any) (int, map[string]any) {
@@ -210,6 +211,7 @@ func TestChecksOnTheReviewPageFollowTheRevisionShown(t *testing.T) {
 	}
 	f.mustReport(f.dan, checkBody(f.tip(), "elsewhere", "failed"))
 	body := checkBody(first, "tests", "failed")
+	body["details"] = "## Long log"
 	body["agent"] = "Opus 5.5"
 	body["annotations"] = []map[string]any{
 		{"path": "feat.txt", "startLine": 1, "level": "failure", "title": "added line", "message": "this line fails"},
@@ -277,6 +279,20 @@ func TestChecksOnTheReviewPageFollowTheRevisionShown(t *testing.T) {
 	if code := f.erin.do("GET", fmt.Sprintf("/api/prs/%d/checks", id), nil, &per); code != 200 || len(per.Revisions) != 2 || !per.Revisions[0].Current ||
 		per.Revisions[0].Commit != second || per.Revisions[1].Ago != 1 || per.Revisions[1].Commit != first || len(per.Revisions[1].Checks) != 2 {
 		t.Fatalf("checks per revision: %d %+v", code, per)
+	}
+	for _, c := range per.Revisions[1].Checks {
+		if c.Name == "tests" && (len(c.Annotations) != 0 || c.Details != "" || c.AnnotationCount != 4) {
+			t.Fatalf("an earlier revision's reports come without annotations or details, with their count: %+v", c)
+		}
+	}
+	var byCommit struct {
+		Checks []checkT `json:"checks"`
+	}
+	f.erin.do("GET", "/api/repos/notes/checks?commit="+first, nil, &byCommit)
+	for _, c := range byCommit.Checks {
+		if c.Name == "tests" && (len(c.Annotations) != 4 || c.Details != "## Long log") {
+			t.Fatalf("reading by commit gives the whole report: %+v", c)
+		}
 	}
 }
 

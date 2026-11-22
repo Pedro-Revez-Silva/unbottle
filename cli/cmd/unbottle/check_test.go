@@ -77,7 +77,7 @@ func TestCheckCLIReportsFromAChangeDirectoryAndLists(t *testing.T) {
 	behind.Dir = dir
 	out.Reset()
 	behind.Stdout, behind.Stderr = &out, &out
-	if err := behind.Run(); err != nil || !strings.Contains(out.String(), "this directory reflects "+short(head)+"; the change is now at "+short(moved)) {
+	if err := behind.Run(); err != nil || !strings.Contains(out.String(), "this directory reflects "+short(head)+"; the change is now at "+short(moved)+"\n") {
 		t.Fatalf("check list in a directory behind its change says which head it reflects: %v\n%s", err, out.String())
 	}
 
@@ -91,6 +91,13 @@ func TestCheckCLIReportsFromAChangeDirectoryAndLists(t *testing.T) {
 	bad.Stdout, bad.Stderr = &out, &out
 	if err := bad.Run(); err == nil || !strings.Contains(out.String(), `"reason":"invalid_input"`) {
 		t.Fatalf("an invalid report: %v\n%s", err, out.String())
+	}
+	mismatch := e.cmd(e.server)
+	mismatch.Args = []string{e.cli, "check", "report", "-dir", dir, "-repo", "beacon", "-name", "tests", "-status", "passed", "-json"}
+	out.Reset()
+	mismatch.Stdout, mismatch.Stderr = &out, &out
+	if err := mismatch.Run(); err == nil || !strings.Contains(out.String(), `"reason":"usage"`) || !strings.Contains(out.String(), "beacon") {
+		t.Fatalf("-repo naming another repository than -dir's must be refused, not reported to the directory's: %v\n%s", err, out.String())
 	}
 }
 
