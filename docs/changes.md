@@ -370,7 +370,14 @@ builds and tests there, and the server hears about each edit and answers at
 once whether the change still merges and whom it overlaps. No clone and no Git
 on the agent's side. Every command takes `-json` for machine-readable output:
 one JSON object, or one per line for `watch`; failures print
-`{"error", "reason", …}` on stdout and exit 1.
+`{"error", "reason", …}` on stdout and exit 1. A save, sync or create the server
+answers `busy` is sent again by the command itself after `retryAfter`, in up to
+5 attempts in all. If the server is still busy, the command prints the busy
+answer with `"retryable": true` and exits 75. A save or sync it was sending
+stays in the directory's journal and goes out, with the same key, with the next
+command. `watch` reports a busy answer as an `error` event with
+`"retrying": true` and keeps going, from its first round on; it sends the
+journaled write again on its next round.
 
 | command | what it does |
 |---|---|
@@ -679,6 +686,26 @@ checked before a request body is read. Errors carry `error`, a machine-readable
 ```json
 {"error": "the change's head moved; expected 9f1c…, now 4b0e…", "reason": "stale_head", "currentHead": "4b0e…"}
 ```
+
+**When the database is busy.** Writes take SQLite's write lock and wait for it
+up to 5 seconds. A create, save or sync that can't get it in that time answers
+`503 busy` with a `Retry-After` header and `retryAfter` (seconds) in the body:
+
+```json
+{"error": "the database was too busy to take this write and nothing was saved; send the same request again (a save or sync with the same idempotency key) after 1 second(s)", "reason": "busy", "retryAfter": 1}
+```
+
+This is not a refusal. An answer of `busy` stored nothing of the change: no new
+head and no idempotency record. A busy create may already have prepared the
+repository's changes store, which the next create reuses. Send the same request
+again, unchanged, after `retryAfter` seconds:
+- a save or sync with the same `idempotencyKey` applies once;
+- if an earlier copy did go through, the same key replays its answer;
+- a create creates one change.
+
+No other route answers `busy` yet; the [backlog](backlog.md) lists them. The
+server does not retry internally beyond the 5-second wait (see
+[load measurements](#load-measurements)).
 
 **Create** `POST /api/repos/notes/changes`
 
@@ -999,7 +1026,11 @@ result is the REST answer's JSON, and a refusal is an error result whose text is
 the REST error body (`error`, `reason`, `status` and the same extra fields, such
 as `conflicts`, `unresolved` or `currentHead`). Internal errors are logged and
 answered as `{"error": "internal error (request …)", "reason": "internal", "status": 500}`,
-as REST does. A retry with the same idempotency key replays across REST and MCP.
+as REST does. `create_change`, `save_change` and `sync_change` answer a busy
+database as REST does, with the error result
+`{"error": "…", "reason": "busy", "status": 503, "retryAfter": 1}`: call the
+tool again with the same arguments. A retry with the same idempotency key
+replays across REST and MCP.
 `save_change` and `sync_change` hand the caller's argument bytes to the REST
 handler unchanged, so the 32 MiB limit counts the same bytes on both surfaces;
 the REST body may therefore also name `repo` and `change`, which must match the
@@ -1253,6 +1284,46 @@ Reading them:
   changes store, and each save writes the trees along its path. With 1,000 files
   in one directory that is about 40 KB per save; 25,000 saves left about 1 GB of
   loose objects, which nothing cleans up yet.
+
+### A database too busy to take a write
+
+A writer that holds SQLite's lock longer than the 5-second wait (a stalled disk,
+or a machine loaded far past its cores) makes a create, save or sync answer
+`503 busy`.
+These measurements check whether the server should also retry inside the
+request before answering.
+
+A second process took the write lock for 6 or 12 seconds, then released it for
+6 seconds, throughout a run of 1,000 agents with 5 saves each and no pause, on
+a fresh server and a 5,002-file repository. The two builds compared were made
+from an earlier version of this change (commit `2e93308`, kept on the branch
+`archive/busy-database-all-routes`), which also answered `busy` on lands:
+- one that answers `busy` and leaves the retry to the client;
+- a variant that tried the transaction's start up to three times before
+  answering.
+
+The load tool sends a `busy` answer again after `Retry-After`. The machine was
+shared with other work (load 20 to 67), so these are single runs, and a stall
+falls on a different phase in each.
+
+| stall | build | wall s | saves per s | land p99 ms | land max ms | busy answers | errors |
+|---|---|---|---|---|---|---|---|
+| none | answer busy | 31.1 | 233 | 8,584 | 8,660 | 0 | 0 |
+| 6 s | answer busy | 21.1 | 1,152 | 11,488 | 11,874 | 5 | 0 |
+| 6 s | retry inside | 21.1 | 1,110 | 11,328 | 11,697 | 1 | 0 |
+| 12 s | answer busy | 33.7 | 277 | 13,862 | 14,584 | 32 | 0 |
+| 12 s | retry inside | 33.5 | 1,202 | 17,978 | 18,647 | 2 | 0 |
+
+- The two builds take the same time, because requests queue for one of the
+  eight database connections, not at the lock. Only the few already waiting
+  inside SQLite reach the 5-second limit, so `busy` answers are rare: 5 to 32
+  in about 8,000 requests.
+- Retrying inside the request held up the land queue: lands of one branch run
+  one after another, so a land that keeps waiting delays every land behind it.
+  Its land p99 was about 4 seconds longer with 12-second stalls.
+- A request that waits three times as long also hides the overload from the
+  client and comes closer to client timeouts. So the server waits once, then
+  answers `busy` with `Retry-After`, and the client decides.
 
 ## Not built yet
 

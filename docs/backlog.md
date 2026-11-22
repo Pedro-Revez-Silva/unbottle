@@ -105,6 +105,79 @@ revision stays; a future collector must treat every revision recorded in
 `revisions` for a pull request with a `change_id` as a root (or repair the pins
 first), or the review's history of that revision would stop rendering.
 
+### Busy database: lands and reviewed-PR merges
+
+Creates, saves and syncs answer a busy database with a retryable `503 busy`
+(see [changes](changes.md#rest)). The next step: lands and reviewed-PR merges
+answer busy retryably too, with guidance for each answer a land can give. That
+guidance can't be written correctly until the land under a busy database is
+fixed. Three rounds of review of an earlier attempt each found a real case
+(`archive/busy-database-all-routes`, reviews in its history). Start from this
+list:
+- **After the branch moved.** If recording a land fails and recovery then meets
+  a busy database, the land answers a generic `500` although the branch moved
+  (`finishLand`, then `recoverAfterMove` in
+  `server/internal/api/changes_land.go`). Reproduce: make the `land-commit`
+  stage hook fail the recording, take SQLite's write lock from a second
+  connection right after the rollback, and hold it past the 5-second wait. A
+  same-head land sent while the lock is still held answers `busy` from
+  `resolveLanding`. After unlock, it records the original commit once.
+- **After a busy answer.** A land refused busy can leave its `landing` intent
+  committed, so saves and syncs answer `409 landing` until it is landed again or
+  the server restarts. Reproduce: hold the repository's ref lock until the
+  change's `landing` column is set, take SQLite's write lock, release the ref
+  lock, and hold SQLite past both 5-second waits (`finishLand`'s transaction and
+  `clearLanding`). Retrying `clearLanding` only widens the window; settle the
+  intent under the land queue instead.
+- **An unknown outcome confirmed against a different head.** After a `500`
+  before the move, another writer can save and land a different head. A read
+  of the change then shows `landed`, but not at the requested `expectedHead`.
+  Confirmation must compare the landed head with the requested one.
+- **`target_moving` on a pinned merge.** A reviewed-PR merge can answer `409
+  target_moving` with no retry delay. The identical merge, with the same
+  `expectedHeadSha`, lands once the target stops moving.
+- **`review_changed` means different things.** For a direct land it can be
+  landed again at the same head after reading the review that opened. For a
+  pinned PR merge it is refused while the review is closed or at another
+  revision.
+- **An unpinned merge body sent again.** A merge without `expectedHeadSha`
+  answered `busy` (a full land queue) can, when sent again after a new save and
+  review update, land a newer revision than the one the caller saw.
+- **Answers the earlier guidance missed:** `413 too_large`, `409
+  read_only_mirror`, `401`, and `503 unavailable` from the writer re-check, with
+  no `retryAfter`.
+
+### Busy database: check reports, line comments and review submission
+
+Reporting a check, posting a PR comment (REST and `add_comment`) and submitting
+a review (REST and `submit_review`) still answer a busy database with a `500`.
+The same `503 busy` answer was built and tested for them in commit `2e93308`
+(branch `archive/busy-database-all-routes`): `retryable` on their routes,
+structured MCP results, and a test holding the write lock while each is sent.
+It was left out so that this change makes promises only about creates, saves
+and syncs. A review found one conditional case: a busy error on the read after
+the comment or review commits would make a retry post it twice. That case was
+seen only by injecting the error.
+
+### Busy database: a membership check that has to be refreshed
+
+A save by a member whose last WorkOS check is older than the identity lease
+refreshes it first. If SQLite is too busy to record the refresh,
+`applyMembership` in `server/internal/auth/tenancy.go` logs it and falls back to
+the stored row. The save's own transaction then sees the expired check and
+answers `401 signed_out`. The CLI drops its journaled save as refused. To
+reproduce (WorkOS fixture):
+- move the identity clock past the lease;
+- hold SQLite's write lock while the save authenticates;
+- release it at the save's first change-store stage (`objects-written`).
+
+The save answers `401 signed_out`; the same request sent again answers `201`.
+Passing the busy error up from the refresh is not the fix: every route shares
+that check, and doing so broke Git discovery, sign-in, workspace switching, a
+land's last access check and a GitHub comment in the outbox. Instead, record
+WorkOS's fresh confirmation inside the save's own transaction, which already
+holds the lock.
+
 ### Review submission: pending comments keep their old positions
 
 A reviewer writes a pending line comment on revision A (say `a.go`, line 20,
