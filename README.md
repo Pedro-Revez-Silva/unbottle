@@ -392,7 +392,11 @@ In the walkthrough panel, each proposal shows as a banner ("@bot proposed a walk
   revision it committed (`committedTextRevision`). With `expectedTextRevision`
   it is refused with 409 when the text changed since: the error carries
   `reason: "text_changed"` and the current `textRevision`, `title` and `body`,
-  so an edit based on an older version can't replace a newer one.
+  so an edit based on an older version can't replace a newer one. The web
+  editor sends the revision it opened on and, on a 409, keeps the person's text
+  and shows the current text before letting them replace it; a 409 whose current
+  text is exactly what it was sending counts as saved. Each editor sends one save
+  at a time, and Edit is not offered while the PR is being read again.
 - **Reviews:** pending comments stay private until the reviewer submits a verdict.
   The verdict, reviewed revision, comments, and outgoing work are saved locally.
   GitHub synchronization uses the original actor and stable operation markers;

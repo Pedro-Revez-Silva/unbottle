@@ -330,7 +330,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const fork = p.headRef.startsWith("refs/pull/");
   const lead = (
     <>
-      <OverviewCard ref={overviewRef} pr={p} canEdit={canWrite} description={description} />
+      <OverviewCard ref={overviewRef} pr={p} canEdit={canWrite} refreshing={pr.isFetching} description={description} />
       {manifest.isLoading && (
         <div className="diff-status" role="status">
           <span className="spinner" /> Computing diff…

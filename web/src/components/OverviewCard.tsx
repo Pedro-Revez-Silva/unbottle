@@ -1,43 +1,82 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { forwardRef, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, type PR } from "../lib/api";
+import { ApiError, api, type PR } from "../lib/api";
 import { markdown } from "../lib/markdown";
 import { useEvent } from "../lib/util";
 
 type TitleAndDescription = { title: string; body: string };
+type Revision = TitleAndDescription & { revision: number };
+type Draft = Revision & { editor: number };
+
+const changedWhileEditing = (e: Error | null): Revision | null =>
+  e instanceof ApiError && e.data.reason === "text_changed" ? { title: String(e.data.title), body: String(e.data.body), revision: Number(e.data.textRevision) } : null;
+
+const sameText = (a: TitleAndDescription, b: TitleAndDescription) => a.title === b.title && a.body === b.body;
 
 export function useDescriptionDraft(prId: number) {
   const qc = useQueryClient();
-  const [draft, setDraft] = useState<TitleAndDescription | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const editorsOpened = useRef(0);
+  const sendingEditor = useRef<number | null>(null);
   const save = useMutation({
-    mutationFn: (v: TitleAndDescription) => api.updatePR(prId, v),
+    mutationFn: async (d: Draft) => {
+      try {
+        await api.updatePR(prId, { title: d.title, body: d.body, expectedTextRevision: d.revision });
+      } catch (e) {
+        const current = changedWhileEditing(e as Error);
+        if (current === null || !sameText(current, d)) throw e;
+      } finally {
+        if (sendingEditor.current === d.editor) sendingEditor.current = null;
+      }
+    },
     onSuccess: (_, submitted) => {
       setDraft((current) => (current === submitted ? null : current));
       qc.invalidateQueries({ queryKey: ["pr", prId] });
     },
   });
-  return { draft, setDraft, save };
+  const open = (pr: PR) => {
+    save.reset();
+    editorsOpened.current += 1;
+    setDraft({ title: pr.title, body: pr.body, revision: pr.textRevision, editor: editorsOpened.current });
+  };
+  const submit = (d: Draft) => {
+    if (sendingEditor.current === d.editor) return;
+    sendingEditor.current = d.editor;
+    save.mutate(d);
+  };
+  return { draft, setDraft, save, open, submit };
 }
 
-type Props = { pr: PR; canEdit: boolean; description: ReturnType<typeof useDescriptionDraft> };
+type Props = { pr: PR; canEdit: boolean; refreshing: boolean; description: ReturnType<typeof useDescriptionDraft> };
 
-export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard({ pr, canEdit, description }, ref) {
-  const { save, setDraft } = description;
+export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard({ pr, canEdit, refreshing, description }, ref) {
+  const { save, setDraft, submit } = description;
   const draft = canEdit ? description.draft : null;
   const [expanded, setExpanded] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
-  const open = () => setDraft({ title: pr.title, body: pr.body });
+  const open = () => description.open(pr);
   const cancel = () => {
     setDraft(null);
     save.reset();
   };
   const editing = draft !== null;
+  const mayOpen = canEdit && !editing && !refreshing;
+  const conflict = changedWhileEditing(save.error);
+  const replaceCurrent = (mine: Draft, current: Revision) => {
+    const over = { ...mine, revision: current.revision };
+    setDraft(over);
+    submit(over);
+  };
   const wasEditing = useRef(editing);
+  const returnFocusToEdit = useRef(false);
   useEffect(() => {
-    if (wasEditing.current && !editing && (document.activeElement === document.body || !document.activeElement)) editButton.current?.focus();
+    if (wasEditing.current && !editing) returnFocusToEdit.current = true;
     wasEditing.current = editing;
-  }, [editing]);
+    if (!returnFocusToEdit.current || !mayOpen) return;
+    returnFocusToEdit.current = false;
+    if (document.activeElement === document.body || !document.activeElement) editButton.current?.focus();
+  }, [editing, mayOpen]);
 
   return (
     <section ref={ref} className="overview-card" aria-labelledby="overview-title" tabIndex={-1}>
@@ -49,7 +88,7 @@ export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard
           Overview
         </h2>
         <span className="spacer" />
-        {canEdit && !editing && (
+        {mayOpen && (
           <button ref={editButton} className="link" aria-label="Edit title and description" onClick={open}>
             Edit
           </button>
@@ -59,14 +98,15 @@ export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard
         <div className="overview-form">
           <input className="title-input" aria-label="Title" autoFocus value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
           <textarea rows={12} aria-label="Description (Markdown)" value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
+          {conflict && <ChangedWhileEditing current={conflict} onReplace={() => replaceCurrent(draft, conflict)} disabled={save.isPending} />}
           <div className="row-end">
-            {save.error && (
+            {save.error && !conflict && (
               <span className="field-error spacer-right" role="alert">
                 Couldn't save: {save.error.message}
               </span>
             )}
             <button onClick={cancel}>Cancel</button>
-            <button className="primary" onClick={() => save.mutate(draft)} disabled={save.isPending || !draft.title.trim()}>
+            <button className="primary" onClick={() => submit(draft)} disabled={save.isPending || !draft.title.trim()}>
               {save.isPending ? "Saving…" : "Save"}
             </button>
           </div>
@@ -79,7 +119,7 @@ export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard
           setExpanded={setExpanded}
           onToggleRemoved={() => heading.current?.focus({ preventScroll: true })}
         />
-      ) : canEdit ? (
+      ) : mayOpen ? (
         <button className="link overview-prompt" onClick={open}>
           Add a description: why does this change exist?
         </button>
@@ -89,6 +129,23 @@ export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard
     </section>
   );
 });
+
+function ChangedWhileEditing({ current, onReplace, disabled }: { current: TitleAndDescription; onReplace: () => void; disabled: boolean }) {
+  return (
+    <div className="overview-conflict" role="alert">
+      <p>The title or description changed while you were editing. Your text is still in the editor. This is what it says now:</p>
+      <div className="overview-current">
+        <strong>{current.title}</strong>
+        {current.body ? <div className="md" dangerouslySetInnerHTML={{ __html: markdown(current.body) }} /> : <p className="muted">No description.</p>}
+      </div>
+      <div className="row">
+        <button onClick={onReplace} disabled={disabled}>
+          Replace it with mine
+        </button>
+      </div>
+    </div>
+  );
+}
 
 const CLIPPED = "data-clipped";
 const CLAMP_SHARE_OF_VIEWPORT = 0.33;

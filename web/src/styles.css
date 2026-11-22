@@ -263,6 +263,9 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .overview-toggle { display: block; padding: 0; justify-content: flex-start; }
 .overview-form { display: flex; flex-direction: column; gap: 8px; }
 .overview-form .title-input { flex: none; }
+.overview-conflict { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--warn); border-radius: var(--radius); background: rgba(210, 153, 34, 0.08); font-size: 13px; }
+.overview-conflict p { margin: 0; }
+.overview-current { max-height: 12em; overflow: auto; padding: 6px 8px; border-radius: var(--radius); background: var(--bg); overflow-wrap: anywhere; }
 .file-row { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; background: var(--bg2); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); cursor: pointer; font-family: var(--mono); font-size: 12px; position: relative; white-space: nowrap; overflow: hidden; }
 .file-row:hover { background: var(--bg-hover); }
 .file-row.viewed .path { color: var(--muted); }

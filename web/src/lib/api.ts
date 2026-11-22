@@ -73,6 +73,7 @@ export type PR = {
   githubUrl: string;
   createdAt: string;
   updatedAt: string;
+  textRevision: number;
   stats?: { files: number; adds: number; dels: number; comments: number; media: number };
   revisions?: Revision[];
   commits?: Commit[];
@@ -600,7 +601,7 @@ export const api = {
     labels?: string[];
   }) =>
     req<PR>("POST", "/api/prs", body),
-  updatePR: (id: number, body: Partial<Pick<PR, "title" | "body" | "state">>) => req<PR>("PATCH", `/api/prs/${id}`, body),
+  updatePR: (id: number, body: Partial<Pick<PR, "title" | "body" | "state">> & { expectedTextRevision?: number }) => req<PR>("PATCH", `/api/prs/${id}`, body),
   refreshPR: (id: number) => req<{ changed: boolean }>("POST", `/api/prs/${id}/refresh`),
   publishPR: (id: number, draft = false) => req<PR>("POST", `/api/prs/${id}/publish`, { draft }),
   updateMeta: (

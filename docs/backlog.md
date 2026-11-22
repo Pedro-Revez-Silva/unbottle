@@ -551,11 +551,9 @@ do not establish browser performance.
 ### Concurrent PR text edits
 
 `PATCH /api/prs/{id}` refuses a title or description edit made from an older
-revision when the client sends `expectedTextRevision`. No client sends it yet:
-the web editor, the CLI and the MCP tools still write last-wins, so an edit made
-from an older version can replace newer text, as before. The next change makes
-the web editor send the revision it opened on and show the current text on a
-409; add the revision to the CLI and MCP tools when they edit PR text.
+revision when the client sends `expectedTextRevision`. The web editor sends it.
+The CLI and the MCP tools don't edit PR text today; add the revision to them
+when they do, or an edit made from an older version can replace newer text.
 
 ### A title arriving from GitHub over a newer save
 
@@ -576,8 +574,9 @@ which holds a pull's GitHub answer while a title is saved and mirrored.
 `PATCH /api/prs/{id}` queues the GitHub copy of a title or description only when
 the requested value differs from the text the request first loaded. A request
 that puts back the value it loaded, over a concurrent change, is stored but not
-mirrored, so Unbottle and GitHub disagree until the next edit of that field. This
-predates the text revision.
+mirrored, so Unbottle and GitHub disagree until something resends that field
+(its next edit, or for the description also a walkthrough outline save, which
+resends the PR body). This predates the text revision.
 
 ### Go test duration
 

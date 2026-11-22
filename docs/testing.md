@@ -668,7 +668,15 @@ tabs/popover focus, the side panel's opening tab for each case (media, conversat
 author without media), proposals, comparison filters and recoverable save/load errors,
 including a failed title and description save from the Overview card, an unsaved
 description surviving a failed PR reload, a late save keeping a newer draft, lost
-write access closing the editor, and a comparison closing the open comment box.
+write access closing the editor, and a comparison closing the open comment box. PR
+text edits are checked against the text revision: a double-click sends one save; a
+save whose answer was lost is saved once and saving again closes the editor; a
+second session's edit shows the person what changed while keeping their text; a
+save stuck before a reload is refused if it lands late; Edit is not offered while
+the PR is being read again; a save that answers after access was lost and restored
+leaves the draft opened since then open, an unanswered one doesn't hold it back,
+and a late conflict stays with the editor that sent it; and a save that succeeds
+after access was lost leaves the page on "not found".
 `media-polish.spec.ts` covers multiple uploads, rejection/retry, comparisons,
 diagrams (including invalid Mermaid), video chapters, walkthrough assignment by
 menu/drag, the phone drawer, and diagram steps that link only to code on screen at
