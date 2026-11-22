@@ -93,12 +93,12 @@ func (p *proc) guard(ctx context.Context, fn func() error) error {
 	stop := context.AfterFunc(ctx, func() { p.cmd.Process.Kill() })
 	defer stop()
 	err := fn()
-	if err != nil && !p.broken && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrTooLarge) {
-		return p.fail(err)
-	}
 	if ctx.Err() != nil {
 		p.broken = true
 		return ctx.Err()
+	}
+	if err != nil && !p.broken && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrTooLarge) {
+		return p.fail(err)
 	}
 	return err
 }
