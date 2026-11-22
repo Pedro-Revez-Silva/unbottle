@@ -282,6 +282,7 @@ func (s *Server) githubWebURL(repo Repo) string {
 type repoDetail struct {
 	Repo
 	View          repoView     `json:"view"`
+	InEffect      string       `json:"visibilityInEffect"`
 	Backend       string       `json:"backend"`
 	DefaultBranch string       `json:"defaultBranch"`
 	Head          *RevisionID  `json:"head"`
@@ -301,7 +302,7 @@ type cloneInfo struct {
 }
 
 func (s *Server) repoDetailFor(ctx context.Context, repo Repo, p perm, m *gitx.Mirror) (repoDetail, error) {
-	d := repoDetail{Repo: repo, View: viewFull, Backend: "git", ReadOnly: !repo.Native, Permission: p.String(),
+	d := repoDetail{Repo: repo, View: viewFull, InEffect: s.visibilityInEffect(repo), Backend: "git", ReadOnly: !repo.Native, Permission: p.String(),
 		CanWrite: p >= permWrite, CanAdmin: p >= permAdmin, GitHubURL: s.githubWebURL(repo)}
 	d.DefaultBranch = s.defaultBranch(ctx, repo, m)
 	if sha, err := m.Peel(ctx, "refs/heads/"+d.DefaultBranch); err == nil {

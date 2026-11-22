@@ -155,6 +155,19 @@ PUT /api/repos/notes/access/visibility
   and the published copy stay as they are; only the audience changes. To `private` removes
   every publication and the published copy. A repository can be switched from `public`
   to `workspace` or `private` while `UNBOTTLE_PUBLIC_REPOS` is off.
+- `expectedBranch` and `expectedRevision` (optional, given together) name what the switch
+  publishes: the branch and commit a switch away from `private` would publish, or `""` and
+  `""` for nothing (as from `workspace` or `public`, which publishes nothing new). When
+  given, the server first rechecks after the request takes its lock that the caller is
+  still an administrator of the repository (otherwise it answers exactly as to any
+  non-administrator, `403` or `404`, saying nothing about the repository), then re-reads
+  the repository and checks
+  them against what the switch would publish from the level it has then: `409
+  {"reason":"first_publication_changed","branch":…,"revision":…}` (what it would publish
+  now), changing nothing, if either differs; the switch is then decided on that fresh read
+  and publishes exactly the branch and commit it checked. If what it would
+  publish can't be read, it fails with nothing changed. Without them, the request is
+  decided exactly as before.
 - Audited as `repo.visibility_changed`: `{"from":"private","to":"workspace","published":["main"]}`,
   `{"from":"workspace","to":"public"}` or `{"from":"public","to":"private","withdrawn":2}`.
 
@@ -189,6 +202,61 @@ POST /api/repos/notes/published-branches
 - Audited as `branch.published`: `{"branch":"feature","revision":"<sha>"}`, plus
   `"previous":"<sha>"` when it moved.
 
+**Preview what publishing makes readable**: `write`, with the same refusals as publishing
+(`404 repo_visibility_disabled`, `409 not_workspace_visible`, `404 revision_not_found`,
+`400 invalid_input`).
+
+```http
+GET /api/repos/notes/published-branches/preview?name=feature
+→ {"name":"feature","revision":{"backend":"git","id":"<branch tip>"},"publication":null,
+   "level":"workspace","audience":"workspace","conflictsWith":null,"wholeHistory":42,
+   "becomesReadable":{"total":12,"commits":[…the newest 10…],"oldest":{"sha":"…","subject":"…","authorName":"…","authorDate":"…", …}}}
+```
+
+- `becomesReadable` counts the commits reachable from the branch's current tip that no
+  publication makes readable yet, computed against every current publication, also one
+  whose commit was pruned from the repository's store (it is still in the published
+  copy). `commits` are the newest ten of them, and `oldest` the last one when there are
+  more than ten, otherwise `null`. Commits are shaped as in `history`.
+- `wholeHistory` is the number of commits reachable from the tip; `publication` is the
+  branch's current publication, if any; `conflictsWith` names a publication that makes the
+  name unpublishable (see `publication_conflict`).
+- `level` is the stored level and `audience` the level in effect: who can read
+  publications.
+
+**Preview a visibility switch**: `admin`, with the same refusals as the switch.
+
+```http
+GET /api/repos/notes/access/visibility/preview?to=public
+→ {"level":"private","audience":"private","target":"public",
+   "firstPublication":{"branch":"main","revision":{"backend":"git","id":"<sha>"}},"published":[]}
+```
+
+- `firstPublication` is what switching away from `private` publishes (the branch `HEAD`
+  names, at its current commit), or `null` when nothing would be, or when the repository
+  isn't private. `published` names the current publications, which a switch to `public`
+  makes public as they are and a switch to `private` removes.
+
+**What a confirmation guarantees.** What gets published is exactly the branch, at exactly
+the commit, that the confirmation named. Everything else a confirmation shows is a snapshot
+taken when it was opened, and says so. Both previews are information computed when asked:
+they reserve nothing and bind no later request. A publish names its branch and
+`expectedRevision`; a switch away from `private` names `expectedBranch` and
+`expectedRevision`; a branch that moved, or a switch that would now publish another branch
+or commit, is refused with nothing changed.
+
+Two things are kept apart:
+
+- *Information that doesn't bind the confirmation:* the commits listed and their counts,
+  the previous publication and who made it, the other publications, and who can read
+  them. A change to any of these between the preview and the request doesn't, by itself,
+  refuse it.
+- *Conditions the action itself still requires,* checked when it runs whatever the
+  preview said: for publishing, that the feature is on, the caller can still write, the
+  repository is still workspace-readable or public (`not_workspace_visible` otherwise), no
+  publication blocks the name, and the published copy can be rebuilt; for the switch, that
+  the caller is still an administrator and the level asked for is still a change.
+
 **Withdraw a publication**: `write`. A name with slashes is written as is, as for branch
 deletion.
 
@@ -202,7 +270,10 @@ DELETE /api/repos/notes/published-branches/team/feature
 - Audited as `branch.withdrawn`: `{"branch":"team/feature","revision":"<sha>"}`.
 
 **Full-view additions.** `GET /api/repos/{repo}` and each full-view item of
-`GET /api/repos` gain `"visibility"` and `"view":"full"`. `GET /api/repos/{repo}/access`
+`GET /api/repos` gain `"visibility"`, `"view":"full"` and `"visibilityInEffect"`: the stored
+level as it applies now, which is `private` while `UNBOTTLE_REPO_VISIBILITY` is off or the
+repository isn't hosted by Unbottle with Unbottle permissions, and `workspace` for a
+`public` repository while `UNBOTTLE_PUBLIC_REPOS` is off. `GET /api/repos/{repo}/access`
 gains `"visibility"`, `"visibilityAvailable"` (whether the server setting is on) and
 `"publicAvailable"` (whether `public` can be chosen).
 `GET /api/repos/{repo}/refs` gains, per branch, `published` and `publication`, and lists

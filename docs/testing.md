@@ -148,7 +148,22 @@ back to private and turning
 isolation in both directions; changes (REST and MCP) answering as for a missing
 repository to the published view; the start-up sweep leaving `change-stores/` alone;
 and the live event stream during a private push.
-`server/internal/db/migrate19_test.go` covers the migration.
+`server/internal/db/migrate19_test.go` covers the migration, and
+`publish_preview_test.go` the publish preview: exactly the new commits for a first
+publication and an advance, the newest ten and the oldest, a pruned published tip still
+excluding its surviving ancestors, subjects containing unit separators, its refusals, and
+`visibilityInEffect` with the feature on and off. It also holds the guarantee that only the
+named branch and commit are held: the preview is information (a publish succeeds after
+another publication was withdrawn since the preview), a branch that moved is refused with
+nothing changed, and a switch away from private naming a branch and commit is refused with
+nothing changed when the default branch moved or became another branch at the same
+commit, or when an empty repository got its first push, and fails with nothing changed
+when Git can't read what it would publish, or when another administrator opened the
+repository meanwhile at a later commit; and a named switch whose caller lost the
+administrator grant or was demoted while it waited for the lock gets a non-administrator's
+answer that names no branch or commit. `switch_overlap_test.go` runs a
+switch without those fields while another lands first, with the outcomes `main` gives (the
+same file passes on `main`).
 
 `public_repos_test.go` covers public repositories against a server holding one
 public, one workspace-readable and one private repository: a sweep of every route

@@ -104,6 +104,18 @@ func (m *Mirror) HEADTarget(ctx context.Context) string {
 	return strings.TrimSpace(string(out))
 }
 
+func (m *Mirror) HEADRef(ctx context.Context) (string, error) {
+	out, err := m.safe(ctx, nil, nil, "symbolic-ref", "--quiet", "HEAD")
+	var ge *ErrGit
+	if errors.As(err, &ge) && ge.ExitCode() == 1 {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
 // SetHEAD points HEAD at a branch (a full, validated refs/heads/ name).
 func (m *Mirror) SetHEAD(ctx context.Context, ref string) error {
 	if !strings.HasPrefix(ref, "refs/heads/") {
@@ -226,7 +238,7 @@ func (m *Mirror) History(ctx context.Context, commit, path string, skip, n int) 
 		return nil, ErrNotFound
 	}
 	args := []string{"log", "-z", "--no-color", "--no-show-signature", "--no-mailmap",
-		"--format=%H%x1f%P%x1f%an%x1f%aI%x1f%cn%x1f%cI%x1f%s",
+		logFormat,
 		"--skip=" + strconv.Itoa(skip), "-n", strconv.Itoa(n), commit, "--"}
 	if path != "" {
 		args = append(args, path)
@@ -235,6 +247,12 @@ func (m *Mirror) History(ctx context.Context, commit, path string, skip, n int) 
 	if err != nil {
 		return nil, err
 	}
+	return parseLog(out)
+}
+
+const logFormat = "--format=%H%n%P%n%an%n%aI%n%cn%n%cI%n%s"
+
+func parseLog(out []byte) ([]LogEntry, error) {
 	var res []LogEntry
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
@@ -248,7 +266,7 @@ func (m *Mirror) History(ctx context.Context, commit, path string, skip, n int) 
 		return 0, nil, nil
 	})
 	for sc.Scan() {
-		f := strings.Split(strings.TrimLeft(sc.Text(), "\n"), "\x1f")
+		f := strings.SplitN(strings.TrimLeft(sc.Text(), "\n"), "\n", 7)
 		if len(f) != 7 {
 			continue
 		}
@@ -260,4 +278,82 @@ func (m *Mirror) History(ctx context.Context, commit, path string, skip, n int) 
 		res = append(res, e)
 	}
 	return res, sc.Err()
+}
+
+type Readable struct {
+	Total  int
+	Newest []LogEntry
+	Oldest *LogEntry
+	Whole  int
+}
+
+func (m *Mirror) NewlyReadable(ctx context.Context, tip string, readable []string, borrow string, n int) (Readable, error) {
+	var r Readable
+	if !IsSHA(tip) {
+		return r, ErrNotFound
+	}
+	var stdin bytes.Buffer
+	for _, t := range readable {
+		if !IsSHA(t) {
+			return r, fmt.Errorf("invalid object ID %q", t)
+		}
+		stdin.WriteString("^" + t + "\n")
+	}
+	var env []string
+	if borrow != "" {
+		env = append(env, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+borrow)
+	}
+	args := []string{"rev-list", "--ignore-missing", "--stdin", tip, "--"}
+	cmd := m.SafeCmd(ctx, env, args...)
+	cmd.Stdin = &stdin
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return r, err
+	}
+	if err := cmd.Start(); err != nil {
+		return r, err
+	}
+	var shown []string
+	last := ""
+	sc := bufio.NewScanner(out)
+	for sc.Scan() {
+		r.Total++
+		last = sc.Text()
+		if len(shown) < n {
+			shown = append(shown, last)
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		return r, &ErrGit{Args: args, Stderr: strings.TrimSpace(stderr.String()), Err: err}
+	}
+	if err := sc.Err(); err != nil {
+		return r, err
+	}
+	if r.Total > len(shown) {
+		shown = append(shown, last)
+	}
+	if len(shown) > 0 {
+		logArgs := append([]string{"log", "-z", "--no-walk=unsorted", "--no-color", "--no-show-signature", "--no-mailmap", logFormat}, shown...)
+		raw, err := m.safe(ctx, nil, nil, append(logArgs, "--")...)
+		if err != nil {
+			return r, err
+		}
+		entries, err := parseLog(raw)
+		if err != nil {
+			return r, err
+		}
+		if r.Total > n && len(entries) > 0 {
+			oldest := entries[len(entries)-1]
+			r.Oldest, entries = &oldest, entries[:len(entries)-1]
+		}
+		r.Newest = entries
+	}
+	count, err := m.safe(ctx, nil, nil, "rev-list", "--count", tip, "--")
+	if err != nil {
+		return r, err
+	}
+	r.Whole, err = strconv.Atoi(strings.TrimSpace(string(count)))
+	return r, err
 }

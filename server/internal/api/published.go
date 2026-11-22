@@ -103,8 +103,9 @@ type publication struct {
 }
 
 type publicationState struct {
-	store string
-	rows  []publication
+	store      string
+	visibility string
+	rows       []publication
 }
 
 func (p publicationState) refs() map[string]string {
@@ -123,6 +124,18 @@ func (p publicationState) byName() map[string]publication {
 	return out
 }
 
+func (p publicationState) tips() []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, r := range p.rows {
+		if !seen[r.Tip] {
+			seen[r.Tip] = true
+			out = append(out, r.Tip)
+		}
+	}
+	return out
+}
+
 func (p publicationState) same(o publicationState) bool {
 	if p.store != o.store || len(p.rows) != len(o.rows) {
 		return false
@@ -137,7 +150,7 @@ func (p publicationState) same(o publicationState) bool {
 
 func loadPublications(ctx context.Context, q execer, repoID int64) (publicationState, error) {
 	var st publicationState
-	rows, err := q.QueryContext(ctx, `SELECT r.published_store, b.name, b.tip, b.published_by, b.published_at
+	rows, err := q.QueryContext(ctx, `SELECT r.published_store, r.visibility, b.name, b.tip, b.published_by, b.published_at
 		FROM repos r LEFT JOIN published_branches b ON b.repo_id=r.id WHERE r.id=? ORDER BY b.name`, repoID)
 	if err != nil {
 		return st, err
@@ -147,7 +160,7 @@ func loadPublications(ctx context.Context, q execer, repoID int64) (publicationS
 	for rows.Next() {
 		var name, tip, at sql.NullString
 		var by sql.NullInt64
-		if err := rows.Scan(&st.store, &name, &tip, &by, &at); err != nil {
+		if err := rows.Scan(&st.store, &st.visibility, &name, &tip, &by, &at); err != nil {
 			return st, err
 		}
 		found = true
@@ -364,22 +377,8 @@ func (s *Server) replacePublications(ctx context.Context, repo Repo, before publ
 	return nil
 }
 
-func (s *Server) setVisibility(w http.ResponseWriter, r *http.Request) error {
-	if !s.RepoVisibility {
-		return errVisibilityDisabled()
-	}
-	repo, id, err := s.requireRepoAdmin(r)
-	if err != nil {
-		return err
-	}
-	var in struct {
-		Visibility string `json:"visibility"`
-		Confirm    string `json:"confirm"`
-	}
-	if err := decode(r, &in); err != nil {
-		return err
-	}
-	switch in.Visibility {
+func (s *Server) validVisibility(to string) error {
+	switch to {
 	case visibilityPrivate, visibilityWorkspace:
 	case visibilityPublic:
 		if !s.publicReposOn() {
@@ -391,14 +390,86 @@ func (s *Server) setVisibility(w http.ResponseWriter, r *http.Request) error {
 		}
 		return errf(400, "visibility must be private or workspace")
 	}
+	return nil
+}
+
+func visibilityChange(repo Repo, to string) error {
+	if to == repo.Visibility {
+		return errf(409, "%s is already %s", repo.Name, to)
+	}
+	if to != visibilityPrivate && (!repo.Native || repo.Authority != "local") {
+		return errf(409, "only repositories hosted by Unbottle with Unbottle permissions can be readable by the workspace")
+	}
+	return nil
+}
+
+func (s *Server) previewVisibility(w http.ResponseWriter, r *http.Request) error {
+	if !s.RepoVisibility {
+		return errVisibilityDisabled()
+	}
+	repo, _, err := s.requireRepoAdmin(r)
+	if err != nil {
+		return err
+	}
+	to := r.URL.Query().Get("to")
+	if err := s.validVisibility(to); err != nil {
+		return err
+	}
+	if err := visibilityChange(repo, to); err != nil {
+		return err
+	}
+	ctx := r.Context()
+	st, err := s.currentPublications(ctx, repo.ID)
+	if err != nil {
+		return err
+	}
+	var first any
+	if repo.Visibility == visibilityPrivate {
+		full, err := s.mirror(repo)
+		if err != nil {
+			return err
+		}
+		name, tip, err := namedFirstPublication(ctx, full)
+		if err != nil {
+			return err
+		}
+		if tip != "" {
+			first = map[string]any{"branch": name, "revision": gitRevision(tip)}
+		}
+	}
+	names := make([]string, 0, len(st.rows))
+	for _, p := range st.rows {
+		names = append(names, p.Name)
+	}
+	return ok(w, map[string]any{"level": repo.Visibility, "audience": s.visibilityInEffect(repo), "target": to,
+		"firstPublication": first, "published": names})
+}
+
+func (s *Server) setVisibility(w http.ResponseWriter, r *http.Request) error {
+	if !s.RepoVisibility {
+		return errVisibilityDisabled()
+	}
+	repo, id, err := s.requireRepoAdmin(r)
+	if err != nil {
+		return err
+	}
+	var in struct {
+		Visibility       string  `json:"visibility"`
+		Confirm          string  `json:"confirm"`
+		ExpectedBranch   *string `json:"expectedBranch"`
+		ExpectedRevision *string `json:"expectedRevision"`
+	}
+	if err := decode(r, &in); err != nil {
+		return err
+	}
+	if err := s.validVisibility(in.Visibility); err != nil {
+		return err
+	}
 	if in.Confirm != repo.Name {
 		return errf(400, "%s (%q)", confirmHint, repo.Name)
 	}
-	if in.Visibility == repo.Visibility {
-		return errf(409, "%s is already %s", repo.Name, in.Visibility)
-	}
-	if in.Visibility != visibilityPrivate && (!repo.Native || repo.Authority != "local") {
-		return errf(409, "only repositories hosted by Unbottle with Unbottle permissions can be readable by the workspace")
+	if err := visibilityChange(repo, in.Visibility); err != nil {
+		return err
 	}
 	unlock := s.refLock.lock(repo.ID)
 	defer unlock()
@@ -406,11 +477,31 @@ func (s *Server) setVisibility(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	named := in.ExpectedBranch != nil || in.ExpectedRevision != nil
+	var first map[string]string
+	if named {
+		if _, _, err := s.requireRepoAdmin(r.WithContext(ctx)); err != nil {
+			return err
+		}
+		if repo, err = s.loadRepo(ctx, "id=?", repo.ID); err != nil {
+			return err
+		}
+		if first, err = s.firstPublicationIs(ctx, repo, in.ExpectedBranch, in.ExpectedRevision); err != nil {
+			return err
+		}
+		if err := visibilityChange(repo, in.Visibility); err != nil {
+			return err
+		}
+	}
 	switch {
 	case in.Visibility == visibilityPrivate:
 		err = s.closeToGrants(ctx, repo)
 	case repo.Visibility == visibilityPrivate:
-		err = s.openToWorkspace(ctx, repo, id, in.Visibility)
+		if named {
+			err = s.openWith(ctx, repo, id, in.Visibility, first)
+		} else {
+			err = s.openToWorkspace(ctx, repo, id, in.Visibility)
+		}
 	default:
 		err = s.changeAudience(ctx, repo, in.Visibility)
 	}
@@ -428,17 +519,23 @@ func (s *Server) openToWorkspace(ctx context.Context, repo Repo, id *auth.Identi
 	if err != nil {
 		return err
 	}
+	first := map[string]string{}
+	if def, tip := firstPublication(ctx, full); tip != "" {
+		first[def] = tip
+	}
+	return s.openWith(ctx, repo, id, visibility, first)
+}
+
+func (s *Server) openWith(ctx context.Context, repo Repo, id *auth.Identity, visibility string, first map[string]string) error {
 	before, err := s.currentPublications(ctx, repo.ID)
 	if err != nil {
 		return err
 	}
 	after := map[string]string{}
 	published := []string{}
-	if def, ok := strings.CutPrefix(full.HEADTarget(ctx), "refs/heads/"); ok {
-		if tip, err := full.Peel(ctx, "refs/heads/"+def); err == nil {
-			after["refs/heads/"+def] = tip
-			published = append(published, def)
-		}
+	for name, tip := range first {
+		after["refs/heads/"+name] = tip
+		published = append(published, name)
 	}
 	return s.replacePublications(ctx, repo, before, after, func(tx *sql.Tx, store string) error {
 		if _, err := s.stillWriter(ctx, tx, repo, permAdmin); err != nil {
@@ -459,6 +556,59 @@ func (s *Server) openToWorkspace(ctx context.Context, repo Repo, id *auth.Identi
 		}
 		return s.auditRequired(ctx, tx, "repo.visibility_changed", fmt.Sprintf("repo:%d", repo.ID), map[string]any{"from": visibilityPrivate, "to": visibility, "published": published})
 	})
+}
+
+func (s *Server) firstPublicationIs(ctx context.Context, repo Repo, branch, revision *string) (map[string]string, error) {
+	name, tip := "", ""
+	if repo.Visibility == visibilityPrivate {
+		full, err := s.mirror(repo)
+		if err != nil {
+			return nil, err
+		}
+		if name, tip, err = namedFirstPublication(ctx, full); err != nil {
+			return nil, err
+		}
+	}
+	if branch == nil || revision == nil || *branch != name || *revision != tip {
+		return nil, errReason(409, "first_publication_changed", map[string]any{"branch": name, "revision": tip},
+			"switching %s now would publish %q at %q, not what was confirmed", repo.Name, name, tip)
+	}
+	first := map[string]string{}
+	if tip != "" {
+		first[name] = tip
+	}
+	return first, nil
+}
+
+func namedFirstPublication(ctx context.Context, full *gitx.Mirror) (string, string, error) {
+	head, err := full.HEADRef(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	def, ok := strings.CutPrefix(head, "refs/heads/")
+	if !ok {
+		return "", "", nil
+	}
+	tip, err := full.RefValue(ctx, "refs/heads/"+def)
+	if err != nil {
+		return "", "", err
+	}
+	if tip == gitx.NullOID {
+		return "", "", nil
+	}
+	return def, tip, nil
+}
+
+func firstPublication(ctx context.Context, full *gitx.Mirror) (string, string) {
+	def, ok := strings.CutPrefix(full.HEADTarget(ctx), "refs/heads/")
+	if !ok {
+		return "", ""
+	}
+	tip, err := full.Peel(ctx, "refs/heads/"+def)
+	if err != nil {
+		return "", ""
+	}
+	return def, tip
 }
 
 func (s *Server) changeAudience(ctx context.Context, repo Repo, visibility string) error {
@@ -609,6 +759,76 @@ func (s *Server) publishBranch(w http.ResponseWriter, r *http.Request) error {
 		status = http.StatusOK
 	}
 	return writeJSON(w, status, publishedBranchOut(now.byName()[in.Name]))
+}
+
+const previewShown = 10
+
+func (s *Server) previewPublication(w http.ResponseWriter, r *http.Request) error {
+	repo, m, err := s.publicationTarget(r)
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	name := r.URL.Query().Get("name")
+	if !validRefName(ctx, "refs/heads/", name) {
+		return errReason(400, "invalid_input", nil, "invalid branch name %q", name)
+	}
+	ctx, cancel := context.WithTimeout(ctx, browseTimeout)
+	defer cancel()
+	cur, err := m.RefValue(ctx, "refs/heads/"+name)
+	if err != nil {
+		return err
+	}
+	if cur == gitx.NullOID {
+		return errReason(404, "revision_not_found", nil, "branch %q doesn't exist", name)
+	}
+	st, err := s.currentPublications(ctx, repo.ID)
+	if err != nil {
+		return err
+	}
+	borrow := ""
+	if st.store != "" {
+		borrow = filepath.Join(s.MirrorRoot, st.store+".git", "objects")
+	}
+	got, err := m.NewlyReadable(ctx, cur, st.tips(), borrow, previewShown)
+	if err != nil {
+		return err
+	}
+	commits := make([]historyCommit, 0, len(got.Newest))
+	for _, c := range got.Newest {
+		commits = append(commits, historyEntry(c))
+	}
+	var oldest any
+	if got.Oldest != nil {
+		oldest = historyEntry(*got.Oldest)
+	}
+	var publication any
+	if p, ok := st.byName()[name]; ok {
+		publication = publishedBranchOut(p)
+	}
+	return ok(w, map[string]any{
+		"name": name, "revision": gitRevision(cur), "publication": publication,
+		"level": st.visibility, "audience": s.audienceOf(repo, st),
+		"conflictsWith": nilIfEmpty(conflictingPublication(st, name)), "wholeHistory": got.Whole,
+		"becomesReadable": map[string]any{"total": got.Total, "commits": commits, "oldest": oldest},
+	})
+}
+
+func (s *Server) audienceOf(repo Repo, st publicationState) string {
+	repo.Visibility = st.visibility
+	return s.visibilityInEffect(repo)
+}
+
+func nilIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func historyEntry(c gitx.LogEntry) historyCommit {
+	return historyCommit{SHA: c.SHA, Revision: gitRevision(c.SHA), Parents: c.Parents, AuthorName: c.AuthorName,
+		AuthorDate: c.AuthorDate, CommitterName: c.CommitterName, CommitterDate: c.CommitterDate, Subject: c.Subject}
 }
 
 func (s *Server) withdrawBranch(w http.ResponseWriter, r *http.Request) error {
@@ -799,7 +1019,18 @@ type publishedRepoSummary struct {
 
 type repoListItem struct {
 	Repo
-	View repoView `json:"view"`
+	View     repoView `json:"view"`
+	InEffect string   `json:"visibilityInEffect"`
+}
+
+func (s *Server) visibilityInEffect(repo Repo) string {
+	switch {
+	case s.publiclyVisible(repo):
+		return visibilityPublic
+	case s.workspaceVisible(repo):
+		return visibilityWorkspace
+	}
+	return visibilityPrivate
 }
 
 func (s *Server) summarizePublished(repo Repo, defaultBranch string) publishedRepoSummary {

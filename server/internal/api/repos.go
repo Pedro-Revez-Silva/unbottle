@@ -163,7 +163,7 @@ func (s *Server) listRepos(w http.ResponseWriter, r *http.Request) error {
 	out := []any{}
 	for _, x := range repos {
 		if readable[x.ID] {
-			out = append(out, repoListItem{Repo: x, View: viewFull})
+			out = append(out, repoListItem{Repo: x, View: viewFull, InEffect: s.visibilityInEffect(x)})
 		} else if item, ok := s.publishedListItem(r.Context(), x); ok {
 			out = append(out, item)
 		}

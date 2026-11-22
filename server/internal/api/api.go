@@ -148,6 +148,8 @@ func (s *Server) Routes() http.Handler {
 	hr("POST /api/repos/{repo}/branches", s.createBranch)
 	hr("DELETE /api/repos/{repo}/branches/{branch...}", s.deleteBranch)
 	hr("POST /api/repos/{repo}/published-branches", s.publishBranch)
+	hr("GET /api/repos/{repo}/published-branches/preview", s.previewPublication)
+	hr("GET /api/repos/{repo}/access/visibility/preview", s.previewVisibility)
 	hr("DELETE /api/repos/{repo}/published-branches/{branch...}", s.withdrawBranch)
 	hr("GET /api/repos/{repo}/protections", s.listProtections)
 	hr("POST /api/repos/{repo}/protections", s.createProtection)
