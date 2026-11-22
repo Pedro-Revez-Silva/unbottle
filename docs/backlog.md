@@ -41,9 +41,9 @@ automated synthetic tests.
 [Changes](changes.md), behind `UNBOTTLE_CHANGES`, let agents create, read,
 edit and land changes on hosted repositories through REST and MCP without a
 clone, with a merge and overlap status on every save and one serial land queue
-per branch. Known defect, pre-existing: `refresh` commits a PR's new head and its revision
-row separately, so a failed revision insert leaves a gap that later refreshes
-skip; pushes and land refreshes both reach it.
+per branch. Known defects in PR refresh: a refresh that pauses after reading Git can still
+record its older head after a push recorded a newer one; and a PR that lost its
+revision row before refresh became atomic keeps the gap, since its refs match.
 Known defect: with the deployed Litestream 0.5.2, SQLite's write-ahead log kept
 growing under sustained writes (about 550 MB a minute in the
 [measurement](changes.md#load-measurements)); 0.5.18 bounded it but slowed saves.

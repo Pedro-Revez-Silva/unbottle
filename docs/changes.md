@@ -559,7 +559,7 @@ Reading them:
   write-ahead log kept growing under this load.** In one run each before and
   after the fix with Litestream replicating to a local file replica, the log
   restarted once (at startup) and grew by 542 and 621 MB a minute to about
-  1.87 GB in three minutes. Replication stayed intact: the restored replica passed
+  1.87 GB, in 3 min 25 s before the fix and 2 min 59 s after. Replication stayed intact: the restored replica passed
   `integrity_check` and matched the live database's row counts. In 0.5.2 the
   periodic checkpoint in Litestream's sync loop is commented out, and Litestream
   holds a read transaction so that the application's own automatic checkpoint
