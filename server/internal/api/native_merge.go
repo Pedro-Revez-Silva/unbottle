@@ -38,7 +38,7 @@ type nativeStatus struct {
 	ApprovalsAtHead   int             `json:"approvalsAtHead"`
 	ChangesRequested  int             `json:"changesRequested"`
 	UnresolvedThreads int             `json:"unresolvedThreads"`
-	RequiredChecks    []requiredCheck `json:"requiredChecks"`
+	RequiredChecks    []requiredCheck `json:"requiredChecks,omitempty"`
 	CanMerge          bool            `json:"canMerge"`
 	Blockers          []string        `json:"blockers"`
 	checkBlocker      string
@@ -154,7 +154,7 @@ func (s *Server) nativeReadiness(ctx context.Context, q execer, p PR, repo Repo,
 		if r.RequireResolvedThreads && unresolved > 0 {
 			block("%d unresolved thread(s)", unresolved)
 		}
-		if err := st.applyRequiredChecks(ctx, q, repo, prCheckSubject(p, head)); err != nil {
+		if err := st.applyRequiredChecks(ctx, q, repo, []string{head}); err != nil {
 			return st, err
 		}
 	}
@@ -162,7 +162,15 @@ func (s *Server) nativeReadiness(ctx context.Context, q execer, p PR, repo Repo,
 	return st, nil
 }
 
-func (st *nativeStatus) applyRequiredChecks(ctx context.Context, q execer, repo Repo, subject checkSubject) error {
+func (st *nativeStatus) blockedExtra() map[string]any {
+	extra := map[string]any{"blockers": st.Blockers}
+	if len(st.RequiredChecks) > 0 {
+		extra["requiredChecks"] = st.RequiredChecks
+	}
+	return extra
+}
+
+func (st *nativeStatus) applyRequiredChecks(ctx context.Context, q execer, repo Repo, content []string) error {
 	if st.checkBlocker != "" {
 		kept := st.Blockers[:0]
 		for _, b := range st.Blockers {
@@ -176,22 +184,16 @@ func (st *nativeStatus) applyRequiredChecks(ctx context.Context, q execer, repo 
 	if st.Protection == nil || len(st.Protection.RequiredChecks) == 0 {
 		return nil
 	}
-	list, err := requiredChecksOn(ctx, q, repo.ID, st.Protection.RequiredChecks, subject)
+	list, err := requiredChecksOn(ctx, q, repo.ID, st.Protection.RequiredChecks, content)
 	if err != nil {
 		return err
 	}
 	st.RequiredChecks = list
 	if unmet := unmetChecks(list); len(unmet) > 0 {
-		st.checkBlocker = requiredChecksMessage(subject.content[0], unmet)
+		st.checkBlocker = requiredChecksMessage(content[0], unmet)
 		st.Blockers = append(st.Blockers, st.checkBlocker)
 	}
 	return nil
-}
-
-func prCheckSubject(p PR, head string) checkSubject {
-	return checkSubject{content: []string{head}, history: func(ctx context.Context, q execer) ([]string, error) {
-		return prRevisionsNewestFirst(ctx, q, p)
-	}}
 }
 
 // nativeStatusFor is the status block of a native PR at its current refs.
@@ -205,14 +207,14 @@ func (s *Server) nativeStatusFor(ctx context.Context, p PR, repo Repo) (nativeSt
 		return nativeStatus{}, err
 	}
 	st, err := s.nativeReadiness(ctx, s.DB, p, repo, m, base, p.HeadSHA)
-	if err != nil || p.State != "open" {
+	if err != nil || p.State != "open" || st.Protection == nil || len(st.Protection.RequiredChecks) == 0 {
 		return st, err
 	}
 	branch := strings.TrimPrefix(p.HeadRef, "refs/heads/")
 	if moved, err := m.RefValue(ctx, "refs/heads/"+branch); err == nil && moved != gitx.NullOID && moved != p.HeadSHA {
 		st.Blockers = append(st.Blockers, fmt.Sprintf("%s moved to %s; the PR shows it once it is refreshed", branch, short7(moved)))
 		st.CanMerge = false
-		if err := st.applyRequiredChecks(ctx, s.DB, repo, prCheckSubject(p, moved)); err != nil {
+		if err := st.applyRequiredChecks(ctx, s.DB, repo, []string{moved}); err != nil {
 			return st, err
 		}
 	}
@@ -291,7 +293,7 @@ func (s *Server) mergeNative(w http.ResponseWriter, r *http.Request, p PR, repo 
 		return errReason(409, "merge_conflict", map[string]any{"blockers": st.Blockers}, "the PR conflicts with %s", p.BaseRef)
 	}
 	if !st.CanMerge {
-		return errReason(409, "merge_blocked", map[string]any{"blockers": st.Blockers, "requiredChecks": st.RequiredChecks}, "can't merge yet: %s", strings.Join(st.Blockers, "; "))
+		return errReason(409, "merge_blocked", st.blockedExtra(), "can't merge yet: %s", strings.Join(st.Blockers, "; "))
 	}
 	head := p.HeadSHA
 	who := mergeAuthor(callerID(ctx))
@@ -334,12 +336,11 @@ func (s *Server) mergeNative(w http.ResponseWriter, r *http.Request, p PR, repo 
 	}
 	intent, _ := res.LastInsertId()
 	var gateErr error
-	mergeChecks := prCheckSubject(p, head)
 	out, err := s.applyRefChanges(ctx, repo, m, nil, []gitx.RefUpdate{{Ref: baseRef, Old: base, New: newSHA}}, refWrite{
 		Source: "merge", Atomic: true, Merge: true,
-		Claim:   func() error { return s.claimIntent(ctx, intent) },
-		Release: func() { s.releaseIntent(context.WithoutCancel(ctx), intent) },
-		Checks:  &mergeChecks,
+		Claim:        func() error { return s.claimIntent(ctx, intent) },
+		Release:      func() { s.releaseIntent(context.WithoutCancel(ctx), intent) },
+		CheckContent: []string{head},
 		InTx: func(tx *sql.Tx) error {
 			// Final checks with the transaction's view: the PR is still open at this head,
 			// its head branch hasn't moved, and the protection is still satisfied.
@@ -360,7 +361,7 @@ func (s *Server) mergeNative(w http.ResponseWriter, r *http.Request, p PR, repo 
 				return err
 			}
 			if !again.CanMerge {
-				gateErr = errReason(409, "merge_blocked", map[string]any{"blockers": again.Blockers, "requiredChecks": again.RequiredChecks}, "can't merge: %s", strings.Join(again.Blockers, "; "))
+				gateErr = errReason(409, "merge_blocked", again.blockedExtra(), "can't merge: %s", strings.Join(again.Blockers, "; "))
 				return gateErr
 			}
 			return nil

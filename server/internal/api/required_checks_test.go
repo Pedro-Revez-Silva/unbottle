@@ -74,8 +74,8 @@ func TestRequiredChecksRuleIsSetReadBoundedAndAuditedByAdministratorsOnly(t *tes
 		t.Fatalf("created rule: %+v", rule)
 	}
 	plain := f.protect("release/*", map[string]any{})
-	if plain.RequiredChecks == nil || len(plain.RequiredChecks) != 0 {
-		t.Fatalf("a rule created without required checks: %+v", plain)
+	if _, raw := f.carol.send("GET", "/api/repos/notes/protections", nil); len(plain.RequiredChecks) != 0 || strings.Count(raw, "requiredChecks") != 1 {
+		t.Fatalf("a rule created without required checks is read as before required checks existed: %+v %s", plain, raw)
 	}
 	var listed []protection
 	if code := f.erin.do("GET", "/api/repos/notes/protections", nil, &listed); code != 200 || len(listed) != 2 || !reflect.DeepEqual(listed[0].RequiredChecks, []string{"tests", "review/gpt"}) {
@@ -220,7 +220,7 @@ func TestRequiredChecksGateADirectPush(t *testing.T) {
 	mustGit(t, f.h.clone, f.carol.token, "push", "-q", "-f", "origin", "child")
 	f.mustReport(f.dan, checkBody(next, "lint", "passed"))
 	f.mustReport(f.dan, checkBody(next, "tests", "passed"))
-	want := fmt.Sprintf("tests passed only on an earlier commit (%s); lint passed only on an earlier commit (%s)", short7(next), short7(next))
+	want := fmt.Sprintf("required checks have not passed on %s: tests has no passing result on this commit; lint has no passing result on this commit", short7(child))
 	if out, err := f.pushSHA(child, "main"); err == nil || !strings.Contains(out, want) || f.tip() != tip {
 		t.Fatalf("a push whose tip's parent passed: %v\n%s\nwant %q", err, out, want)
 	}
@@ -357,7 +357,7 @@ func TestRequiredChecksGateEveryNativeMergeMethod(t *testing.T) {
 			f.mustReport(f.dan, checkBody(head, "tests", "passed"))
 			f.mustReport(f.dan, checkBody(head, "lint", "passed"))
 			moved := f.pushToPR(branch, branch+"-more.txt")
-			attempt(checkStep{want: "passed_earlier"}, moved, []requiredCheck{{Name: "tests", State: "passed_earlier", Commit: head}, {Name: "lint", State: "passed_earlier", Commit: head}})
+			attempt(checkStep{want: "missing after a push"}, moved, []requiredCheck{{Name: "tests", State: "missing"}, {Name: "lint", State: "missing"}})
 			f.mustReport(f.dan, checkBody(moved, "tests", "passed"))
 			f.mustReport(f.dan, checkBody(moved, "lint", "passed"))
 			var st Status
@@ -411,9 +411,8 @@ func TestRequiredChecksGateALandWithoutAReview(t *testing.T) {
 	}
 	f.mustReport(f.dan, checkBody(ch.Head, "tests", "passed"))
 	f.mustReport(f.dan, checkBody(ch.Head, "lint", "passed"))
-	earlier := ch.Head
 	ch = f.mustSave(f.dan, ch.ID, ch.Head, put("b.txt", "b\n"))
-	attempt("both passed on the previous head", ch.Head, []requiredCheck{{Name: "tests", State: "passed_earlier", Commit: earlier}, {Name: "lint", State: "passed_earlier", Commit: earlier}})
+	attempt("both passed on the previous head", ch.Head, []requiredCheck{{Name: "tests", State: "missing"}, {Name: "lint", State: "missing"}})
 	f.mustReport(f.dan, checkBody(ch.Head, "tests", "passed"))
 	f.mustReport(f.dan, checkBody(ch.Head, "lint", "passed"))
 	got := f.get(f.dan, ch.ID)
@@ -494,7 +493,6 @@ func TestRequiredChecksOnAReviewedChange(t *testing.T) {
 	saved, pr, revision := reviewed("saved")
 	f.mustReport(f.dan, checkBody(saved.Head, "tests", "passed"))
 	f.mustReport(f.dan, checkBody(revision, "tests", "passed"))
-	earlier := saved.Head
 	saved = f.mustSave(f.dan, saved.ID, saved.Head, put("more.txt", "more\n"))
 	if code, body := f.land(f.dan, saved.ID, saved.Head); code != 409 || body["reason"] != "review_outdated" {
 		t.Fatalf("land after a save: %d %v", code, body)
@@ -508,7 +506,7 @@ func TestRequiredChecksOnAReviewedChange(t *testing.T) {
 	if code != 409 || body["reason"] != "checks_required" {
 		t.Fatalf("land after the review was updated, before a new report: %d %v", code, body)
 	}
-	sameChecks(t, "after the update", checksOf(t, body["requiredChecks"]), []requiredCheck{{Name: "tests", State: "passed_earlier", Commit: earlier}})
+	sameChecks(t, "after the update", checksOf(t, body["requiredChecks"]), []requiredCheck{{Name: "tests", State: "missing"}})
 	if got := f.get(f.dan, saved.ID); got.Status.Landable || !reflect.DeepEqual(got.Status.Blockers, []string{"checks_required"}) {
 		t.Fatalf("change status after the update: %+v", got.Status)
 	}
@@ -710,7 +708,7 @@ func TestAPushRefusalNamesEveryRequiredCheckInFull(t *testing.T) {
 		t.Fatal("a push without its required checks was accepted")
 	}
 	for _, n := range names {
-		if !strings.Contains(out, n+" has not been reported") {
+		if !strings.Contains(out, n+" has no passing result on this commit") {
 			t.Fatalf("the push refusal lacks %s:\n%s", n[:8], out)
 		}
 	}
@@ -748,7 +746,7 @@ func TestPRStatusFollowsAHeadBranchALandMovedBeforeThePRIsRefreshed(t *testing.T
 	if code := f.erin.do("GET", fmt.Sprintf("/api/prs/%d/status", id), nil, &st); code != 200 || st.Native == nil || st.Native.CanMerge {
 		t.Fatalf("status after feat moved: %d %+v", code, st.Native)
 	}
-	sameChecks(t, "status after feat moved", st.Native.RequiredChecks, []requiredCheck{{Name: "tests", State: "passed_earlier", Commit: head}})
+	sameChecks(t, "status after feat moved", st.Native.RequiredChecks, []requiredCheck{{Name: "tests", State: "missing"}})
 	if !strings.Contains(strings.Join(st.Native.Blockers, "\n"), "feat moved to "+short7(moved)) {
 		t.Fatalf("status blockers after feat moved: %v", st.Native.Blockers)
 	}
@@ -765,7 +763,7 @@ func TestAnOutdatedReviewShowsTheChecksOfTheChangeHead(t *testing.T) {
 	ch = f.mustSave(f.dan, ch.ID, ch.Head, put("b.txt", "b\n"))
 	var st Status
 	f.erin.do("GET", fmt.Sprintf("/api/prs/%d/status", r.PR), nil, &st)
-	want := []requiredCheck{{Name: "tests", State: "passed_earlier", Commit: revision}}
+	want := []requiredCheck{{Name: "tests", State: "missing"}}
 	sameChecks(t, "PR status with nothing on the new head", st.Native.RequiredChecks, want)
 	sameChecks(t, "change status with nothing on the new head", f.get(f.dan, ch.ID).Status.RequiredChecks, want)
 	f.mustReport(f.dan, checkBody(ch.Head, "tests", "failed"))
@@ -789,7 +787,112 @@ func TestAReviewNotReadyRefusalAlsoNamesTheRequiredChecks(t *testing.T) {
 		t.Fatalf("land of a review without approval or checks: %d %v", code, body)
 	}
 	sameChecks(t, "review_not_ready", checksOf(t, body["requiredChecks"]), []requiredCheck{{Name: "tests", State: "missing"}})
-	if blockers := fmt.Sprint(body["blockers"]); !strings.Contains(blockers, "approval") || !strings.Contains(blockers, "tests has not been reported") {
+	if blockers := fmt.Sprint(body["blockers"]); !strings.Contains(blockers, "approval") || !strings.Contains(blockers, "tests has no passing result on this commit") {
 		t.Fatalf("review_not_ready blockers: %s", blockers)
+	}
+}
+
+func TestAPushWhoseBranchTipPassedAsASecondParentIsRefusedWithoutAPassingResultOnTheTip(t *testing.T) {
+	f := newChangeFixture(t)
+	fork := f.tip()
+	old := f.pushMain("advance.txt", "advance\n")
+	f.mustReport(f.dan, checkBody(old, "tests", "passed"))
+	f.protect("main", map[string]any{"requirePullRequest": false, "requiredChecks": []string{"tests"}})
+	mustGit(t, f.h.clone, "", "checkout", "-q", "-B", "side", fork)
+	f.h.commit(t, "side.txt", "side\n", "side")
+	mustGit(t, f.h.clone, "", "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit", old)
+	merged := mustGit(t, f.h.clone, "", "rev-parse", "HEAD")
+	if second := mustGit(t, f.h.clone, "", "rev-parse", "HEAD^2"); second != old {
+		t.Fatalf("the merge's second parent is %s, want main's tip %s", second, old)
+	}
+	mustGit(t, f.h.clone, f.carol.token, "push", "-q", "-f", "origin", "side")
+	want := fmt.Sprintf("required checks have not passed on %s: tests has no passing result on this commit", short7(merged))
+	if out, err := f.pushSHA(merged, "main"); err == nil || !strings.Contains(out, want) || f.tip() != old {
+		t.Fatalf("a push whose old tip passed as its second parent: %v\n%s\nwant %q", err, out, want)
+	}
+}
+
+func TestAnOutdatedReviewWhoseRevisionPassedAfterAFailureOnTheSameContentHasNoResultOnTheNewHead(t *testing.T) {
+	f := newChangeFixture(t)
+	f.protect("main", map[string]any{"requiredChecks": []string{"tests"}})
+	ch := f.create(f.dan, "Failure then pass")
+	ch = f.mustSave(f.dan, ch.ID, ch.Head, put("a.txt", "a\n"))
+	r := f.mustReview(f.dan, ch.ID, ch.Head, 201)
+	revision := f.pr(f.erin, r.PR).HeadSHA
+	f.mustReport(f.dan, checkBody(ch.Head, "tests", "failed"))
+	f.mustReport(f.dan, checkBody(revision, "tests", "passed"))
+	if got := f.get(f.dan, ch.ID); !got.Status.Landable {
+		t.Fatalf("the reviewed content with a pass on its revision: %+v", got.Status)
+	}
+	ch = f.mustSave(f.dan, ch.ID, ch.Head, put("b.txt", "b\n"))
+	want := []requiredCheck{{Name: "tests", State: "missing"}}
+	var st Status
+	f.erin.do("GET", fmt.Sprintf("/api/prs/%d/status", r.PR), nil, &st)
+	sameChecks(t, "PR status after the save", st.Native.RequiredChecks, want)
+	sameChecks(t, "change status after the save", f.get(f.dan, ch.ID).Status.RequiredChecks, want)
+	if !strings.Contains(strings.Join(st.Native.Blockers, "\n"), "required checks have not passed on "+short7(ch.Head)+": tests has no passing result on this commit") {
+		t.Fatalf("PR status blockers after the save: %v", st.Native.Blockers)
+	}
+}
+
+func TestWithoutRequiredChecksStatusAndMovesAreAsOnMain(t *testing.T) {
+	for _, rule := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"no rule", nil},
+		{"a rule that requires no checks", map[string]any{"requirePullRequest": false, "requiredApprovals": 0}},
+	} {
+		t.Run(rule.name, func(t *testing.T) {
+			f := newChangeFixture(t)
+			if rule.body != nil {
+				f.protect("main", rule.body)
+			}
+			id := f.openPR("feat")
+			var ch changeT
+			if code := f.dan.do("POST", f.base, map[string]any{"title": "Onto feat", "target": "feat"}, &ch); code != 201 {
+				t.Fatalf("create a change on feat: %d", code)
+			}
+			ch = f.mustSave(f.dan, ch.ID, ch.Head, put("onto-feat.txt", "x\n"))
+			release := make(chan struct{})
+			held := &atomic.Bool{}
+			f.hook(func(_ context.Context, stage string) error {
+				if stage == "branch-refresh" && held.CompareAndSwap(false, true) {
+					<-release
+				}
+				return nil
+			})
+			if code, body := f.land(f.dan, ch.ID, ch.Head); code != 200 {
+				t.Fatalf("land onto feat: %d %v", code, body)
+			}
+			eventually(t, "the refresh to be held", held.Load)
+			_, raw := f.erin.send("GET", fmt.Sprintf("/api/prs/%d/status", id), nil)
+			var st Status
+			json.Unmarshal([]byte(raw), &st)
+			if st.Native == nil || !st.Native.CanMerge || len(st.Native.Blockers) != 0 || strings.Contains(raw, "requiredChecks") {
+				t.Fatalf("PR status while its head branch moved and before its refresh: %s", raw)
+			}
+			close(release)
+			f.e.srv.changeHook.Store(nil)
+
+			c := f.create(f.dan, "Plain")
+			c = f.mustSave(f.dan, c.ID, c.Head, put("plain.txt", "p\n"))
+			_, rawChange := f.erin.send("GET", f.base+"/"+c.ID, nil)
+			_, rawIndex := f.erin.send("GET", f.base+"?view=index&target=main", nil)
+			if strings.Contains(rawChange, "requiredChecks") || strings.Contains(rawIndex, "requiredChecks") || !c.Status.Landable || len(c.Status.Blockers) != 0 {
+				t.Fatalf("change status without required checks: %s\nindex: %s", rawChange, rawIndex)
+			}
+			if code, body := f.land(f.dan, c.ID, c.Head); code != 200 {
+				t.Fatalf("land without required checks: %d %v", code, body)
+			}
+			tip := f.workCommit("pushed.txt")
+			if out, err := f.pushSHA(tip, "main"); err != nil || f.tip() != tip {
+				t.Fatalf("push without required checks: %v %s", err, out)
+			}
+			fresh := f.pr(f.carol, id).HeadSHA
+			if code, body := f.carol.raw("POST", fmt.Sprintf("/api/prs/%d/merge", id), map[string]any{"method": "merge", "expectedHeadSha": fresh}); code != 200 || strings.Contains(fmt.Sprint(body), "requiredChecks") {
+				t.Fatalf("merge without required checks: %d %v", code, body)
+			}
+		})
 	}
 }

@@ -237,6 +237,16 @@ more:
 - token scopes, so a token can be issued that may report checks but not push,
   or push but not report.
 
+An open merge or land dialog can show an obsolete pass (accepted limit). Saves
+publish no event and the PR status polls only while a check is running, so: open
+the land dialog of a reviewed change whose captured revision passed every
+required check, with nothing running; save different content to the change from
+another client; the dialog keeps showing the pass and Land, while a fresh status
+says the review is outdated and the new head has no result. `main` has the same
+gap for a review that becomes outdated. What holds: Land is refused by the
+server, and the refusal lists each unmet required check and reads the status
+again.
+
 ### Review submission: pending comments keep their old positions
 
 A reviewer writes a pending line comment on revision A (say `a.go`, line 20,

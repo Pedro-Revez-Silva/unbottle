@@ -5,7 +5,7 @@ import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState
 import { DiffView } from "../components/DiffView";
 import { ApiError, type Annotation, type DiffManifest, type RepoInfo, type Section } from "../lib/api";
 import { ChecksList } from "../components/Checks";
-import { RequiredChecksList, checksRefusal } from "../components/RequiredChecks";
+import { RefusedChecks, RequiredChecksList, checksRefusal, refusedBlockers } from "../components/RequiredChecks";
 import {
   changesApi,
   loadDiff,
@@ -684,7 +684,7 @@ function ChangeDetail({ r, id }: { r: RepoInfo; id: string }) {
         </div>
         <WhereItStands r={r} ch={ch} />
         <ReviewLine r={r} ch={ch} shownHead={shownHead} diffShown={!!shownDiff} onDone={onDone} reload={() => void change.refetch({ cancelRefetch: false })} />
-        {write && <Actions r={r} ch={ch} shownHead={shownHead} diffShown={!!shownDiff} unseen={unseen} onDone={onDone} />}
+        {write && <Actions r={r} ch={ch} shownHead={shownHead} diffShown={!!shownDiff} unseen={unseen} onDone={onDone} reload={() => void change.refetch({ cancelRefetch: false })} />}
       </header>
       <section className="ch-section" aria-labelledby="ch-desc">
         <h3 id="ch-desc">Description</h3>
@@ -773,7 +773,7 @@ function landRefusal(e: unknown, target: string) {
     case "review_outdated":
       return `It was saved after the version its review shows; update the review first. ${untouched}`;
     case "review_not_ready":
-      return `Its review isn't ready: ${((e.data.blockers as string[] | undefined) ?? [e.message]).join("; ")}. ${untouched}`;
+      return `Its review isn't ready: ${refusedBlockers(e).join("; ")}. ${untouched}`;
     case "checks_required":
       return `${checksRefusal(e)} ${untouched}`;
     case "review_changed":
@@ -878,9 +878,9 @@ function diffFailure(e: unknown) {
   return e instanceof Error ? e.message : String(e);
 }
 
-type ActionsProps = { r: RepoInfo; ch: Change; shownHead: string; diffShown: boolean; unseen: Unseen; onDone: (c: Change) => Promise<void> };
+type ActionsProps = { r: RepoInfo; ch: Change; shownHead: string; diffShown: boolean; unseen: Unseen; onDone: (c: Change) => Promise<void>; reload: () => void };
 
-function Actions({ r, ch, shownHead, diffShown, unseen, onDone }: ActionsProps) {
+function Actions({ r, ch, shownHead, diffShown, unseen, onDone, reload }: ActionsProps) {
   const [panel, setPanel] = useState<"" | "land" | "abandon">("");
   const [landed, setLanded] = useState<LandAnswer | null>(null);
   const [seen, setSeen] = useState(shownHead);
@@ -890,6 +890,7 @@ function Actions({ r, ch, shownHead, diffShown, unseen, onDone }: ActionsProps) 
       setLanded(a);
       return onDone(a.change);
     },
+    onError: (e) => e instanceof ApiError && e.status === 409 && reload(),
   });
   const abandon = useMutation({ mutationFn: () => changesApi.abandon(r.name, ch.id), onSuccess: onDone });
   const canAbandon = (ch.isOwner && r.permission !== "read") || r.permission === "admin";
@@ -976,6 +977,7 @@ function Actions({ r, ch, shownHead, diffShown, unseen, onDone }: ActionsProps) 
               Not landed. {landRefusal(land.error, ch.target)}
             </p>
           )}
+          {land.error && <RefusedChecks error={land.error} />}
         </form>
       )}
       {panel === "abandon" && (

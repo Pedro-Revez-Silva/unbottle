@@ -362,10 +362,10 @@ export type BranchProtection = {
   requireResolvedThreads: boolean;
   allowForcePush: boolean;
   allowDeletion: boolean;
-  requiredChecks: string[];
+  requiredChecks?: string[];
   updatedAt?: string;
 };
-export type RequiredCheckState = "passed" | "missing" | "running" | "failed" | "neutral" | "skipped" | "passed_earlier";
+export type RequiredCheckState = "passed" | "missing" | "running" | "failed" | "neutral" | "skipped";
 export type RequiredCheck = { name: string; state: RequiredCheckState; commit?: string };
 export type ProtectionInput = Omit<BranchProtection, "id" | "updatedAt">;
 export type RepoInfo = Repo & {

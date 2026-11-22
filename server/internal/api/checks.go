@@ -429,8 +429,8 @@ func (s *Server) checkSets(ctx context.Context, repoID int64, commits []string) 
 	return out, nil
 }
 
-func prRevisionsNewestFirst(ctx context.Context, q execer, p PR) ([]string, error) {
-	rows, err := q.QueryContext(ctx, `SELECT head_sha FROM revisions WHERE pr_id=? ORDER BY seen_at DESC, rowid DESC`, p.ID)
+func (s *Server) prRevisionsNewestFirst(ctx context.Context, p PR) ([]string, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT head_sha FROM revisions WHERE pr_id=? ORDER BY seen_at DESC, rowid DESC`, p.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -456,7 +456,7 @@ func (s *Server) listPRChecks(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	commits, err := prRevisionsNewestFirst(r.Context(), s.DB, p)
+	commits, err := s.prRevisionsNewestFirst(r.Context(), p)
 	if err != nil {
 		return err
 	}
@@ -545,7 +545,7 @@ func checksForView(sets []checkSet) []gh.Check {
 }
 
 func (s *Server) prHostedChecks(ctx context.Context, p PR, repo Repo) ([]gh.Check, error) {
-	commits, err := prRevisionsNewestFirst(ctx, s.DB, p)
+	commits, err := s.prRevisionsNewestFirst(ctx, p)
 	if err != nil || len(commits) == 0 {
 		return nil, err
 	}

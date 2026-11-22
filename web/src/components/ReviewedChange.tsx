@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useRef, useState, type ReactNode } from "react";
 import { ApiError, api, type NativeMergeStatus, type PR, type PRChange } from "../lib/api";
 import { changesApi } from "../lib/changes";
-import { RequiredChecksList, checksRefusal, requiredChecksBlocker } from "./RequiredChecks";
+import { RefusedChecks, RequiredChecksList, checksRefusal, refusedBlockers, requiredChecksBlocker } from "./RequiredChecks";
 import { useRevisionBinding, type RevisionBinding } from "../lib/revisionBinding";
 import { short, useKeepOnScreen } from "../lib/util";
 
@@ -118,7 +118,7 @@ function landRefusal(e: Error, target: string) {
     case "review_outdated":
       return `The change was saved after this revision; its owner has to update the review first. ${untouched}`;
     case "review_not_ready":
-      return `${list("blockers") || e.message}. ${untouched}`;
+      return `${refusedBlockers(e).join(", ")}. ${untouched}`;
     case "checks_required":
       return `${checksRefusal(e)} ${untouched}`;
     case "review_changed":
@@ -217,6 +217,7 @@ export function LandPopover({ pr, change, n, shown, notice, onLanded, onDone }: 
           Not landed. {landRefusal(land.error, change.target)}
         </p>
       )}
+      {land.error && <RefusedChecks error={land.error} />}
     </div>
   );
 }

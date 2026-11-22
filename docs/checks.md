@@ -136,11 +136,16 @@ transaction for a change (lands move the branch through the change queue). A
 failing report committed a moment before that transaction starts refuses the
 move. Merges and lands use the same evaluation as the status reads.
 
-**What people and agents are told.** Each required check comes with its state
-for the commit in question: `passed`, `missing` (no report there), `running`,
-`failed`, `neutral`, `skipped`, or `passed_earlier` with the earlier head or
-revision it passed on. The list is `requiredChecks`, each entry
-`{"name", "state", "commit"}`:
+**What people and agents are told.** Each required check has exactly one state,
+read on the exact content being merged, landed or pushed and on no other commit:
+the status of its newest report there (`passed`, `running`, `failed`, `neutral`
+or `skipped`), or `missing` when there is none. A refusal says a missing check
+"has no passing result on this commit", which is true whether or not another
+commit has a pass. The [checks list](#a-check-is-about-a-commit-and-commits-move)
+keeps showing results on earlier revisions and heads with its own label; required
+checks do not repeat or reinterpret them. The list is `requiredChecks`, each entry
+`{"name", "state", "commit"}` (`commit` is the commit of the report, absent when
+`missing`):
 - a land answers `409 checks_required` with `rule`, `commit` and `requiredChecks`;
 - a native merge answers `409 merge_blocked` with `blockers` and `requiredChecks`;
 - a land of a reviewed change whose review is not ready answers
@@ -152,14 +157,13 @@ revision it passed on. The list is `requiredChecks`, each entry
   `GET /api/prs/{id}/status` (and the MCP tool `get_status`), `requiredChecks`
   and the blocker `checks_required` in a change's status (`get_change`,
   `unbottle change status`, the changes index), the merge and land dialogs and
-  the change page. The PR status counts them on the head branch's tip when the
+  the change page. A merge or land refused for them lists each one in the dialog
+  and reads the status again. Without a rule that requires checks, every status,
+  refusal and move is as it was before required checks existed. The PR status
+  counts them on the head branch's tip when the
   branch moved and the pull request has not been refreshed yet, with a blocker
   saying so; for a pull request that reviews a change whose review is outdated,
   on the change's head.
-
-For a push, the earlier commits are the pushed tip's first-parent history (the
-branch's current tip among them), so a check that passed only there is
-`passed_earlier`.
 
 The protection rule is changed only by someone who is still an administrator
 when the change is stored: the grant is checked again in the transaction that

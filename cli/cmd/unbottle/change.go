@@ -80,6 +80,9 @@ func changeFail(err error) {
 		fmt.Fprintln(chOut, string(b))
 	}
 	fmt.Fprintln(os.Stderr, "unbottle:", err)
+	for _, c := range refusedChecks(err) {
+		fmt.Fprintln(os.Stderr, "unbottle: required check "+requiredCheckLine(c))
+	}
 	var replayed *chErr
 	if errors.As(err, &replayed) && replayed.Reason == "replayed_instead" {
 		os.Exit(chExitReplayed)

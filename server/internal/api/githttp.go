@@ -425,6 +425,7 @@ func (s *Server) receivePack(ctx context.Context, w http.ResponseWriter, repo Re
 	}
 	unpack := "ok"
 	results := map[string]string{}
+	longMessage := map[string]bool{}
 	q, err := m.NewQuarantine()
 	if err != nil {
 		return err
@@ -466,6 +467,9 @@ func (s *Server) receivePack(ctx context.Context, w http.ResponseWriter, repo Re
 				if o.Reason != "" {
 					results[o.Ref] = o.Msg
 				}
+				if o.Reason == "checks_required" {
+					longMessage[o.Ref] = true
+				}
 			}
 		}
 	}
@@ -474,7 +478,11 @@ func (s *Server) receivePack(ctx context.Context, w http.ResponseWriter, repo Re
 		pktLine(&rep, "unpack "+unpack+"\n")
 		for _, c := range cmds {
 			if msg, refused := results[c.Ref]; refused {
-				pktLine(&rep, "ng "+c.Ref+" "+pktSafe(msg)+"\n")
+				limit := 400
+				if longMessage[c.Ref] {
+					limit = 4096
+				}
+				pktLine(&rep, "ng "+c.Ref+" "+pktSafe(msg, limit)+"\n")
 			} else {
 				pktLine(&rep, "ok "+c.Ref+"\n")
 			}
@@ -499,15 +507,15 @@ func (s *Server) receivePack(ctx context.Context, w http.ResponseWriter, repo Re
 	return nil
 }
 
-func pktSafe(s string) string {
+func pktSafe(s string, limit int) string {
 	s = strings.Map(func(r rune) rune {
 		if r < 0x20 {
 			return ' '
 		}
 		return r
 	}, s)
-	if len(s) > 4096 {
-		s = s[:4096]
+	if len(s) > limit {
+		s = s[:limit]
 	}
 	return s
 }

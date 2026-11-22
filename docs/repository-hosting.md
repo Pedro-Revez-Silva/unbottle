@@ -288,7 +288,7 @@ are not supported; partial-clone filtering and Git LFS are not implemented.
 Repository storage quotas and automatic source-object garbage collection remain
 future work; monitor disk space and keep writes limited to trusted members.
 
-Migration 023 adds each protection rule's required checks
+Migration 024 adds each protection rule's required checks
 (`required_checks`, a JSON list); existing rules require none.
 
 Migration 020 links a pull request to the change it reviews (`change_id`,

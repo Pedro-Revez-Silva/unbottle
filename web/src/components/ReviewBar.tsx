@@ -6,7 +6,7 @@ import { useKeepOnScreen } from "../lib/util";
 import { useRevisionBinding, type ContentProblem, type RevisionBinding, type ShownContent } from "../lib/revisionBinding";
 import { LandPopover, ReviewedChange, RevisionMoved, StatusBehind, type StatusCheck } from "./ReviewedChange";
 import { ChecksList } from "./Checks";
-import { RequiredChecksList, requiredChecksBlocker } from "./RequiredChecks";
+import { RefusedChecks, RequiredChecksList, refusedBlockers, requiredChecksBlocker } from "./RequiredChecks";
 
 // Merge-readiness in the header: reviewers, CI, blockers, and the review/merge actions.
 // canMerge: write access (merging, auto-merge and branch updates all need it).
@@ -481,10 +481,11 @@ function NativeMergePopover({ pr, n, shown, notice, status, onDone }: MergeProps
             : reason === "base_changed" || reason === "stale_ref"
               ? `Nothing was merged: ${n.baseRef} moved meanwhile. The status above is refreshed; check it and merge again.`
               : reason === "merge_blocked"
-                ? `Nothing was merged: ${((err?.data.blockers as string[] | undefined) ?? [merge.error.message]).join("; ")}.`
+                ? `Nothing was merged: ${refusedBlockers(err!).join("; ")}.`
                 : `Couldn't merge: ${merge.error.message}`}
         </p>
       )}
+      {merge.error && <RefusedChecks error={merge.error} />}
     </div>
   );
 }

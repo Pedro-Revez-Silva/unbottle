@@ -78,9 +78,9 @@ target as it is now:
 - `requiredChecks`, present when the target's protection rule
   [requires checks](checks.md#required-checks): one entry per required name,
   `{"name", "state", "commit"}`, with the state the land would find now
-  (`passed`, `missing`, `running`, `failed`, `neutral`, `skipped` or
-  `passed_earlier`, the last naming the earlier head or revision it passed on).
-  An agent reading it knows which check to run and report, and on which commit.
+  (`passed`, `running`, `failed`, `neutral`, `skipped`, or `missing` when the
+  content has no result for that name). An agent reading it knows which check to
+  run and report, and on which commit.
 
 Most status checks need no merge. When the paths the target changed since the
 change's base and the paths the change itself altered are disjoint (no path in

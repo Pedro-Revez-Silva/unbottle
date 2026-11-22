@@ -143,15 +143,16 @@ and the GitHub and Unbottle labels on a GitHub-linked PR.
 
 [Required checks](checks.md#required-checks) are covered by
 `server/internal/api/required_checks_test.go` and
-`server/internal/db/migrate23_test.go`. The rule is set, read (REST and the
+`server/internal/db/migrate24_test.go`. The rule is set, read (REST and the
 repository's detail), kept by an update that does not name it, cleared, bounded
 (21 names, an invalid or too long name, a name given twice) and audited, and
 only administrators change it. Every way a branch moves (a merge commit, a squash
 and a fast-forward of a PR, a land with and without a review, a Git push, a
 bundle import and creating a branch through the API) is refused while a required
 check is missing, `running`, `failed`, `neutral`, `skipped`, or `passed` and
-then replaced by a `failed`, and, for PRs and changes, `passed` only on an
-earlier revision or head; each refusal names every required check with its
+then replaced by a `failed`, and `passed` only on another commit (a PR's earlier
+head, a change's earlier head, the pushed tip's parent, or the branch's old tip as
+a merge's second parent), which reads as no passing result on this commit; each refusal names every required check with its
 state and commit, the PR's status and the change's status (and the changes
 index) say the same before anyone tries, and the move is accepted once all have
 passed on the right commit. A failing report committed between the request and
@@ -162,19 +163,25 @@ asking for a review. On a reviewed change a pass on the captured revision counts
 a pass on the change's head counts, the newest of the two decides, and after a
 save neither counts until the review is updated and the check reported again.
 A protection edit whose author stops being an administrator before it is
-stored is refused; a push refusal names all 20 longest required checks in full
-and a pass on the pushed tip's parent as earlier; a PR whose head branch a land
-moved shows the checks of the new tip before the PR is refreshed; an outdated
-review shows the change head's checks; and `review_not_ready` names the required
-checks too. MCP's `get_change`, `land_change` and `get_status` carry the same states; the
+stored is refused; a push refusal names all 20 longest required checks in full;
+a PR whose head branch a land moved shows the checks of the new tip before the
+PR is refreshed; an outdated review shows the change head's checks, also when an
+older failure and a pass on the captured revision came before; and
+`review_not_ready` names the required checks too. Without required checks
+(no rule, or a rule that requires none) the PR status while its head branch moved,
+a change's status and the index carry no `requiredChecks`, and a land, a push
+and a merge go through as before. MCP's `get_change`, `land_change` and `get_status` carry the same states; the
 published view and anonymous callers see no rules; GitHub-linked repositories
 take no rule. `cli/cmd/unbottle/required_checks_test.go` runs the real server
 and CLI: `change status` lists each required check, `change land` is refused
-naming them, and lands once they pass. `web/e2e/checks.spec.ts` sets the rule in
+naming them, and lands once they pass; a plain `change land` refused with
+`review_not_ready` prints one line per unmet required check. `web/e2e/checks.spec.ts` sets the rule in
 the branch protection settings, and shows the merge dialog, a reviewed change's
 land dialog and the change page naming the missing checks, then a report arriving
 live, each result with the commit it came from, an edited rule reaching an open
-dialog, and the action becoming available; `web/unit/changes-live.test.ts` checks
+dialog, and the action becoming available; with the event stream blocked, a
+merge and a reviewed change's land that the dialog shows as ready are refused,
+list each unmet check and read the status again; `web/unit/changes-live.test.ts` checks
 that a `checks` event refreshes change views.
 
 `changes_export_test.go` compares the recursive listing with `git ls-tree -r`

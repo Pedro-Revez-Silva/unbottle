@@ -247,7 +247,7 @@ func (s *Server) addChangeMCPTools(srv *mcp.Server) {
 		Name: "land_change",
 		Description: "Land a change on its target branch as one commit whose parent is the branch tip. Lands on a branch run one at a time on the server; you never retry. " +
 			"A conflict answers the paths and leaves the change open; sync it and land again. " +
-			"A branch whose protection requires checks answers checks_required with each required check and its state for the change's head (missing, running, failed, neutral, skipped, passed_earlier): " +
+			"A branch whose protection requires checks answers checks_required with each required check and its state for the change's head (missing, running, failed, neutral, skipped): " +
 			"run each one that is not passed on that head (or on its review's revision when it has one), report its real result with report_check, and land again once every one has passed.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in landChangeArgs) (*mcp.CallToolResult, any, error) {
 		return s.changeTool(ctx, http.MethodPost, s.landChange, in.Repo, in.Change, nil, map[string]any{"expectedHead": in.ExpectedHead})

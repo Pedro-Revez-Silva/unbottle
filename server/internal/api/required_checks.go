@@ -17,32 +17,6 @@ type requiredCheck struct {
 	Commit string `json:"commit,omitempty"`
 }
 
-type checkSubject struct {
-	content []string
-	history func(context.Context, execer) ([]string, error)
-}
-
-func (subj checkSubject) earlier(ctx context.Context, q execer) ([]string, error) {
-	if subj.history == nil {
-		return nil, nil
-	}
-	history, err := subj.history(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	exact := map[string]bool{}
-	for _, c := range subj.content {
-		exact[c] = true
-	}
-	earlier := []string{}
-	for _, c := range history {
-		if !exact[c] {
-			earlier = append(earlier, c)
-		}
-	}
-	return earlier, nil
-}
-
 func validRequiredChecks(names []string) error {
 	if len(names) > protectionMaxRequiredChecks {
 		return errReason(400, "invalid_input", map[string]any{"field": "requiredChecks", "limit": protectionMaxRequiredChecks},
@@ -83,25 +57,12 @@ func inList(n int) string {
 	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
 }
 
-func requiredChecksOn(ctx context.Context, q execer, repoID int64, names []string, subj checkSubject) ([]requiredCheck, error) {
+func requiredChecksOn(ctx context.Context, q execer, repoID int64, names []string, content []string) ([]requiredCheck, error) {
 	out := make([]requiredCheck, 0, len(names))
-	var earlier []string
-	resolved := false
 	for _, name := range names {
-		rc, err := currentRequiredCheck(ctx, q, repoID, name, subj.content)
+		rc, err := currentRequiredCheck(ctx, q, repoID, name, content)
 		if err != nil {
 			return nil, err
-		}
-		if rc.State == "missing" {
-			if !resolved {
-				if earlier, err = subj.earlier(ctx, q); err != nil {
-					return nil, err
-				}
-				resolved = true
-			}
-			if rc, err = earlierRequiredCheck(ctx, q, repoID, name, earlier); err != nil {
-				return nil, err
-			}
 		}
 		out = append(out, rc)
 	}
@@ -110,9 +71,6 @@ func requiredChecksOn(ctx context.Context, q execer, repoID int64, names []strin
 
 func currentRequiredCheck(ctx context.Context, q execer, repoID int64, name string, content []string) (requiredCheck, error) {
 	rc := requiredCheck{Name: name, State: "missing"}
-	if len(content) == 0 {
-		return rc, nil
-	}
 	args := append([]any{repoID, name}, anyOf(content)...)
 	var commit, status string
 	err := q.QueryRowContext(ctx, `SELECT commit_sha, status FROM check_reports WHERE repo_id=? AND name=? AND commit_sha IN (`+inList(len(content))+`)
@@ -122,40 +80,6 @@ func currentRequiredCheck(ctx context.Context, q execer, repoID int64, name stri
 		rc.State, rc.Commit = status, commit
 	case !errors.Is(err, sql.ErrNoRows):
 		return rc, err
-	}
-	return rc, nil
-}
-
-func earlierRequiredCheck(ctx context.Context, q execer, repoID int64, name string, earlier []string) (requiredCheck, error) {
-	rc := requiredCheck{Name: name, State: "missing"}
-	if len(earlier) == 0 {
-		return rc, nil
-	}
-	args := append([]any{repoID, name}, anyOf(earlier)...)
-	rows, err := q.QueryContext(ctx, `SELECT c.commit_sha, c.status FROM check_reports c WHERE c.repo_id=? AND c.name=? AND c.commit_sha IN (`+inList(len(earlier))+`)
-		AND c.id=(SELECT MAX(id) FROM check_reports x WHERE x.repo_id=c.repo_id AND x.commit_sha=c.commit_sha AND x.name=c.name)`, args...)
-	if err != nil {
-		return rc, err
-	}
-	defer rows.Close()
-	current := map[string]string{}
-	for rows.Next() {
-		var commit, status string
-		if err := rows.Scan(&commit, &status); err != nil {
-			return rc, err
-		}
-		current[commit] = status
-	}
-	if err := rows.Err(); err != nil {
-		return rc, err
-	}
-	for _, commit := range earlier {
-		if status, found := current[commit]; found {
-			if status == "passed" {
-				rc.State, rc.Commit = "passed_earlier", commit
-			}
-			return rc, nil
-		}
 	}
 	return rc, nil
 }
@@ -181,7 +105,7 @@ func unmetChecks(list []requiredCheck) []requiredCheck {
 func requiredCheckWords(c requiredCheck) string {
 	switch c.State {
 	case "missing":
-		return c.Name + " has not been reported"
+		return c.Name + " has no passing result on this commit"
 	case "running":
 		return c.Name + " is still running"
 	case "failed":
@@ -190,8 +114,6 @@ func requiredCheckWords(c requiredCheck) string {
 		return c.Name + " is neutral, not passed"
 	case "skipped":
 		return c.Name + " was skipped, not passed"
-	case "passed_earlier":
-		return fmt.Sprintf("%s passed only on an earlier commit (%s)", c.Name, short7(c.Commit))
 	}
 	return c.Name + " is " + c.State
 }

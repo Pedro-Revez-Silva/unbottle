@@ -38,7 +38,7 @@ type protection struct {
 	RequireResolvedThreads  bool     `json:"requireResolvedThreads"`
 	AllowForcePush          bool     `json:"allowForcePush"`
 	AllowDeletion           bool     `json:"allowDeletion"`
-	RequiredChecks          []string `json:"requiredChecks"`
+	RequiredChecks          []string `json:"requiredChecks,omitempty"`
 	CreatedBy               int64    `json:"createdBy"`
 	UpdatedBy               int64    `json:"updatedBy"`
 	UpdatedAt               string   `json:"updatedAt"`
@@ -141,9 +141,9 @@ type refWrite struct {
 	// to apply its changes (every old value still matches); Release undoes the claim
 	// when the update then didn't happen. Both run with the ref lock held. A claim left
 	// in place means the update happened or its outcome is unknown.
-	Claim   func() error
-	Release func()
-	Checks  *checkSubject
+	Claim        func() error
+	Release      func()
+	CheckContent []string
 }
 
 var errRefusedWrite = errors.New("ref write refused")
@@ -370,23 +370,17 @@ func (s *Server) applyRefChanges(ctx context.Context, repo Repo, m *gitx.Mirror,
 			out[i].Reason, out[i].Msg = "non_fast_forward", fmt.Sprintf("%s would lose commits (not a fast-forward); use force=1 to replace it", short)
 		}
 		if out[i].Reason == "" && c.New != gitx.NullOID && rule != nil && len(rule.RequiredChecks) > 0 {
-			tip := c.New
-			subject := checkSubject{content: []string{tip}, history: func(ctx context.Context, _ execer) ([]string, error) {
-				if q != nil {
-					return q.FirstParents(ctx, tip, checkMaxHeads)
-				}
-				return m.FirstParents(ctx, tip, checkMaxHeads)
-			}}
-			if w.Checks != nil {
-				subject = *w.Checks
+			content := []string{c.New}
+			if w.CheckContent != nil {
+				content = w.CheckContent
 			}
-			list, err := requiredChecksOn(ctx, tx, repo.ID, rule.RequiredChecks, subject)
+			list, err := requiredChecksOn(ctx, tx, repo.ID, rule.RequiredChecks, content)
 			if err != nil {
 				return nil, err
 			}
 			out[i].checks = list
 			if unmet := unmetChecks(list); len(unmet) > 0 {
-				out[i].Reason, out[i].Msg = "checks_required", fmt.Sprintf("%s is protected (%s): %s", short, rule.Pattern, requiredChecksMessage(subject.content[0], unmet))
+				out[i].Reason, out[i].Msg = "checks_required", fmt.Sprintf("%s is protected (%s): %s", short, rule.Pattern, requiredChecksMessage(content[0], unmet))
 			}
 		}
 	}

@@ -331,19 +331,19 @@ plain("branch protection: an administrator requires checks, the merge dialog nam
     await marker(page);
     await page.locator(".review-bar").getByRole("button", { name: /^Merge/ }).click();
     const dialog = page.getByRole("dialog", { name: "Merge into main" });
-    const required = dialog.getByRole("list", { name: "Required checks" });
+    const required = dialog.getByRole("list", { name: "Required checks", exact: true });
     await expect(dialog).toContainText("2 of 2 required checks not passed:");
-    await expect(required.getByRole("listitem")).toHaveText(["tests not reported on this version", "lint not reported on this version"]);
+    await expect(required.getByRole("listitem")).toHaveText(["tests no passing result on this version", "lint no passing result on this version"]);
     const merge = dialog.getByRole("button", { name: "Merge", exact: true });
     await expect(merge).toBeDisabled();
     const [rule] = (await H.session("GET", "/api/repos/atlas/protections")) as { id: number }[];
     await H.session("PUT", `/api/repos/atlas/protections/${rule.id}`, { pattern: "main", requiredApprovals: 0, requiredChecks: ["tests", "lint", "docs"] });
-    await expect(required.getByRole("listitem")).toHaveText(["tests not reported on this version", "lint not reported on this version", "docs not reported on this version"]);
+    await expect(required.getByRole("listitem")).toHaveText(["tests no passing result on this version", "lint no passing result on this version", "docs no passing result on this version"]);
     await H.session("PUT", `/api/repos/atlas/protections/${rule.id}`, { pattern: "main", requiredApprovals: 0, requiredChecks: ["tests", "lint"] });
-    await expect(required.getByRole("listitem")).toHaveText(["tests not reported on this version", "lint not reported on this version"]);
+    await expect(required.getByRole("listitem")).toHaveText(["tests no passing result on this version", "lint no passing result on this version"]);
 
     expect((await H.report({ commit: head, name: "tests", status: "failed" })).status).toBe(201);
-    await expect(required.getByRole("listitem")).toHaveText([`tests failed (${head.slice(0, 7)})`, "lint not reported on this version"]);
+    await expect(required.getByRole("listitem")).toHaveText([`tests failed (${head.slice(0, 7)})`, "lint no passing result on this version"]);
     expect((await H.report({ commit: head, name: "tests", status: "passed" })).status).toBe(201);
     expect((await H.report({ commit: head, name: "lint", status: "passed" })).status).toBe(201);
     await expect(dialog).toContainText("Every required check passed:");
@@ -372,14 +372,15 @@ plain("change page and land dialog: a change waits for its required checks, and 
     await marker(page);
     await expect(page.locator("[data-standing]")).toHaveText(/Waiting for required checks/);
     await expect(page.getByTestId("standing")).toContainText("main's protection rule requires checks that haven't passed on this version");
-    const standing = page.locator(".ch-standing").getByRole("list", { name: "Required checks" });
-    await expect(standing.getByRole("listitem")).toHaveText(["tests not reported on this version"]);
+    const standing = page.locator(".ch-standing").getByRole("list", { name: "Required checks", exact: true });
+    await expect(standing.getByRole("listitem")).toHaveText(["tests no passing result on this version"]);
 
     await page.getByRole("button", { name: "Land…" }).click();
     const panel = page.getByRole("form", { name: "Land this change" });
-    await expect(panel.getByRole("list", { name: "Required checks" }).getByRole("listitem")).toHaveText(["tests not reported on this version"]);
+    await expect(panel.getByRole("list", { name: "Required checks", exact: true }).getByRole("listitem")).toHaveText(["tests no passing result on this version"]);
     await panel.getByRole("button", { name: "Land on main" }).click();
-    await expect(panel.getByRole("alert")).toHaveText("Not landed. Its protection rule requires checks that haven't passed: tests not reported on this version. main was not changed.");
+    await expect(panel.getByRole("alert")).toHaveText("Not landed. Its protection rule requires checks that haven't passed on this version (listed below). main was not changed.");
+    await expect(panel.getByRole("list", { name: "Required checks not passed" }).getByRole("listitem")).toHaveText(["tests no passing result on this version"]);
 
     expect((await H.report({ commit: c.head, name: "tests", status: "running" })).status).toBe(201);
     await expect(standing.getByRole("listitem")).toHaveText([`tests still running (${String(c.head).slice(0, 7)})`]);
@@ -412,8 +413,8 @@ plain("a reviewed change: the land dialog names its required checks, and a pass 
     await marker(page);
     await page.locator(".review-bar").getByRole("button", { name: "Land…" }).click();
     const dialog = page.getByRole("dialog", { name: "Land on main" });
-    const required = dialog.getByRole("list", { name: "Required checks" });
-    await expect(required.getByRole("listitem")).toHaveText(["tests not reported on this version"]);
+    const required = dialog.getByRole("list", { name: "Required checks", exact: true });
+    await expect(required.getByRole("listitem")).toHaveText(["tests no passing result on this version"]);
     const land = dialog.getByRole("button", { name: "Land on main" });
     await expect(land).toBeDisabled();
     expect((await H.report({ commit: c.head, name: "tests", status: "failed" })).status).toBe(201);
@@ -425,6 +426,53 @@ plain("a reviewed change: the land dialog names its required checks, and a pass 
     expect(await kept(page), "the report arrived without a reload").toBe("kept");
     await land.click();
     await expect.poll(async () => (await H.call("GET", `${CH}/${c.id}`)).body.state).toBe("landed");
+    expect(H.errors).toEqual([]);
+  } finally {
+    await H.close();
+  }
+});
+
+plain("a merge or land refused for required checks lists each check and reads the status again, even when the dialog missed the report", async ({ browser }, info) => {
+  plain.setTimeout(150_000);
+  const H = await hosted(info, browser);
+  try {
+    const { page } = H;
+    await H.session("POST", "/api/repos/atlas/protections", { pattern: "main", requiredApprovals: 0, requiredChecks: ["tests", "lint"] });
+    await page.route("**/api/events", (route) => route.abort());
+
+    H.git("checkout", "-qb", "feature/stale");
+    const head = H.push({ "src/app.ts": "export const version = 5;\n" }, "Bump to five", "feature/stale");
+    const pr = (await H.session("POST", "/api/prs", { repo: "atlas", title: "Bump to five", headRef: "feature/stale", baseRef: "main" })) as { id: number };
+    for (const name of ["tests", "lint"]) expect((await H.report({ commit: head, name, status: "passed" })).status).toBe(201);
+    await page.goto(`${H.url}/prs/${pr.id}`);
+    await page.locator(".review-bar").getByRole("button", { name: /^Merge/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Merge into main" });
+    const required = dialog.getByRole("list", { name: "Required checks", exact: true });
+    await expect(required.getByRole("listitem")).toHaveText([`tests passed (${head.slice(0, 7)})`, `lint passed (${head.slice(0, 7)})`]);
+    expect((await H.report({ commit: head, name: "tests", status: "failed" })).status).toBe(201);
+    await expect(required.getByRole("listitem")).toHaveText([`tests passed (${head.slice(0, 7)})`, `lint passed (${head.slice(0, 7)})`]);
+    await dialog.getByRole("button", { name: "Merge", exact: true }).click();
+    await expect(dialog.getByRole("alert")).toHaveText("Nothing was merged: required checks have not passed.");
+    await expect(dialog.getByRole("list", { name: "Required checks not passed" }).getByRole("listitem")).toHaveText([`tests failed (${head.slice(0, 7)})`]);
+    await expect(required.getByRole("listitem")).toHaveText([`tests failed (${head.slice(0, 7)})`, `lint passed (${head.slice(0, 7)})`]);
+    await page.keyboard.press("Escape");
+
+    const CH = "/api/repos/atlas/changes";
+    let c = (await H.call("POST", CH, { title: "Reviewed and stale" })).body;
+    c = (await H.call("POST", `${CH}/${c.id}/saves`, { expectedHead: c.head, idempotencyKey: randomBytes(6).toString("hex"), operations: [{ op: "put", path: "src/app.ts", content: "export const version = 6;\n" }] })).body.change;
+    const review = (await H.call("POST", `${CH}/${c.id}/review`, { expectedHead: c.head })).body as { pr: number; revision: { id: string } };
+    const rev = review.revision.id.slice(0, 7);
+    for (const name of ["tests", "lint"]) expect((await H.report({ commit: review.revision.id, name, status: "passed" })).status).toBe(201);
+    await page.goto(`${H.url}/prs/${review.pr}`);
+    await page.locator(".review-bar").getByRole("button", { name: "Land…" }).click();
+    const land = page.getByRole("dialog", { name: "Land on main" });
+    const landList = land.getByRole("list", { name: "Required checks", exact: true });
+    await expect(landList.getByRole("listitem")).toHaveText([`tests passed (${rev})`, `lint passed (${rev})`]);
+    expect((await H.report({ commit: review.revision.id, name: "lint", status: "failed" })).status).toBe(201);
+    await land.getByRole("button", { name: "Land on main" }).click();
+    await expect(land.getByRole("alert")).toHaveText("Not landed. Its protection rule requires checks that haven't passed on this version (listed below). main was not changed.");
+    await expect(land.getByRole("list", { name: "Required checks not passed" }).getByRole("listitem")).toHaveText([`lint failed (${rev})`]);
+    await expect(landList.getByRole("listitem")).toHaveText([`tests passed (${rev})`, `lint failed (${rev})`]);
     expect(H.errors).toEqual([]);
   } finally {
     await H.close();

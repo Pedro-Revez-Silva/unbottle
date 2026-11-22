@@ -108,25 +108,6 @@ func (q *Quarantine) IsAncestor(ctx context.Context, a, b string) bool {
 	return err == nil
 }
 
-func (q *Quarantine) FirstParents(ctx context.Context, tip string, limit int) ([]string, error) {
-	return firstParents(ctx, q.m, q.env(), tip, limit)
-}
-
-func (m *Mirror) FirstParents(ctx context.Context, tip string, limit int) ([]string, error) {
-	return firstParents(ctx, m, nil, tip, limit)
-}
-
-func firstParents(ctx context.Context, m *Mirror, env []string, tip string, limit int) ([]string, error) {
-	if !IsSHA(tip) || limit < 1 {
-		return nil, fmt.Errorf("invalid first-parent history request %q", tip)
-	}
-	out, err := m.safe(ctx, env, nil, "rev-list", "--first-parent", fmt.Sprintf("--max-count=%d", limit), tip)
-	if err != nil {
-		return nil, err
-	}
-	return strings.Fields(string(out)), nil
-}
-
 // Migrate moves the quarantined packs into the repository's object store. Pack data goes
 // first and each index last, so a pack is never visible before it is complete.
 func (q *Quarantine) Migrate() error {

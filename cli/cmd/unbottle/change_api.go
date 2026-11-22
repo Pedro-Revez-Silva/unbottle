@@ -230,12 +230,29 @@ type requiredCheckIn struct {
 	Commit string `json:"commit"`
 }
 
+func refusedChecks(err error) []requiredCheckIn {
+	var ae *chAPIError
+	if !errors.As(err, &ae) || ae.Body["requiredChecks"] == nil {
+		return nil
+	}
+	raw, _ := json.Marshal(ae.Body["requiredChecks"])
+	var all []requiredCheckIn
+	if json.Unmarshal(raw, &all) != nil {
+		return nil
+	}
+	var unmet []requiredCheckIn
+	for _, c := range all {
+		if c.State != "passed" {
+			unmet = append(unmet, c)
+		}
+	}
+	return unmet
+}
+
 func requiredCheckLine(c requiredCheckIn) string {
 	switch c.State {
 	case "missing":
-		return c.Name + ": not reported on this commit"
-	case "passed_earlier":
-		return c.Name + ": passed only on an earlier commit (" + short(c.Commit) + "); report it on this one"
+		return c.Name + ": no passing result on this commit"
 	}
 	return c.Name + ": " + c.State
 }
