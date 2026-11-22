@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api, uploadMedia, type Chapter, type DiagramStep, type Media, type Section } from "../lib/api";
 import { bytes, clock } from "../lib/util";
 import { CompareSlider } from "./CompareSlider";
@@ -14,12 +14,13 @@ type Props = {
   sections: Section[];
   onFocus: (f: Focus) => void;
   storage: boolean;
-  currentCode: () => { filePath?: string; line?: number; sectionKey?: string };
+  currentCode: () => CodeOnScreen | undefined;
+  codeOnScreen: boolean;
 };
 
 type Upload = { id: number; name: string; file: Blob; progress: number; error?: string };
 
-export function MediaPanel({ prId, media, sections, onFocus, storage, currentCode }: Props) {
+export function MediaPanel({ prId, media, sections, onFocus, storage, currentCode, codeOnScreen }: Props) {
   const qc = useQueryClient();
   // The media shown; null (or an item not listed yet) falls back to the first one.
   const [selected, setSelected] = useState<number | null>(null);
@@ -235,6 +236,7 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
         <DiagramEditor
           sections={sections}
           currentCode={currentCode}
+          codeOnScreen={codeOnScreen}
           onCancel={() => setMode("view")}
           onSave={async (title, steps) => {
             const m = await api.createDiagram(prId, title, steps);
@@ -286,6 +288,7 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
               media={current}
               sections={sections}
               currentCode={currentCode}
+              codeOnScreen={codeOnScreen}
               onCancel={() => setMode("view")}
               onSaved={async () => {
                 await invalidate();
@@ -308,6 +311,7 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
               initial={{ title: current.title, steps: current.diagram.steps }}
               sections={sections}
               currentCode={currentCode}
+              codeOnScreen={codeOnScreen}
               onCancel={() => setMode("view")}
               onSave={async (title, steps) => {
                 await api.updateMedia(current.id, { title, steps });
@@ -615,16 +619,42 @@ function Recorder({ onDone, onProblem, disabled }: { onDone: (b: Blob) => void; 
   );
 }
 
+type CodeOnScreen = { filePath?: string; line?: number; sectionKey?: string };
+
+function useCodeLink(currentCode: Props["currentCode"], codeOnScreen: boolean) {
+  const hintId = useId();
+  const [missed, setMissed] = useState(false);
+  useEffect(() => {
+    if (!codeOnScreen) setMissed(false);
+  }, [codeOnScreen]);
+  const showHint = !codeOnScreen || missed;
+  return {
+    link: (apply: (code: CodeOnScreen) => void) => {
+      const code = currentCode();
+      setMissed(!code);
+      if (code) apply(code);
+    },
+    hintId: showHint ? hintId : undefined,
+    hint: showHint && (
+      <p id={hintId} className="muted small code-link-hint">
+        No code on screen: scroll the diff to the code you want to link.
+      </p>
+    ),
+  };
+}
+
 function ChapterEditor({
   media,
   sections,
   currentCode,
+  codeOnScreen,
   onCancel,
   onSaved,
 }: {
   media: Media;
   sections: Section[];
   currentCode: Props["currentCode"];
+  codeOnScreen: boolean;
   onCancel: () => void;
   onSaved: () => Promise<void>;
 }) {
@@ -632,10 +662,11 @@ function ChapterEditor({
   const [chapters, setChapters] = useState<Chapter[]>(media.chapters);
   const save = useSave();
   const update = (i: number, c: Partial<Chapter>) => setChapters((cs) => cs.map((x, j) => (j === i ? { ...x, ...c } : x)));
+  const codeLink = useCodeLink(currentCode, codeOnScreen);
 
   const add = () => {
     const t = video.current?.currentTime ?? 0;
-    const code = currentCode();
+    const code = currentCode() ?? {};
     const sec = sections.find((s) => s.key === code.sectionKey);
     setChapters((cs) =>
       [...cs, { startSec: Math.round(t * 10) / 10, title: sec?.title ?? `Chapter ${cs.length + 1}`, ...code }].sort((a, b) => a.startSec - b.startSec),
@@ -647,6 +678,7 @@ function ChapterEditor({
       <video ref={video} src={media.url} poster={media.posterUrl} controls preload="metadata" />
       <p className="muted small">Pause where a topic starts and scroll the diff to the code being discussed, then click “Add chapter here”.</p>
       <button onClick={add}>+ Add chapter here</button>
+      {codeLink.hint}
       {chapters.length === 0 && <p className="muted small form-error">No chapters yet.</p>}
       {chapters.map((c, i) => (
         <div key={i} className="chapter-edit">
@@ -673,7 +705,9 @@ function ChapterEditor({
           </span>
           <button
             className="link"
-            onClick={() => update(i, currentCode())}
+            disabled={!codeOnScreen}
+            aria-describedby={codeLink.hintId}
+            onClick={() => codeLink.link((code) => update(i, code))}
             title="Link to the code currently on screen"
             aria-label={`Link chapter ${i + 1} to the code on screen`}
           >
@@ -713,12 +747,14 @@ function DiagramEditor({
   initial,
   sections,
   currentCode,
+  codeOnScreen,
   onSave,
   onCancel,
 }: {
   initial?: { title: string; steps: DiagramStep[] };
   sections: Section[];
   currentCode: Props["currentCode"];
+  codeOnScreen: boolean;
   onSave: (title: string, steps: DiagramStep[]) => Promise<void>;
   onCancel: () => void;
 }) {
@@ -729,6 +765,7 @@ function DiagramEditor({
   const save = useSave();
   const step = steps[i];
   const update = (c: Partial<DiagramStep>) => setSteps((s) => s.map((x, j) => (j === i ? { ...x, ...c } : x)));
+  const codeLink = useCodeLink(currentCode, codeOnScreen);
 
   return (
     <div className="diagram-editor">
@@ -769,7 +806,10 @@ function DiagramEditor({
                   </option>
                 ))}
               </select>
-              <button onClick={() => update(currentCode())}>Link to code on screen</button>
+              <button disabled={!codeOnScreen} aria-describedby={codeLink.hintId} onClick={() => codeLink.link(update)}>
+                Link to code on screen
+              </button>
+              {codeLink.hint}
               {step.filePath && (
                 <span className="muted small">
                   {step.filePath}

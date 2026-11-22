@@ -166,8 +166,8 @@ test("leaving the media tab mid-recording stops the capture and uploads nothing"
   await expect.poll(async () => (await capture(page)).live).toBe(2);
   await page.waitForTimeout(1500);
 
-  await c.step(page, "Switch to the Overview tab while recording");
-  await page.locator("aside.side .tabs").getByText(/^Overview/).click();
+  await c.step(page, "Switch to the Details tab while recording");
+  await page.locator("aside.side .tabs").getByText(/^Details/).click();
   // Nothing keeps sharing the screen or microphone once the recorder is gone.
   await expect.poll(async () => (await capture(page)).live).toBe(0);
   await page.waitForTimeout(2000);
@@ -182,7 +182,7 @@ test("leaving the media tab mid-recording stops the capture and uploads nothing"
   await c.step(page, "The same holds when the picker is still open as the tab is left");
   await setCapture(page, { delay: 1500 });
   await page.getByRole("button", { name: "Record", exact: true }).click();
-  await page.locator("aside.side .tabs").getByText(/^Overview/).click();
+  await page.locator("aside.side .tabs").getByText(/^Details/).click();
   // The share granted after the panel closed is stopped at once, before anything else is asked for.
   await expect.poll(async () => (await capture(page)).tracks, { timeout: 5_000 }).toBe(3);
   await expect.poll(async () => (await capture(page)).live).toBe(0);

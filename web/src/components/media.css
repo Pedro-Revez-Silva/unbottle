@@ -30,3 +30,4 @@
 @media (prefers-reduced-motion: reduce) {
   .unbottle-new, .unbottle-fade { animation: none; }
 }
+.code-link-hint { margin: 0; }

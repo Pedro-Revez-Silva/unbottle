@@ -95,20 +95,27 @@ test("the side panel is a tablist that opens on what the PR has and counts draft
   // No media and no comments: the author lands on Media, where media is added...
   await expect(page.getByRole("tab", { name: /^Media/ })).toHaveAttribute("aria-selected", "true");
   await page.close();
-  // ...and a reviewer on the overview, not an empty media tab.
   page = await (await browser.newContext()).newPage();
   await app.signIn(page, "reviewer");
   await page.goto(`${app.url}/prs/${pr.id}`);
   await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
   const tablist = page.getByRole("tablist", { name: "Side panel" });
-  await expect(tablist.getByRole("tab")).toHaveCount(3);
-  await expect(page.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("tabpanel")).toContainText("Description");
+  await expect(tablist.getByRole("tab")).toHaveText(["Media", "Details", "Conversation"]);
+  const conversation = page.getByRole("tab", { name: /^Conversation/ });
+  await expect(conversation).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel")).toContainText("No comments yet");
+
+  const details = page.getByRole("tab", { name: "Details", exact: true });
+  await details.click();
+  await expect(page.getByRole("tabpanel").locator(".commits li")).toHaveText([/Change greeting and add a test/]);
+  await expect(page.getByRole("tabpanel")).toContainText("Commits (1)");
+  await expect(page.getByRole("tabpanel")).not.toContainText("Review the greeting and its test.");
+  await expect(page.getByRole("tabpanel").getByRole("textbox")).toHaveCount(0);
+  await expect(page.locator(".diff-pane").getByRole("region", { name: "Overview" })).toContainText("Review the greeting and its test.");
 
   // Arrow keys move between tabs and select them.
-  await page.getByRole("tab", { name: "Overview" }).focus();
+  await details.focus();
   await page.keyboard.press("ArrowRight");
-  const conversation = page.getByRole("tab", { name: /^Conversation/ });
   await expect(conversation).toBeFocused();
   await expect(conversation).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Home");
@@ -126,6 +133,17 @@ test("the side panel is a tablist that opens on what the PR has and counts draft
   await expect(page.locator(".review-bar .badge")).toHaveText("1");
   await expect(page.locator(".conversation .conv-item")).toHaveCount(1);
   await shot(page, "04-conversation-draft-count");
+
+  await page.reload();
+  await expect(conversation).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab", { name: /^Media/ }).click();
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "greeting.png", mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1VIAAAAASUVORK5CYII=", "base64"),
+  });
+  await expect(page.getByRole("img", { name: "greeting", exact: true })).toHaveJSProperty("naturalWidth", 1);
+  await page.reload();
+  await expect(page.getByRole("tab", { name: /^Media/ })).toHaveAttribute("aria-selected", "true");
 });
 
 test("review popover is a labelled dialog under its button and Escape returns focus", async ({ app, page }) => {
@@ -328,10 +346,10 @@ test("without GitHub linking the inbox, panel and new-PR page offer only working
     await page.locator(".review-bar").getByRole("button", { name: /^Merge/ }).click();
     await expect(page.getByRole("dialog", { name: "Merge into main" })).toContainText("Merges exactly");
     await page.keyboard.press("Escape");
-    await page.getByRole("tab", { name: "Overview" }).click();
-    await page.locator(".overview").getByRole("button", { name: "Edit", exact: true }).click();
-    await page.locator(".overview").getByRole("textbox", { name: "Title" }).fill("Add a subtitle to the notes page");
-    await page.locator(".overview").getByRole("button", { name: "Save", exact: true }).click();
+    const overview = page.getByRole("region", { name: "Overview" });
+    await overview.getByRole("button", { name: "Edit title and description" }).click();
+    await overview.getByRole("textbox", { name: "Title" }).fill("Add a subtitle to the notes page");
+    await overview.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Add a subtitle to the notes page", exact: true })).toBeVisible();
     expect(errors).toEqual([]);
     succeeded = true;
@@ -359,11 +377,11 @@ test("walkthrough proposals preview, refuse with a message, and accept or open i
   const banner = outline.locator(".proposal-banner");
   await expect(banner).toContainText("@reviewer proposed a walkthrough");
   await banner.getByRole("button", { name: "Preview" }).click();
-  await expect(outline.locator(".outline-section").first()).toContainText("Start from the test");
+  await expect(outline.locator(".outline-section").nth(1)).toContainText("Start from the test");
   await expect(banner).toContainText("Previewing");
   await shot(page, "14-proposal-preview");
   await banner.getByRole("button", { name: "Exit preview" }).click();
-  await expect(outline.locator(".outline-section").first()).not.toContainText("Start from the test");
+  await expect(outline.locator(".outline-section").nth(1)).not.toContainText("Start from the test");
 
   // A refused dismissal says why and leaves the proposal in place.
   await page.route(`**/api/prs/${pr.id}/walkthrough/proposals/*`, (route) =>
@@ -383,7 +401,7 @@ test("walkthrough proposals preview, refuse with a message, and accept or open i
   await page.locator(".wt-editor").getByRole("button", { name: "Cancel" }).click();
   await banner.getByRole("button", { name: "Accept" }).click();
   await expect(outline.locator(".proposal-banner")).toHaveCount(0);
-  await expect(outline.locator(".outline-section").first()).toContainText("Behaviour first");
+  await expect(outline.locator(".outline-section").nth(1)).toContainText("Behaviour first");
 
   // The author of a proposal withdraws it rather than dismissing it.
   await propose("Another order");
@@ -431,19 +449,19 @@ test("loading, diff failure, a failed comment and a failed overview save keep th
   await page.getByRole("button", { name: "Comment now" }).click();
   await expect(page.locator(".thread")).toContainText("Keep this text.");
 
-  // The overview editor needs a title and reports a failed save without losing the edit.
-  await page.getByRole("tab", { name: "Overview" }).click();
-  await page.locator(".overview").getByRole("button", { name: "Edit" }).click();
-  const title = page.locator(".overview").getByRole("textbox", { name: "Title" });
+  const overview = page.getByRole("region", { name: "Overview" });
+  await overview.getByRole("button", { name: "Edit title and description" }).click();
+  const title = overview.getByRole("textbox", { name: "Title" });
   await title.fill("");
-  await expect(page.locator(".overview").getByRole("button", { name: "Save" })).toBeDisabled();
+  await expect(overview.getByRole("button", { name: "Save" })).toBeDisabled();
   await title.fill("A clearer greeting, edited");
   await page.route(`**/api/prs/${pr.id}`, (route) =>
     route.request().method() === "PATCH" ? route.fulfill({ status: 409, contentType: "application/json", body: '{"error":"changed on GitHub meanwhile"}' }) : route.fallback(),
   );
-  await page.locator(".overview").getByRole("button", { name: "Save" }).click();
-  await expect(page.locator(".overview").getByRole("alert")).toContainText("changed on GitHub meanwhile");
+  await overview.getByRole("button", { name: "Save" }).click();
+  await expect(overview.getByRole("alert")).toHaveText("Couldn't save: changed on GitHub meanwhile");
   await expect(title).toHaveValue("A clearer greeting, edited");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("A clearer greeting");
 });
 
 test("popovers and pickers in the PR header close on Escape and return focus", async ({ app, page }) => {
@@ -475,8 +493,7 @@ test("popovers and pickers in the PR header close on Escape and return focus", a
   await page.locator(".diff-pane").click({ position: { x: 5, y: 5 } });
   await expect(page.getByRole("dialog", { name: "GitHub sync" })).toBeHidden();
 
-  // The reviewer picker in the overview.
-  await page.getByRole("tab", { name: "Overview" }).click();
+  await page.getByRole("tab", { name: "Details" }).click();
   const add = page.getByRole("button", { name: "Add reviewers" });
   await add.click();
   await expect(page.getByRole("textbox", { name: "Find reviewers" })).toBeFocused();
@@ -618,9 +635,9 @@ test("a read-only reviewer gets review controls only, and the server still refus
   await mine.getByRole("button", { name: "Resolve" }).click();
   await expect.poll(async () => ((await app.api(reader, "GET", `${base}/comments`)) as { id: number; resolved: boolean }[]).find((c) => c.id === own.id)?.resolved).toBe(true);
 
-  // Overview: description and metadata are read-only.
-  await reader.getByRole("tab", { name: "Overview" }).click();
-  await expect(reader.locator(".overview").getByRole("button", { name: "Edit" })).toHaveCount(0);
+  await expect(reader.getByRole("region", { name: "Overview" })).toContainText("Review the greeting and its test.");
+  await expect(reader.getByRole("region", { name: "Overview" }).getByRole("button")).toHaveCount(0);
+  await reader.getByRole("tab", { name: "Details" }).click();
   await expect(reader.locator(".meta-panel").getByRole("button", { name: /^Add / })).toHaveCount(0);
   await expect(reader.locator(".meta-panel").getByRole("button", { name: /draft|Ready for review/ })).toHaveCount(0);
   await shot(reader, "18-read-only-reviewer-overview");
@@ -640,4 +657,92 @@ test("a read-only reviewer gets review controls only, and the server still refus
   const authorView = page.locator(".conversation .conv-item").filter({ hasText: "Reader's own question." });
   await expect(authorView.getByRole("button", { name: "Unresolve" })).toBeVisible();
   await expect(page.locator(".conversation").getByRole("button", { name: "Commit suggestion", exact: true })).toBeVisible();
+});
+
+test("an unsaved description survives a failed reload of the PR, and a comparison closes the open comment box", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  const card = page.getByRole("region", { name: "Overview" });
+  await card.getByRole("button", { name: "Edit title and description" }).click();
+  await card.getByRole("textbox", { name: "Description (Markdown)" }).fill("A draft that must survive.");
+  await page.route(`**/api/prs/${pr.id}`, (route) =>
+    route.request().method() === "GET" ? route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"database is busy"}' }) : route.fallback(),
+  );
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByRole("heading", { name: "Couldn't load this pull request" })).toBeVisible({ timeout: 15_000 });
+  await page.unroute(`**/api/prs/${pr.id}`);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(card.getByRole("textbox", { name: "Description (Markdown)" })).toHaveValue("A draft that must survive.");
+  await card.getByRole("button", { name: "Cancel" }).click();
+
+  const source = app.git("rev-parse", "--show-toplevel");
+  app.git("checkout", "-q", "feature/greeting");
+  writeFileSync(resolve(source, "notes.txt"), "a second push\n");
+  app.git("add", ".");
+  app.git("-c", "commit.gpgsign=false", "commit", "-qm", "Second push");
+  await page.getByRole("button", { name: "Refresh" }).click();
+  const compare = page.getByRole("combobox", { name: "Compare against an earlier push" });
+  await expect(compare.locator("option")).toHaveCount(2);
+  await page.locator(".line.add").filter({ hasText: "Hello from Unbottle" }).locator(".ln").last().click();
+  await page.getByRole("textbox", { name: "Comment", exact: true }).fill("Unsent thought on the greeting.");
+  await page.locator(".diff-scroll").evaluate((e) => e.scrollTo(0, e.scrollHeight));
+  await expect(card.getByRole("heading", { name: "Overview" })).not.toBeInViewport();
+  await compare.selectOption({ index: 1 });
+  await expect(page.locator(".since-banner")).toBeVisible();
+  await expect(page.locator(".diff-pane")).toContainText("a second push");
+  await expect(page.locator(".diff-scroll .composer")).toHaveCount(0);
+  await expect(card.getByRole("heading", { name: "Overview" })).toBeInViewport();
+  await expect(page.locator(".diff-scroll")).toHaveJSProperty("scrollTop", 0);
+  await page.locator(".since-banner").getByRole("link", { name: "Show all changes" }).click();
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  await expect(page.locator(".diff-scroll .composer")).toHaveCount(0);
+  await page.locator(".line.add").filter({ hasText: "Hello from Unbottle" }).locator(".ln").last().click();
+  await expect(page.getByRole("textbox", { name: "Comment", exact: true })).toHaveValue("Unsent thought on the greeting.");
+  expect(((await app.api(page, "GET", `/api/prs/${pr.id}/comments`)) as unknown[]).length).toBe(0);
+});
+
+test("a save that finishes after the editor was reopened keeps the newer draft, and losing write access closes the editor", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  const card = page.getByRole("region", { name: "Overview" });
+  const body = card.getByRole("textbox", { name: "Description (Markdown)" });
+  await card.getByRole("button", { name: "Edit title and description" }).click();
+  await body.fill("The first draft, submitted.");
+  let releaseSave!: () => void;
+  const saveHeld = new Promise<void>((r) => (releaseSave = r));
+  await page.route(`**/api/prs/${pr.id}`, async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    await saveHeld;
+    await route.fallback();
+  });
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(card.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await card.getByRole("button", { name: "Cancel" }).click();
+  await card.getByRole("button", { name: "Edit title and description" }).click();
+  await body.fill("A second draft, still being written.");
+  releaseSave();
+  await expect.poll(async () => ((await app.api(page, "GET", `/api/prs/${pr.id}`)) as { body: string }).body).toBe("The first draft, submitted.");
+  await expect(card.locator(".md")).toHaveCount(0);
+  await expect(body).toHaveValue("A second draft, still being written.");
+  await page.unroute(`**/api/prs/${pr.id}`);
+
+  await page.route(`**/api/prs/${pr.id}`, (route) =>
+    route.request().method() === "GET" ? route.fulfill({ status: 403, contentType: "application/json", body: '{"error":"no access to this repository"}' }) : route.fallback(),
+  );
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByRole("heading", { name: "Couldn't load this pull request" })).toBeVisible({ timeout: 15_000 });
+  await page.unroute(`**/api/prs/${pr.id}`);
+  await page.route(`**/api/prs/${pr.id}`, async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), permission: "read" } });
+  });
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(card.locator(".md")).toHaveText("The first draft, submitted.");
+  await expect(card.getByRole("textbox")).toHaveCount(0);
+  await expect(card.getByRole("button")).toHaveCount(0);
 });

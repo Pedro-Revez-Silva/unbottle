@@ -193,6 +193,9 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .outline-section .count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .outline-list li.done .outline-section .title { color: var(--muted); text-decoration: line-through; }
 .outline-list li.done .outline-section .count { color: var(--add); }
+.outline-list > li.outline-overview { counter-increment: none; }
+.outline-overview .outline-section { grid-template-columns: minmax(0, 1fr); }
+.outline-overview .outline-section::before { content: none; }
 .outline-files { list-style: none; padding: 0 8px 6px 24px; margin: 0; font-size: 12px; }
 .outline-files li { display: flex; }
 .outline-files .link { text-align: left; overflow: hidden; text-overflow: ellipsis; max-width: 100%; padding: 1px 4px; }
@@ -209,7 +212,7 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .tabs button:hover:not(:disabled) { color: var(--fg); background: none; }
 .tabs button.active { color: var(--fg); border-bottom-color: var(--accent); }
 .tabs button.close { flex: none; width: 40px; font-size: 16px; }
-.overview, .conversation { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.commits-panel, .conversation { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .commits { padding-left: 16px; margin: 0; font-size: 13px; }
 .conv-item { border-bottom: 1px solid var(--border); padding-bottom: 8px; }
 .drawer-backdrop { display: none; }
@@ -244,6 +247,22 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .section-num { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; font-weight: 600; flex: none; }
 .section-row.done .section-num { background: var(--add); }
 .section-body { margin: 6px 0 0 34px; color: var(--fg); max-width: 80ch; }
+.overview-card { padding: 18px 16px 14px; background: linear-gradient(var(--bg2), var(--bg)); min-width: 0; }
+.overview-mark { background: var(--bg3); color: var(--fg); border: 1px solid var(--border); font-size: 13px; }
+.overview-text, .overview-form, .overview-empty, .overview-prompt, .overview-toggle { margin: 6px 0 0 34px; max-width: 80ch; }
+.overview-text { min-width: 0; }
+.overview-text.clamped { max-height: 33vh; overflow: clip; }
+.overview-text.fades { mask-image: linear-gradient(to bottom, #000 calc(100% - 3em), transparent); }
+.overview-text .md { overflow-wrap: anywhere; }
+.overview-text .md > :first-child { margin-top: 0; }
+.overview-text .md :is(pre, table) { max-width: 100%; overflow-x: auto; }
+.overview-text .md table { display: block; border-collapse: collapse; }
+.overview-text .md :is(th, td) { border: 1px solid var(--border); padding: 4px 8px; overflow-wrap: normal; }
+.overview-empty { font-size: 13px; }
+.overview-prompt { padding: 0; text-align: left; white-space: normal; justify-content: flex-start; }
+.overview-toggle { display: block; padding: 0; justify-content: flex-start; }
+.overview-form { display: flex; flex-direction: column; gap: 8px; }
+.overview-form .title-input { flex: none; }
 .file-row { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; background: var(--bg2); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); cursor: pointer; font-family: var(--mono); font-size: 12px; position: relative; white-space: nowrap; overflow: hidden; }
 .file-row:hover { background: var(--bg-hover); }
 .file-row.viewed .path { color: var(--muted); }
@@ -563,8 +582,6 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   .popover-anchor, .pr-meta .sync-wrap { position: static; }
   .pr-meta { position: relative; }
 }
-/* The smallest phones keep the account menu on screen: PR labels stay in the Overview tab
-   instead of pushing the menu onto its own row, and Settings moves to the account menu. */
 @media (max-width: 380px) {
   .pr-title-row .label-chip { display: none; }
   .pr-title-row { column-gap: 6px; }

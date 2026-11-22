@@ -341,6 +341,9 @@ test("touch screens get 24 px code lines with a visible comment button, and the 
     await expect.poll(noOverlap).toBe(true);
   }
   await scroller.evaluate((e) => e.scrollTo(0, e.scrollHeight));
+  const lastSection = page.locator(".diff-scroll .section-row").last();
+  await expect(lastSection).toBeInViewport();
+  await scroller.evaluate((e, section) => e.scrollBy(0, section!.getBoundingClientRect().top - e.getBoundingClientRect().bottom + 10), await lastSection.elementHandle());
   await expect(page.locator(".diff-scroll .line").filter({ hasText: "var line299 = 299" })).toBeInViewport();
   await expect.poll(noOverlap).toBe(true);
   await shot(page, "touch-lines");
@@ -460,4 +463,44 @@ test("a long PR title shows two lines on a phone and all of it under Details", a
     await page.getByRole("button", { name: "Fewer details" }).tap();
     await expect(page.getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "false");
   }
+});
+
+test("on a phone the description comes first, and its wide table and long code line scroll inside their own boxes", async ({ app, browser }) => {
+  const author = await phone(browser, app, 390, 844);
+  const pr = (await app.api(author, "POST", "/api/prs", {
+    repo: "project", title: "A clearer greeting", baseRef: "main", headRef: "feature/greeting", publish: false,
+    body: [
+      "Callers saw an empty greeting.",
+      "",
+      "| Caller | Before | After | Retries | Timeout | Owner | Notes |",
+      "| --- | --- | --- | --- | --- | --- | --- |",
+      "| checkout-service | empty-greeting | hello-from-unbottle | three-attempts | thirty-seconds | payments-team | verified-in-staging |",
+      "",
+      "```go",
+      longLine,
+      "```",
+    ].join("\n"),
+  })) as { id: number };
+  await author.goto(`${app.url}/prs/${pr.id}`);
+  const card = author.getByRole("region", { name: "Overview" });
+  await expect(card).toContainText("Callers saw an empty greeting.");
+  await expect(card.getByRole("heading", { name: "Overview" })).toBeInViewport();
+  await expect(author.getByRole("navigation", { name: "Walkthrough" })).toBeHidden();
+  await expect(author.locator("aside.side")).toBeHidden();
+  const table = card.locator("table");
+  const code = card.locator("pre");
+  await expect(table).toBeVisible();
+  for (const box of [table, code]) {
+    expect(await box.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true);
+    const bounds = (await box.boundingBox())!;
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
+    await box.scrollIntoViewIfNeeded();
+    await author.mouse.move(bounds.x + bounds.width / 2, (await box.boundingBox())!.y + 10);
+    await author.mouse.wheel(160, 0);
+    await expect.poll(() => box.evaluate((e) => e.scrollLeft)).toBeGreaterThan(0);
+  }
+  expect(await card.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+  expect(await author.locator(".diff-scroll").evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+  await expectNoZoomOut(author, 390);
+  await shot(author, "description-first");
 });

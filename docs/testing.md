@@ -240,6 +240,12 @@ and production frontend. It exercises:
 - diff reading: keyboard file/hunk navigation with the pinned file header and
   outline position, the shortcuts dialog, a remembered side-panel choice, line
   wrapping with correct virtual row sizes, and rollback of a failed viewed save;
+- the description first: a reviewer arriving on desktop and at 390 px sees the
+  Overview card above section 1; the outline's Overview entry and `n`/`p` reach
+  it; a long description is clamped, expands and collapses, and its hidden part
+  takes no focus; an empty description prompts an editor and tells a reader;
+  the diff arriving mid-edit leaves the editor's focus, caret and text alone,
+  and refreshing to a new head drops context expanded for the old one;
 - narrow (phone-width) layout with walkthrough and side-panel drawers;
 - outage status and its sync panel stay within a 390 px viewport, including the
   longer pending-delivery and stale-GitHub messages;
@@ -372,10 +378,15 @@ required checks are repository settings and are not changed by this workflow.
 
 `polish.spec.ts` checks long-line expansion and suggestion wrapping, responsive
 headers/forms, provider-aware empty states, a GitHub repository picker, accessible
-tabs/popover focus, proposals, comparison filters and recoverable save/load errors.
+tabs/popover focus, the side panel's opening tab for each case (media, conversation,
+author without media), proposals, comparison filters and recoverable save/load errors,
+including a failed title and description save from the Overview card, an unsaved
+description surviving a failed PR reload, a late save keeping a newer draft, lost
+write access closing the editor, and a comparison closing the open comment box.
 `media-polish.spec.ts` covers multiple uploads, rejection/retry, comparisons,
 diagrams (including invalid Mermaid), video chapters, walkthrough assignment by
-menu/drag and the phone drawer. Evidence and demonstrations use synthetic data.
+menu/drag, the phone drawer, and diagram steps that link only to code on screen at
+the click, never to a comment thread or a row that only grazes the edge. Evidence and demonstrations use synthetic data.
 
 `recording.spec.ts` uses a canvas screen and oscillator microphone with Chromium's
 real recorder: start/stop/upload/reload, ended share, leaving mid-recording, late
@@ -383,11 +394,13 @@ picker resolution, duplicate starts, permission errors and unsupported browsers.
 It also checks benign HTML report interaction in the existing opaque sandbox.
 Real OS pickers/devices and Firefox/Safari codecs remain live-browser checks.
 
-`mobile.spec.ts` adds nine phone/foldable regressions: on-screen popovers,
+`mobile.spec.ts` adds ten phone/foldable regressions: on-screen popovers,
 compact portrait/landscape headers, drawer focus, drafts surviving virtualized
 row unmounts while staying scoped to one PR and viewer, touch targets and line
 height alignment, outage notices, the suggestion batch bar, chapter editors and
-long-title expansion through Details without losing portrait reading space.
+long-title expansion through Details without losing portrait reading space, and
+the description card first under the header with its wide tables and code
+scrolling inside their own boxes.
 Coarse pointers get visible comment controls and 24 px code rows; fine pointers
 keep the 20 px desktop rows. Failed sends preserve text; Cancel, successful sends
 and lost access clear it. Unsent text is held only in the current PR page's memory.
@@ -411,7 +424,8 @@ Its simulated responses are named in the tests: picker Add success and a branch
 update acknowledgement do not establish a real clone or branch update. Basic
 registration/private fetching is covered independently by the Go proxy tests.
 
-`functional.spec.ts` verifies token creation/use/revocation; PR title, description,
+`functional.spec.ts` verifies token creation/use/revocation; PR title and description
+edited from the Overview card,
 labels, assignees and draft persistence; inline edits/replies/resolution/deletion;
 stack navigation; auto-merge toggles and explicit head-pinned merge. It asserts
 saved/server/provider effects, not only that a click succeeds. The merge fixture

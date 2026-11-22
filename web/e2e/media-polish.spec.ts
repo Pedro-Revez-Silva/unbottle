@@ -387,3 +387,104 @@ test("media panel works in the phone drawer", async ({ app, page }, info) => {
   await expect(mermaidLeftovers(page)).toHaveCount(0);
   await c.hold(page);
 });
+
+test("a diagram step links only to code drawn on screen at the click, and says what to do when there is none", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  await app.api(page, "PATCH", `/api/prs/${pr.id}`, { body: Array.from({ length: 60 }, (_, i) => `Reason ${i + 1} for the change.`).join("\n\n") });
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await openMedia(page);
+  await page.getByRole("button", { name: "New diagram", exact: true }).click();
+  const editor = page.locator(".diagram-editor");
+  await editor.getByRole("textbox", { name: "Diagram title" }).fill("Greeting flow");
+  const link = editor.getByRole("button", { name: "Link to code on screen" });
+  const section = editor.getByRole("combobox", { name: "Section for this step" });
+  const hint = editor.getByText("No code on screen: scroll the diff to the code you want to link.");
+  await expect(page.locator(".diff-scroll .file-row").first()).toBeInViewport();
+  await expect(link).toBeEnabled();
+  await expect(hint).toHaveCount(0);
+
+  const atClick = await page.evaluate(async () => {
+    const button = (name: string) => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)!;
+    button("Show full description").click();
+    await new Promise((r) => setTimeout(r, 0));
+    const expanded = !!button("Collapse description");
+    const linkEnabled = !button("Link to code on screen").disabled;
+    button("Link to code on screen").click();
+    return { expanded, linkEnabled };
+  });
+  expect(atClick).toEqual({ expanded: true, linkEnabled: true });
+  await expect(page.locator(".diff-scroll .file-row").first()).not.toBeInViewport();
+  await expect(section).toHaveValue("");
+  await expect(hint).toBeVisible();
+  await expect(link).toBeDisabled();
+  await expect(link).toHaveAccessibleDescription("No code on screen: scroll the diff to the code you want to link.");
+
+  const firstSection = page.locator(".section-row").first();
+  const scroller = page.locator(".diff-scroll");
+  await firstSection.scrollIntoViewIfNeeded();
+  await scroller.evaluate((e, row) => e.scrollBy(0, row!.getBoundingClientRect().top - e.getBoundingClientRect().bottom + 20), await firstSection.elementHandle());
+  await expect(firstSection).toBeInViewport();
+  await expect(page.locator(".diff-scroll .file-row").first()).not.toBeInViewport();
+  await expect(link).toBeDisabled();
+
+  await scroller.evaluate((e, row) => e.scrollBy(0, row!.getBoundingClientRect().top - e.getBoundingClientRect().top), await firstSection.elementHandle());
+  await expect(link).toBeEnabled();
+  await expect(hint).toHaveCount(0);
+  await link.click();
+  await expect(section).toHaveValue("auto:core");
+  await expect(editor.getByText("greeting.go", { exact: true })).toBeVisible();
+  await editor.getByRole("button", { name: "Save diagram", exact: true }).click();
+  await expect(editor).toBeHidden();
+  const media = (await app.api(page, "GET", `/api/prs/${pr.id}/media`)) as { title: string; diagram?: { steps: { sectionKey?: string; filePath?: string }[] } }[];
+  expect(media.find((m) => m.title === "Greeting flow")?.diagram?.steps[0]).toMatchObject({ sectionKey: "auto:core", filePath: "greeting.go" });
+
+  app.git("checkout", "-q", "feature/greeting");
+  app.git("-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "Empty push");
+  await page.getByRole("button", { name: "Refresh" }).click();
+  const compare = page.getByRole("combobox", { name: "Compare against an earlier push" });
+  await expect(compare.locator("option")).toHaveCount(2);
+  await compare.selectOption({ index: 1 });
+  await expect(page.locator(".diff-pane")).toContainText("No changes in this range.");
+  await openMedia(page);
+  await page.getByRole("button", { name: "New diagram", exact: true }).click();
+  await expect(editor.getByRole("button", { name: "Link to code on screen" })).toBeDisabled();
+  await expect(editor.getByText("No code on screen: scroll the diff to the code you want to link.")).toBeVisible();
+});
+
+test("Link to code on screen ignores comment threads and code that only grazes the edge of the diff", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  const longComment = Array.from({ length: 80 }, (_, i) => `Line ${i + 1} of a long review comment.`).join("\n\n");
+  await app.api(page, "POST", `/api/prs/${pr.id}/comments`, { body: longComment, filePath: "greeting.go", line: 4, side: "RIGHT" });
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".diff-scroll .thread")).toContainText("Line 80 of a long review comment.");
+  await openMedia(page);
+  await page.getByRole("button", { name: "New diagram", exact: true }).click();
+  const editor = page.locator(".diagram-editor");
+  const link = editor.getByRole("button", { name: "Link to code on screen" });
+  const scroller = page.locator(".diff-scroll");
+  const thread = page.locator(".diff-scroll .vrow").filter({ has: page.locator(".thread") });
+
+  await scroller.evaluate((e, row) => e.scrollBy(0, row!.getBoundingClientRect().top - e.getBoundingClientRect().top + 200), await thread.elementHandle());
+  const codeInView = await scroller.evaluate((e) => {
+    const view = e.getBoundingClientRect();
+    return [...e.querySelectorAll(".vrow")].some((r) => {
+      const b = r.getBoundingClientRect();
+      return !r.querySelector(".thread") && b.bottom > view.top + 34 && b.top < view.bottom;
+    });
+  });
+  expect(codeInView).toBe(false);
+  await expect(link).toBeDisabled();
+  await expect(editor.getByText("No code on screen: scroll the diff to the code you want to link.")).toBeVisible();
+
+  const tests = page.locator(".section-row").filter({ hasText: "Tests" });
+  await tests.scrollIntoViewIfNeeded();
+  const testsRow = await tests.elementHandle();
+  await scroller.evaluate((e, row) => e.scrollBy(0, row!.getBoundingClientRect().top - e.getBoundingClientRect().top - 1), testsRow);
+  await expect.poll(() => scroller.evaluate((e, row) => Math.round(row!.getBoundingClientRect().top - e.getBoundingClientRect().top), testsRow)).toBe(1);
+  await expect(link).toBeEnabled();
+  await link.click();
+  await expect(editor.getByRole("combobox", { name: "Section for this step" })).toHaveValue("auto:tests");
+  await expect(editor.getByText("greeting_test.go", { exact: true })).toBeVisible();
+});

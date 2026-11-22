@@ -22,18 +22,22 @@ test("Settings creates a usable API token and revokes it", async ({ app, page })
   await page.screenshot({ path: test.info().outputPath("settings-after-revoke.png"), fullPage: true });
 });
 
-test("overview and review metadata persist locally and reach GitHub", async ({ app, page }) => {
+test("title, description and review metadata persist locally and reach GitHub", async ({ app, page }) => {
   await app.signIn(page);
   const pr = await app.createPR(page);
   await page.goto(`${app.url}/prs/${pr.id}`);
-  await page.getByRole("tab", { name: "Overview", exact: true }).click();
-  const overview = page.locator(".overview");
-  await overview.getByRole("button", { name: "Edit", exact: true }).click();
+  const overview = page.getByRole("region", { name: "Overview" });
+  await overview.getByRole("button", { name: "Edit title and description" }).click();
+  await expect(overview.getByLabel("Title", { exact: true })).toHaveValue("A clearer greeting");
+  await expect(overview.getByLabel("Description (Markdown)", { exact: true })).toHaveValue("Review the greeting and its test.");
   await overview.getByLabel("Title", { exact: true }).fill("A verified review workflow");
   await overview.getByLabel("Description (Markdown)", { exact: true }).fill("Updated **description** from the browser.");
   await overview.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("heading", { name: "A verified review workflow", exact: true })).toBeVisible();
+  await expect(overview.locator(".md")).toHaveText("Updated description from the browser.");
   await expect(overview.locator(".md strong")).toHaveText("description");
+  await expect(overview.getByRole("button", { name: "Edit title and description" })).toBeFocused();
+  await page.getByRole("tab", { name: "Details", exact: true }).click();
   await page.getByRole("button", { name: "Add labels", exact: true }).click();
   await page.getByRole("button", { name: "bug", exact: true }).click();
   await page.getByRole("button", { name: "Add assignees", exact: true }).click();
@@ -48,7 +52,9 @@ test("overview and review metadata persist locally and reach GitHub", async ({ a
     return { title: p.title, draft: p.draft, labels: p.labels, assignees: p.assignees };
   }).toMatchObject({ title: "A verified review workflow", draft: true, labels: [{ name: "bug" }], assignees: [{ login: "reviewer" }] });
   await page.reload();
-  await page.getByRole("tab", { name: "Overview", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "A verified review workflow", exact: true })).toBeVisible();
+  await expect(overview.locator(".md strong")).toHaveText("description");
+  await page.getByRole("tab", { name: "Details", exact: true }).click();
   await expect(page.getByRole("button", { name: "Ready for review", exact: true })).toBeVisible();
   await expect(page.locator(".meta-panel")).toContainText("bug");
   await page.screenshot({ path: test.info().outputPath("overview-and-metadata.png"), fullPage: true });

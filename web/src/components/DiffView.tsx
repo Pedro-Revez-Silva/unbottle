@@ -1,4 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { flushSync } from "react-dom";
 import { forwardRef, memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, owns, type Annotation, type Comment, type DiffManifest, type FileDiff, type Hunk, type Line, type MoveRef, type Section } from "../lib/api";
 import { useHighlight, type Token } from "../lib/highlight";
@@ -26,6 +27,7 @@ export type DiffViewHandle = {
   next: (kind: "hunk" | "section" | "file", dir: 1 | -1) => void;
   toggleViewedCurrent: () => void;
   toggleWrap: () => void;
+  codeOnScreen: () => { sectionKey: string; filePath: string } | undefined;
 };
 
 type Props = {
@@ -52,6 +54,10 @@ type Props = {
   readOnly?: boolean;
   toolbarStart?: ReactNode;
   toolbarEnd?: ReactNode;
+  lead?: ReactNode;
+  diffKey?: string;
+  onReadingLead?: (reading: boolean) => void;
+  onCodeOnScreen?: (visible: boolean) => void;
 };
 
 // Fixed row heights, mirrored in styles.css (.line, .file-row, .hunk-row). Rows with these
@@ -63,6 +69,8 @@ const FILE_H = 34;
 const HUNK_H = 26;
 
 type FileRowT = Extract<Row, { t: "file" }>;
+type CodeRow = Extract<Row, { t: "file" | "hunk" | "line" | "ctx" | "binary" }>;
+const isCodeRow = (r: Row): r is CodeRow => r.t === "file" || r.t === "hunk" || r.t === "line" || r.t === "ctx" || r.t === "binary";
 type HunkRowT = Extract<Row, { t: "hunk" }>;
 
 export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, ref) {
@@ -80,7 +88,34 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   // probe line, so rows keep their fixed heights and nothing is measured per line.
   const [cols, setCols] = useState(0);
   const [openLines, setOpenLines] = useState<Set<string>>(() => new Set());
+  const [shownDiff, setShownDiff] = useState(p.diffKey);
+  if (shownDiff !== p.diffKey) {
+    setShownDiff(p.diffKey);
+    setCollapsedFiles(new Set());
+    setExpandedGenerated(new Set());
+    setComposer(null);
+    setExtraCtx(new Map());
+    setHighlightLine(null);
+    setOpenLines(new Set());
+  }
+  const currentDiff = useRef(p.diffKey);
+  currentDiff.current = p.diffKey;
+  useLayoutEffect(() => {
+    parentRef.current?.scrollTo(0, 0);
+  }, [p.diffKey]);
   const probeRef = useRef<HTMLDivElement>(null);
+  const leadRef = useRef<HTMLDivElement>(null);
+  const [leadHeight, setLeadHeight] = useState(0);
+  const [roomAfterLastSection, setRoomAfterLastSection] = useState(0);
+  useLayoutEffect(() => {
+    const el = leadRef.current;
+    if (!el) return setLeadHeight(0);
+    const measure = () => setLeadHeight(el.offsetHeight);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [!!p.lead]);
   useEffect(() => {
     const el = probeRef.current;
     if (!el) return;
@@ -97,6 +132,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   }, []);
 
   const files = useMemo(() => new Map(p.manifest.files.map((f) => [f.path, f])), [p.manifest]);
+  const hasFiles = p.manifest.files.length > 0;
   const hunks = useMemo(() => {
     const m = new Map<string, { file: FileDiff; hunk: Hunk }>();
     for (const f of p.manifest.files) for (const h of f.hunks) m.set(h.id, { file: f, hunk: h });
@@ -188,7 +224,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
               if (!n) continue;
               const th = threads.get(`${hid}:${side}:${n}`);
               if (th) out.push({ t: "thread", key: `t:${hid}:${side}:${n}`, file: f, hunk: h, comments: th, sectionKey: s.key });
-              if (composer && composer.hunkId === hid && composer.line === n && composer.side === side)
+              if (composer && p.canComment && composer.hunkId === hid && composer.line === n && composer.side === side)
                 out.push({ t: "composer", key: `m:${hid}`, file: f, hunk: h, line: n, side, sectionKey: s.key });
             }
           }
@@ -196,7 +232,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       }
     });
     return out;
-  }, [p.sections, p.viewed, p.lines, p.readOnly, files, hunks, threads, annsByLine, composer, collapsedFiles, expandedGenerated, extraCtx, showViewed]);
+  }, [p.sections, p.viewed, p.lines, p.readOnly, p.canComment, files, hunks, threads, annsByLine, composer, collapsedFiles, expandedGenerated, extraCtx, showViewed]);
 
   const lineH = useMediaQuery("(pointer: coarse)") ? LINE_H_COARSE : LINE_H;
   const v = useVirtualizer({
@@ -215,6 +251,16 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     },
     getItemKey: (i) => rows[i].key,
     overscan: 30,
+    scrollMargin: leadHeight,
+    paddingEnd: roomAfterLastSection,
+  });
+
+  useLayoutEffect(() => {
+    const lastSection = rows.map((r) => r.t).lastIndexOf("section");
+    const placed = v.measurementsCache;
+    const lastSectionHeight = lastSection >= 0 && placed.length ? placed[placed.length - 1].end - placed[lastSection].start : 0;
+    const room = lastSectionHeight ? Math.max(0, Math.round((v.scrollRect?.height ?? 0) - lastSectionHeight)) : 0;
+    if (room !== roomAfterLastSection) setRoomAfterLastSection(room);
   });
 
   // Wrapped lines have measured heights; drop them when going back to fixed-height lines,
@@ -229,6 +275,11 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   const offset = v.scrollOffset ?? 0;
   // The first row actually on screen (items include overscan above the viewport).
   const topIndex = (items.find((it) => it.end > offset + 1) ?? items[0])?.index ?? 0;
+  const readingLead = leadHeight > 0 && offset < leadHeight;
+  const reportReadingLead = useEvent((reading: boolean) => p.onReadingLead?.(reading));
+  useEffect(() => {
+    reportReadingLead(readingLead);
+  }, [readingLead, reportReadingLead]);
 
   // Load bodies for visible hunks plus the next few, so fast scrolling rarely shows placeholders.
   const { lines: loaded, requestLines } = p;
@@ -288,6 +339,11 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   // must not act on the offset from the previous render.
   const indexAt = (y: number) => v.getVirtualItemForOffset(y)?.index ?? 0;
   const liveOffset = () => parentRef.current?.scrollTop ?? offset;
+  const liveLeadHeight = () => {
+    const live = leadRef.current?.offsetHeight ?? 0;
+    if (live !== leadHeight) flushSync(() => setLeadHeight(live));
+    return live;
+  };
   const currentHunkIndex = () => {
     for (let i = indexAt(liveOffset() + 80); i >= 0; i--) if (rows[i]?.t === "hunk") return i;
     return -1;
@@ -342,14 +398,17 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   useImperativeHandle(ref, () => ({
     focus: doFocus,
     next: (kind, dir) => {
-      const start = kind === "hunk" ? currentHunkIndex() : indexAt(liveOffset() + 1);
+      const lead = liveLeadHeight();
+      const start = kind === "hunk" ? currentHunkIndex() : lead > 0 && liveOffset() < lead - 1 ? -1 : indexAt(liveOffset() + 1);
       for (let i = start + dir; i >= 0 && i < rows.length; i += dir) {
         if (rows[i].t === kind) {
           scrollToIndex(i);
           return;
         }
       }
+      if (kind === "section" && dir < 0 && lead > 0) v.scrollToOffset(0);
     },
+    codeOnScreen,
     toggleViewedCurrent: () => {
       const i = currentHunkIndex();
       if (i < 0) return;
@@ -364,8 +423,30 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
         }
       }
     },
-    toggleWrap: () => setWrap(!wrap),
+    toggleWrap: () => hasFiles && setWrap(!wrap),
   }));
+
+  const codeOnScreen = () => {
+    const scroller = parentRef.current;
+    if (!scroller) return undefined;
+    const view = scroller.getBoundingClientRect();
+    const pinned = scroller.parentElement?.querySelector(".sticky-file")?.getBoundingClientRect();
+    const top = Math.max(view.top, pinned?.bottom ?? view.top);
+    let first: { top: number; row: CodeRow } | undefined;
+    for (const el of scroller.querySelectorAll<HTMLElement>(".vrow[data-index]")) {
+      const row = rows[Number(el.dataset.index)];
+      if (!row || !isCodeRow(row) || el.querySelector(".line.placeholder")) continue;
+      const box = el.getBoundingClientRect();
+      const shown = Math.min(box.bottom, view.bottom) - Math.max(box.top, top);
+      if (shown < box.height / 2) continue;
+      if (!first || box.top < first.top) first = { top: box.top, row };
+    }
+    return first && { sectionKey: first.row.sectionKey, filePath: first.row.file.path };
+  };
+  const reportCodeOnScreen = useEvent(() => p.onCodeOnScreen?.(!!codeOnScreen()));
+  useEffect(() => {
+    reportCodeOnScreen();
+  });
 
   // Stable handlers for the memoized rows; they read the latest state when called.
   const onViewed = useEvent((ids: string[], val: boolean) => p.onViewed(ids, val));
@@ -400,7 +481,9 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     const end = (cur ? cur.start : h.newStart) - 1;
     if (end < 1) return;
     const start = Math.max(1, end - 19);
+    const requestedFor = p.diffKey;
     const res = await api.context(p.prId, p.headSha, file.path, start, end);
+    if (currentDiff.current !== requestedFor) return;
     setExtraCtx((m) => new Map(m).set(h.id, { start: res.start || start, lines: [...res.lines, ...(cur?.lines ?? [])] }));
   });
   const toggleFile = useEvent((r: FileRowT) => {
@@ -427,24 +510,28 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     <>
       <div className="diff-toolbar">
         {p.toolbarStart}
-        <span className="diff-stats">
-          {p.manifest.files.length} files · <span className="add">+{p.manifest.adds.toLocaleString()}</span> <span className="del">−{p.manifest.dels.toLocaleString()}</span>
-          <span className="lines"> · {p.manifest.lines.toLocaleString()} lines</span>
-        </span>
+        {hasFiles && (
+          <span className="diff-stats">
+            {p.manifest.files.length} files · <span className="add">+{p.manifest.adds.toLocaleString()}</span> <span className="del">−{p.manifest.dels.toLocaleString()}</span>
+            <span className="lines"> · {p.manifest.lines.toLocaleString()} lines</span>
+          </span>
+        )}
         <span className="spacer" />
-        <span className="diff-toggles">
-          {!p.readOnly && (
-            <label className="check">
-              <input type="checkbox" checked={showViewed} onChange={(e) => setShowViewed(e.target.checked)} /> Show viewed
+        {hasFiles && (
+          <span className="diff-toggles">
+            {!p.readOnly && (
+              <label className="check">
+                <input type="checkbox" checked={showViewed} onChange={(e) => setShowViewed(e.target.checked)} /> Show viewed
+              </label>
+            )}
+            <label className="check" title="De-emphasise code moved without changes, so real changes stand out">
+              <input type="checkbox" checked={dimMoved} onChange={(e) => setDimMoved(e.target.checked)} /> Dim moved code
             </label>
-          )}
-          <label className="check" title="De-emphasise code moved without changes, so real changes stand out">
-            <input type="checkbox" checked={dimMoved} onChange={(e) => setDimMoved(e.target.checked)} /> Dim moved code
-          </label>
-          <label className="check" title="Wrap long lines instead of cutting them off (w)">
-            <input type="checkbox" checked={wrap} onChange={(e) => setWrap(e.target.checked)} /> Wrap lines
-          </label>
-        </span>
+            <label className="check" title="Wrap long lines instead of cutting them off (w)">
+              <input type="checkbox" checked={wrap} onChange={(e) => setWrap(e.target.checked)} /> Wrap lines
+            </label>
+          </span>
+        )}
         {p.toolbarEnd}
       </div>
       <div className="diff-viewport">
@@ -454,6 +541,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
         </div>
       )}
       <div className={`diff-scroll ${dimMoved ? "dim-moved" : ""} ${wrap ? "wrap-lines" : ""}`} ref={parentRef}>
+        {p.lead && <div ref={leadRef}>{p.lead}</div>}
         <div style={{ height: v.getTotalSize(), position: "relative" }}>
           <div className="line-probe" ref={probeRef} aria-hidden>
             <span className="ln" />
@@ -466,7 +554,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
           {items.map((it) => {
             const r = rows[it.index];
             return (
-              <div key={it.key} data-index={it.index} ref={variable(r) ? v.measureElement : undefined} className="vrow" style={{ transform: `translateY(${it.start}px)` }}>
+              <div key={it.key} data-index={it.index} ref={variable(r) ? v.measureElement : undefined} className="vrow" style={{ transform: `translateY(${it.start - leadHeight}px)` }}>
                 {r.t === "section" && <SectionRow r={r} />}
                 {r.t === "file" && <FileRow r={r} viewed={r.hunkIds.length > 0 && r.hunkIds.every((id) => p.viewed.has(id))} onToggle={toggleFile} onViewed={onViewed} readOnly={p.readOnly} />}
                 {r.t === "binary" && <div className="binary">{r.file.binary ? "Binary file" : r.file.status === "renamed" ? "Renamed without changes" : "No textual changes"}</div>}

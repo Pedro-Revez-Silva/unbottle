@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { ApiError, api, owns, type Proposal, type Range, type Section, type Walkthrough } from "../lib/api";
+import { ApiError, api, owns, type DiffManifest, type PR, type Proposal, type Range, type Section, type Walkthrough } from "../lib/api";
 import { useHunkLines } from "../lib/hunks";
 import { ago, short, useKey, useMediaQuery, useStoredFlag } from "../lib/util";
 import { markdown } from "../lib/markdown";
@@ -14,6 +14,7 @@ import { StackBar } from "../components/StackBar";
 import { CommentProvider, useCommentActions, useCommentCtx } from "../lib/comments";
 import { LabelChip, MetaPanel } from "../components/MetaPanel";
 import { GitHubNotice, PRSyncIndicator, SyncBadge } from "../components/SyncStatus";
+import { OverviewCard, useDescriptionDraft } from "../components/OverviewCard";
 
 export function PRPage({ id, since }: { id: number; since?: string }) {
   const qc = useQueryClient();
@@ -40,10 +41,11 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   // A proposal being previewed, or the one the current edit started from (dismissed on save).
   const [previewId, setPreviewId] = useState<number | null>(null);
   const [editingFrom, setEditingFrom] = useState<number | null>(null);
-  // The side panel opens on what the PR has: its media, else its conversation. With
-  // neither, authors get Media (where they add some) and everyone else the overview.
-  // Choosing a tab keeps that choice for this page.
   const [tabChoice, setTab] = useState<SideTab | null>(null);
+  const overviewRef = useRef<HTMLElement>(null);
+  const description = useDescriptionDraft(id);
+  const [readingOverview, setReadingOverview] = useState(true);
+  const [codeOnScreen, setCodeOnScreen] = useState(false);
   // Viewed writes not yet confirmed, newest per hunk. Confirmed writes land in the walkthrough cache.
   const [pendingViewed, setPendingViewed] = useState<Map<string, { seq: number; v: boolean }>>(() => new Map());
   const [viewedError, setViewedError] = useState<string | null>(null);
@@ -62,10 +64,13 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   // when another identity takes over or access to the PR ends, and Cancel and a successful
   // send discard their own entry.
   const unsent = useMemo(() => new Map<string, string>(), [me.data?.userId, me.data?.tenant?.slug]);
+  const clearDescriptionDraft = description.setDraft;
   const accessLost = pr.error instanceof ApiError && (pr.error.status === 403 || pr.error.status === 404);
   useEffect(() => {
-    if (accessLost) unsent.clear();
-  }, [accessLost, unsent]);
+    if (!accessLost) return;
+    unsent.clear();
+    clearDescriptionDraft(null);
+  }, [accessLost, unsent, clearDescriptionDraft]);
   // On narrow screens both panels are drawers over the diff: opening one from its button or
   // key moves focus into it, and closing it from the keyboard returns focus to that button.
   const outlineRef = useRef<HTMLElement>(null);
@@ -91,13 +96,9 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const tab: SideTab | undefined =
     tabChoice ??
     (media.data && comments.data && pr.data
-      ? media.data.length
+      ? media.data.length || (!published && owns(me.data?.userId ?? 0, pr.data.authorId))
         ? "media"
-        : published
-          ? "conversation"
-          : owns(me.data?.userId ?? 0, pr.data.authorId)
-            ? "media"
-            : "overview"
+        : "conversation"
       : undefined);
   const openTab = (t: SideTab) => {
     setTab(t);
@@ -259,10 +260,17 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const allHunks = sections.flatMap((s) => s.hunks.map((h) => h.hunkId));
   const viewedCount = allHunks.filter((h) => viewed.has(h)).length;
 
-  const currentCode = () => {
-    const sec = sections.find((s) => s.key === activeSection);
-    return { sectionKey: activeSection || undefined, filePath: activeFile ?? sec?.hunks[0]?.file };
-  };
+  const hasFiles = !!manifest.data && manifest.data.files.length > 0;
+  const diffError = manifest.error && (
+    <div className="diff-status" role="alert">
+      <span className="warn">Couldn't compute the diff: {manifest.error.message}</span>
+      <button onClick={() => manifest.refetch()} disabled={manifest.isFetching}>
+        Try again
+      </button>
+    </div>
+  );
+
+  const currentCode = () => diffRef.current?.codeOnScreen();
 
   const outlineToggle = (
     <button ref={outlineButton} className="ghost small outline-toggle" aria-expanded={outlineOpen} onClick={() => toggleOutline(!outlineOpen)}>
@@ -275,7 +283,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
       className="ghost small side-toggle"
       aria-pressed={sideOpen}
       onClick={() => toggleSide(!sideOpen)}
-      title={`${sideOpen ? "Hide" : "Show"} media, overview and conversation (s)`}
+      title={`${sideOpen ? "Hide" : "Show"} media, details and conversation (s)`}
     >
       {sideOpen ? "Hide panel" : `Panel${media.data?.length ? ` · ${media.data.length} media` : ""}`}
     </button>
@@ -288,6 +296,18 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   // also edit the PR, its walkthrough and metadata, and merge. The server enforces it.
   const canWrite = p.permission === "write" || p.permission === "admin";
   const fork = p.headRef.startsWith("refs/pull/");
+  const lead = (
+    <>
+      <OverviewCard ref={overviewRef} pr={p} canEdit={canWrite} description={description} />
+      {manifest.isLoading && (
+        <div className="diff-status" role="status">
+          <span className="spinner" /> Computing diff…
+        </div>
+      )}
+      {diffError}
+      {manifest.data && !hasFiles && <div className="empty">No changes in this range.</div>}
+    </>
+  );
   // Suggestions are committed to the PR branch on GitHub with the viewer's own account.
   const applyHint = !canWrite
     ? "Committing suggestions needs write access to the repository."
@@ -476,15 +496,29 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           ) : (
             <>
               <ol className="outline-list">
+                <li className={`outline-overview ${readingOverview ? "active" : ""}`}>
+                  <button
+                    className="outline-section"
+                    aria-current={readingOverview ? "location" : undefined}
+                    onClick={() => {
+                      overviewRef.current?.scrollIntoView({ block: "start" });
+                      overviewRef.current?.focus({ preventScroll: true });
+                      setOutlineOpen(false);
+                    }}
+                  >
+                    <span className="title">Overview</span>
+                  </button>
+                </li>
                 {sections.map((s) => {
                   const ids = s.hunks.map((h) => h.hunkId);
                   const done = ids.filter((h) => viewed.has(h)).length;
                   const files = [...new Set(s.hunks.map((h) => h.file))];
+                  const active = s.key === activeSection && !readingOverview;
                   return (
-                    <li key={s.key} className={`${s.key === activeSection ? "active" : ""} ${done === ids.length && ids.length ? "done" : ""}`}>
+                    <li key={s.key} className={`${active ? "active" : ""} ${done === ids.length && ids.length ? "done" : ""}`}>
                       <button
                         className="outline-section"
-                        aria-current={s.key === activeSection ? "location" : undefined}
+                        aria-current={active ? "location" : undefined}
                         onClick={() => {
                           setFocus({ sectionKey: s.key });
                           setOutlineOpen(false);
@@ -495,7 +529,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                           {done}/{ids.length}
                         </span>
                       </button>
-                      {s.key === activeSection && (
+                      {active && (
                         <ul className="outline-files">
                           {files.map((f) => (
                             <li key={f}>
@@ -535,72 +569,53 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
         </nav>
 
         <main className="diff-pane">
-          {!(manifest.data && manifest.data.files.length > 0) && (
-            <div className="diff-toolbar">
-              {outlineToggle}
-              <span className="spacer" />
-              {sideToggle}
-            </div>
-          )}
-          {manifest.isLoading && (
-            <div className="diff-status" role="status">
-              <span className="spinner" /> Computing diff…
-            </div>
-          )}
-          {manifest.error && (
-            <div className="diff-status" role="alert">
-              <span className="warn">Couldn't compute the diff: {manifest.error.message}</span>
-              <button onClick={() => manifest.refetch()} disabled={manifest.isFetching}>
-                Try again
-              </button>
-            </div>
-          )}
-          {manifest.data && manifest.data.files.length === 0 && <div className="empty">No changes in this range.</div>}
-          {manifest.data && manifest.data.files.length > 0 && (
-            <DiffView
-              ref={diffRef}
-              toolbarStart={outlineToggle}
-              toolbarEnd={sideToggle}
-              prId={id}
-              headSha={p.headSha}
-              baseSha={p.mergeBase}
-              manifest={manifest.data}
-              sections={sections}
-              lines={lines}
-              requestLines={request}
-              viewed={viewed}
-              onViewed={setViewed}
-              comments={comments.data ?? []}
-              onComment={async (c) => {
-                await addComment.mutateAsync(c);
-              }}
-              onReply={async (parentId, body) => {
-                await reply.mutateAsync({ parentId, body });
-              }}
-              onResolve={(cid, r) => resolve.mutate({ cid, r })}
-              onDeletePending={(cid) => delPending.mutate(cid)}
-              annotations={since ? [] : annotations}
-              me={myId}
-              focus={focus}
-              onActiveSection={(key, file) => {
-                setActiveSection(key);
-                setActiveFile(file);
-              }}
-              canComment={!since}
-              editing={
-                editing
-                  ? {
-                      sectionOptions: [...editing.map((s) => ({ key: s.key, title: s.title })), { key: "auto:unassigned", title: "Other changes" }],
-                      assign: (hid, key) =>
-                        setEditing(editing.map((s) => ({ ...s, hunks: s.key === key ? [...s.hunks.filter((h) => h !== hid), hid] : s.hunks.filter((h) => h !== hid) }))),
-                    }
-                  : undefined
-              }
-            />
-          )}
+          <DiffView
+            ref={diffRef}
+            lead={lead}
+            diffKey={`${head}:${rangeKey}`}
+            onReadingLead={setReadingOverview}
+            onCodeOnScreen={setCodeOnScreen}
+            toolbarStart={outlineToggle}
+            toolbarEnd={sideToggle}
+            prId={id}
+            headSha={p.headSha}
+            baseSha={p.mergeBase}
+            manifest={manifest.data ?? NO_DIFF}
+            sections={hasFiles ? sections : []}
+            lines={lines}
+            requestLines={request}
+            viewed={viewed}
+            onViewed={setViewed}
+            comments={comments.data ?? []}
+            onComment={async (c) => {
+              await addComment.mutateAsync(c);
+            }}
+            onReply={async (parentId, body) => {
+              await reply.mutateAsync({ parentId, body });
+            }}
+            onResolve={(cid, r) => resolve.mutate({ cid, r })}
+            onDeletePending={(cid) => delPending.mutate(cid)}
+            annotations={since ? [] : annotations}
+            me={myId}
+            focus={focus}
+            onActiveSection={(key, file) => {
+              setActiveSection(key);
+              setActiveFile(file);
+            }}
+            canComment={!since}
+            editing={
+              editing
+                ? {
+                    sectionOptions: [...editing.map((s) => ({ key: s.key, title: s.title })), { key: "auto:unassigned", title: "Other changes" }],
+                    assign: (hid, key) =>
+                      setEditing(editing.map((s) => ({ ...s, hunks: s.key === key ? [...s.hunks.filter((h) => h !== hid), hid] : s.hunks.filter((h) => h !== hid) }))),
+                  }
+                : undefined
+            }
+          />
         </main>
 
-        <aside className="side" aria-label="Media, overview and conversation" ref={sideRef}>
+        <aside className="side" aria-label="Media, details and conversation" ref={sideRef}>
           <div className="tabs">
             <div role="tablist" aria-label="Side panel" className="tablist" onKeyDown={tabKeys}>
               {SIDE_TABS.map((t) => (
@@ -610,11 +625,11 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                   id={`side-tab-${t}`}
                   aria-controls="side-panel"
                   aria-selected={tab === t}
-                  tabIndex={tab === t || (!tab && t === "overview") ? 0 : -1}
+                  tabIndex={tab === t || (!tab && t === "details") ? 0 : -1}
                   className={tab === t ? "active" : ""}
                   onClick={() => openTab(t)}
                 >
-                  {t === "media" ? "Media" : t === "overview" ? "Overview" : "Conversation"}
+                  {t === "media" ? "Media" : t === "details" ? "Details" : "Conversation"}
                   {t === "media" && !!media.data?.length && <span className="tab-count">{media.data.length}</span>}
                   {t === "conversation" && published > 0 && <span className="tab-count">{published}</span>}
                   {t === "conversation" && drafts > 0 && (
@@ -643,12 +658,13 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
               storage={!!me.data?.storage}
               onFocus={(f) => setFocus({ ...f })}
               currentCode={currentCode}
+              codeOnScreen={codeOnScreen}
             />
           )}
-          {tab === "overview" && (
+          {tab === "details" && (
             <>
               <MetaPanel pr={p} canEdit={canWrite} />
-              <Overview id={id} canEdit={canWrite} />
+              <Commits pr={p} />
             </>
           )}
           {tab === "conversation" && (
@@ -669,8 +685,10 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   );
 }
 
-type SideTab = "media" | "overview" | "conversation";
-const SIDE_TABS: SideTab[] = ["media", "overview", "conversation"];
+const NO_DIFF: DiffManifest = { from: "", to: "", adds: 0, dels: 0, lines: 0, files: [] };
+
+type SideTab = "media" | "details" | "conversation";
+const SIDE_TABS: SideTab[] = ["media", "details", "conversation"];
 
 // Arrow keys, Home and End move between the side panel's tabs (WAI-ARIA tabs pattern).
 function tabKeys(e: KeyboardEvent<HTMLDivElement>) {
@@ -745,51 +763,9 @@ function ProposalBanner({
   );
 }
 
-function Overview({ id, canEdit }: { id: number; canEdit: boolean }) {
-  const qc = useQueryClient();
-  const pr = useQuery({ queryKey: ["pr", id], queryFn: () => api.pr(id) });
-  const [edit, setEdit] = useState<{ title: string; body: string } | null>(null);
-  const save = useMutation({
-    mutationFn: (v: { title: string; body: string }) => api.updatePR(id, v),
-    onSuccess: () => {
-      setEdit(null);
-      qc.invalidateQueries({ queryKey: ["pr", id] });
-    },
-  });
-  const p = pr.data;
-  if (!p) return null;
+function Commits({ pr: p }: { pr: PR }) {
   return (
-    <div className="overview">
-      {edit ? (
-        <>
-          <input className="title-input" aria-label="Title" value={edit.title} onChange={(e) => setEdit({ ...edit, title: e.target.value })} />
-          <textarea rows={12} aria-label="Description (Markdown)" value={edit.body} onChange={(e) => setEdit({ ...edit, body: e.target.value })} />
-          <div className="row-end">
-            {save.error && (
-              <span className="field-error spacer-right" role="alert">
-                Couldn't save: {save.error.message}
-              </span>
-            )}
-            <button onClick={() => (setEdit(null), save.reset())}>Cancel</button>
-            <button className="primary" onClick={() => save.mutate(edit)} disabled={save.isPending || !edit.title.trim()}>
-              {save.isPending ? "Saving…" : "Save"}
-            </button>
-          </div>
-        </>
-      ) : (
-        <>
-          <div className="row">
-            <strong>Description</strong>
-            <span className="spacer" />
-            {canEdit && (
-              <button className="link" onClick={() => setEdit({ title: p.title, body: p.body })}>
-                Edit
-              </button>
-            )}
-          </div>
-          {p.body ? <div className="md" dangerouslySetInnerHTML={{ __html: markdown(p.body) }} /> : <p className="muted">No description.</p>}
-        </>
-      )}
+    <div className="commits-panel">
       {p.stats && (
         <p className="muted small">
           {p.stats.files} files · <span className="add">+{p.stats.adds}</span> <span className="del">−{p.stats.dels}</span>

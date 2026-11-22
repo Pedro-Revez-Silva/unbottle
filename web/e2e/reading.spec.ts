@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test, expect } from "./fixtures";
 
@@ -61,6 +61,7 @@ test("keyboard navigation keeps the current file in view and the panel choice pe
   await expect(page.locator(".line:not(.placeholder)").first()).toBeVisible();
 
   const outline = page.getByRole("navigation", { name: "Walkthrough" });
+  await page.keyboard.press("n");
   await outline.getByRole("button", { name: "big.go", exact: true }).click();
   // j from a file's first hunk goes to its second one; the file header stays pinned above it
   // instead of covering it, and the outline marks the file being read.
@@ -139,8 +140,16 @@ test("narrow screens put the walkthrough and side panel in drawers", async ({ ap
 
   await page.getByRole("button", { name: /^☰ Walkthrough/ }).click();
   await expect(outline).toBeVisible();
-  await outline.locator(".outline-section").first().click();
+  await outline.locator(".outline-section").nth(1).click();
   await expect(outline).toBeHidden();
+
+  await page.getByRole("button", { name: /^☰ Walkthrough/ }).click();
+  await expect(outline.locator(":focus")).toHaveCount(1);
+  await outline.getByRole("button", { name: "Overview", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(outline).toBeHidden();
+  await expect(page.getByRole("region", { name: "Overview" })).toBeFocused();
+  await expect(page.getByRole("region", { name: "Overview" })).toBeInViewport();
 
   await page.getByRole("button", { name: /^Panel/ }).click();
   await expect(page.locator("aside.side")).toBeVisible();
@@ -179,4 +188,302 @@ test("an unknown PR shows a way back instead of a bare error", async ({ app, pag
   await expect(page.getByRole("heading", { name: "Pull request not found" })).toBeVisible();
   await page.getByRole("link", { name: "Back to inbox" }).click();
   await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
+});
+
+const why = "Readers took the old greeting for an error, so it now names the product. See [the report](https://example.invalid/report).";
+
+async function describe(app: { api: App["api"] }, page: Page, id: number, body: string) {
+  await app.api(page, "PATCH", `/api/prs/${id}`, { body });
+}
+
+async function readOnly(github: string, login: string) {
+  expect((await fetch(`${github}/_fake/permission?repo=fixture/project&login=${login}&perm=pull`, { method: "POST" })).ok).toBe(true);
+}
+
+async function accessibleNames(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  const { nodes } = (await cdp.send("Accessibility.getFullAXTree")) as { nodes: { ignored: boolean; name?: { value?: string } }[] };
+  await cdp.detach();
+  return nodes.filter((n) => !n.ignored).map((n) => n.name?.value ?? "");
+}
+
+const scrollTop = (page: Page) => page.locator(".diff-scroll").evaluate((e) => e.scrollTop);
+const sectionOffset = (page: Page) =>
+  page.locator(".diff-scroll").evaluate((scroller) => {
+    const first = scroller.querySelector(".section-row");
+    return first ? Math.round(first.getBoundingClientRect().top - scroller.getBoundingClientRect().top) + 0 : null;
+  });
+
+test("a reviewer opens a PR on its description, above the first section, on a desktop and on a phone", async ({ app, page, browser }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  await describe(app, page, pr.id, why);
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    const reader = await (await browser.newContext({ viewport })).newPage();
+    await app.signIn(reader, "reviewer");
+    await reader.getByRole("link", { name: /A clearer greeting/ }).first().click();
+    const card = reader.getByRole("region", { name: "Overview" });
+    await expect(card.locator(".md")).toHaveText("Readers took the old greeting for an error, so it now names the product. See the report.");
+    await expect(card).toBeInViewport({ ratio: 1 });
+    await expect(reader.getByRole("navigation", { name: "Walkthrough" })).toBeVisible({ visible: viewport.width > 860 });
+    await expect(reader.locator("aside.side")).toBeVisible({ visible: viewport.width > 1100 });
+    const cardBox = (await card.boundingBox())!;
+    const first = (await reader.locator(".section-row").first().boundingBox())!;
+    expect(cardBox.y + cardBox.height).toBeLessThanOrEqual(first.y + 0.5);
+    const header = (await reader.locator(".pr-header").boundingBox())!;
+    expect(cardBox.y).toBeLessThan(header.y + header.height + 80);
+    await reader.context().close();
+  }
+});
+
+test("the outline's Overview entry and the section keys reach the description", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await manyFilePR(app, page);
+  await describe(app, page, pr.id, why);
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".line:not(.placeholder)").first()).toBeVisible();
+  const outline = page.getByRole("navigation", { name: "Walkthrough" });
+  const entry = outline.getByRole("button", { name: "Overview", exact: true });
+  const current = outline.locator('.outline-section[aria-current="location"]');
+  await expect(outline.locator(".outline-section").first()).toHaveText("Overview");
+  await expect(entry).toHaveAttribute("aria-current", "location");
+  await expect(current).toHaveCount(1);
+  expect(await scrollTop(page)).toBe(0);
+
+  await page.keyboard.press("n");
+  await expect.poll(() => sectionOffset(page)).toBe(0);
+  await expect(entry).not.toHaveAttribute("aria-current");
+  await expect(current).toHaveCount(1);
+  const firstTitle = await page.locator(".section-row h2").first().textContent();
+  await expect(current).toContainText(firstTitle!);
+
+  await page.keyboard.press("p");
+  await expect.poll(() => scrollTop(page)).toBe(0);
+  await expect(entry).toHaveAttribute("aria-current", "location");
+  await expect(page.getByRole("region", { name: "Overview" })).toBeInViewport({ ratio: 1 });
+
+  await page.keyboard.press("n");
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  await expect.poll(() => sectionOffset(page)).toBeLessThan(0);
+  await page.keyboard.press("p");
+  await expect.poll(() => sectionOffset(page)).toBe(0);
+  await page.keyboard.press("p");
+  await expect.poll(() => scrollTop(page)).toBe(0);
+
+  await page.keyboard.press("n");
+  await page.keyboard.press("n");
+  await expect.poll(() => scrollTop(page)).toBeGreaterThan(0);
+  await entry.click();
+  await expect.poll(() => scrollTop(page)).toBe(0);
+  await expect(entry).toHaveAttribute("aria-current", "location");
+});
+
+test("a long description is clamped until expanded, and its hidden part takes no focus", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  const paragraphs = Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1} of the reasons this change exists.`);
+  const wideCode = ["```go", `func Greeting() string { return "${"hello ".repeat(40)}" }`, "```"].join("\n");
+  const tallBlock = `<pre>${Array.from({ length: 40 }, (_, i) => `line ${i + 1} of a tall block`).join("\n")}\n<a href="https://example.invalid/inside-pre">the link inside the block</a></pre>`;
+  await describe(app, page, pr.id, ["Start with [the visible link](https://example.invalid/visible).", wideCode, tallBlock, ...paragraphs, "End with [the hidden link](https://example.invalid/hidden)."].join("\n\n"));
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  const card = page.getByRole("region", { name: "Overview" });
+  const text = card.locator(".overview-text");
+  const visibleLink = card.getByRole("link", { name: "the visible link" });
+  const hiddenLink = card.locator('a[href="https://example.invalid/hidden"]');
+  const code = card.locator("pre").first();
+  const linkInBlock = card.locator('a[href="https://example.invalid/inside-pre"]');
+  const toggle = card.getByRole("button", { name: "Show full description" });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  const height = (await text.boundingBox())!.height;
+  expect(height).toBeGreaterThan(200);
+  expect(height).toBeLessThanOrEqual(900 / 3 + 1);
+  const below = async () => (await hiddenLink.boundingBox())!.y > (await text.boundingBox())!.y + (await text.boundingBox())!.height;
+  expect(await below()).toBe(true);
+  await expect(page.locator(".section-row").first()).toBeInViewport();
+
+  expect(await accessibleNames(page)).toContain("the visible link");
+  expect(await accessibleNames(page)).not.toContain("the hidden link");
+  expect(await accessibleNames(page)).not.toContain("the link inside the block");
+  await hiddenLink.focus();
+  await expect(hiddenLink).not.toBeFocused();
+  await linkInBlock.focus();
+  await expect(linkInBlock).not.toBeFocused();
+
+  await visibleLink.focus();
+  await page.keyboard.press("Tab");
+  await expect(code).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => code.evaluate((e) => e.scrollLeft)).toBeGreaterThan(0);
+  await page.keyboard.press("Tab");
+  await expect(toggle).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(code).toBeFocused();
+
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  const collapse = card.getByRole("button", { name: "Collapse description" });
+  await expect(collapse).toHaveAttribute("aria-expanded", "true");
+  await expect(collapse).toBeFocused();
+  expect(await below()).toBe(false);
+  await page.keyboard.press("Shift+Tab");
+  await expect(hiddenLink).toBeFocused();
+  expect(await accessibleNames(page)).toContain("the hidden link");
+
+  await card.getByRole("button", { name: "Edit title and description" }).click();
+  await card.getByRole("button", { name: "Cancel" }).click();
+  await expect(collapse).toHaveAttribute("aria-expanded", "true");
+  expect(await below()).toBe(false);
+
+  await collapse.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toBeInViewport();
+  expect(await below()).toBe(true);
+  expect(await accessibleNames(page)).not.toContain("the hidden link");
+  await hiddenLink.focus();
+  await expect(hiddenLink).not.toBeFocused();
+});
+
+test("on a diff shorter than the screen, the section keys and the outline still move past the description", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  const outline = page.getByRole("navigation", { name: "Walkthrough" });
+  const current = outline.locator('.outline-section[aria-current="location"]');
+  await expect(current).toHaveText("Overview");
+  await expect(outline.locator(".outline-files")).toHaveCount(0);
+
+  await page.keyboard.press("n");
+  await expect.poll(() => sectionOffset(page)).toBe(0);
+  await expect(current).toHaveText(/^Core logic/);
+  await expect(outline.getByRole("button", { name: "greeting.go", exact: true })).toBeVisible();
+
+  await outline.getByRole("button", { name: /^Tests/ }).click();
+  await expect(current).toHaveText(/^Tests/);
+  await expect(outline.getByRole("button", { name: "greeting_test.go", exact: true })).toBeVisible();
+
+  await page.keyboard.press("p");
+  await page.keyboard.press("p");
+  await expect.poll(() => scrollTop(page)).toBe(0);
+  await expect(current).toHaveText("Overview");
+});
+
+test("an empty description prompts an editor to write one and tells a reader there is none", async ({ app, page, browser }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  await describe(app, page, pr.id, "");
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  const card = page.getByRole("region", { name: "Overview" });
+  await expect(card.getByRole("button", { name: "Add a description: why does this change exist?" })).toBeVisible();
+  expect((await card.boundingBox())!.height).toBeLessThan(110);
+  await card.getByRole("button", { name: "Add a description: why does this change exist?" }).click();
+  await expect(card.getByRole("textbox", { name: "Title" })).toBeFocused();
+  await expect(card.getByRole("textbox", { name: "Description (Markdown)" })).toHaveValue("");
+  await card.getByRole("button", { name: "Cancel" }).click();
+  await expect(card.getByRole("button", { name: "Edit title and description" })).toBeFocused();
+
+  await readOnly(app.github, "reviewer");
+  const reader = await (await browser.newContext()).newPage();
+  await app.signIn(reader, "reviewer");
+  await reader.goto(`${app.url}/prs/${pr.id}`);
+  const readerCard = reader.getByRole("region", { name: "Overview" });
+  await expect(readerCard.locator(".overview-empty")).toHaveText("No description.");
+  await expect(readerCard.getByRole("button")).toHaveCount(0);
+  expect((await readerCard.boundingBox())!.height).toBeLessThan(110);
+});
+
+test("on a phone, the Overview entry keeps focus on the card while the diff is still loading", async ({ app, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  await page.route(`**/api/prs/${pr.id}/diff*`, async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.getByRole("status")).toContainText("Computing diff");
+  const outline = page.getByRole("navigation", { name: "Walkthrough" });
+  await page.getByRole("button", { name: /^☰ Walkthrough/ }).click();
+  await expect(outline.locator(":focus")).toHaveCount(1);
+  await outline.getByRole("button", { name: "Overview", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  const card = page.getByRole("region", { name: "Overview" });
+  await expect(card).toBeFocused();
+  release();
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  await expect(card).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(card.getByRole("button", { name: "Edit title and description" })).toBeFocused();
+});
+
+test("the diff arriving while someone types in the description leaves their focus, caret and text where they are", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  await page.route(`**/api/prs/${pr.id}/diff*`, async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.getByRole("status")).toContainText("Computing diff");
+  const card = page.getByRole("region", { name: "Overview" });
+  await card.getByRole("button", { name: "Edit title and description" }).click();
+  const body = card.getByRole("textbox", { name: "Description (Markdown)" });
+  await body.fill("");
+  await body.pressSequentially("This is my unfinished description");
+  release();
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  await expect(body).toBeFocused();
+  expect(await body.evaluate((e: HTMLTextAreaElement) => [e.selectionStart, e.selectionEnd])).toEqual([33, 33]);
+  await page.keyboard.type(" with more text");
+  await expect(body).toHaveValue("This is my unfinished description with more text");
+  await expect(card.getByRole("textbox", { name: "Title" })).toHaveValue("A clearer greeting");
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(card.locator(".md")).toHaveText("This is my unfinished description with more text");
+  expect(await app.api(page, "GET", `/api/prs/${pr.id}`)).toMatchObject({ title: "A clearer greeting", body: "This is my unfinished description with more text" });
+});
+
+test("when a taller window makes the collapse control unnecessary, focus moves to the card's heading", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  await describe(app, page, pr.id, Array.from({ length: 14 }, (_, i) => `Paragraph ${i + 1} of the reasons.`).join("\n\n"));
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  const card = page.getByRole("region", { name: "Overview" });
+  await card.getByRole("button", { name: "Show full description" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(card.getByRole("button", { name: "Collapse description" })).toBeFocused();
+  await page.setViewportSize({ width: 1440, height: 1600 });
+  await expect(card.getByRole("button", { name: /^(Collapse|Show full) description$/ })).toHaveCount(0);
+  await expect(card.getByRole("heading", { name: "Overview" })).toBeFocused();
+});
+
+test("refreshing to a new head drops context expanded for the old one", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await manyFilePR(app, page);
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".line:not(.placeholder)").first()).toBeVisible();
+  const outline = page.getByRole("navigation", { name: "Walkthrough" });
+  await page.keyboard.press("n");
+  await outline.getByRole("button", { name: "big.go", exact: true }).click();
+  const hunk = page.locator(".hunk-row").filter({ hasText: "+181" }).first();
+  await hunk.scrollIntoViewIfNeeded();
+  await hunk.getByRole("button", { name: "Show 20 more lines above" }).click();
+  await expect(page.locator(".line.extra").filter({ hasText: "base 165" })).toBeVisible();
+
+  const source = app.git("rev-parse", "--show-toplevel");
+  app.git("checkout", "-q", "feature/many");
+  writeFileSync(resolve(source, "big.go"), readFileSync(resolve(source, "big.go"), "utf8").replace("base 165\n", "pushed 165\n"));
+  app.git("-c", "commit.gpgsign=false", "commit", "-qam", "Change the context");
+  app.git("checkout", "-q", "feature/greeting");
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.locator(".pr-meta")).toContainText(`head ${app.git("rev-parse", "--short=7", "feature/many")}`);
+  await expect(page.locator(".diff-scroll")).toHaveJSProperty("scrollTop", 0);
+  await outline.getByRole("button", { name: /^Core logic|^Logic|^1/ }).first().click();
+  await outline.getByRole("button", { name: "big.go", exact: true }).click();
+  await expect(page.locator(".line").filter({ hasText: "pushed 165" }).first()).toBeVisible();
+  await expect(page.locator(".line.extra")).toHaveCount(0);
 });
