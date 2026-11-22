@@ -73,6 +73,10 @@ processes against a dev-mode server with changes on. It covers:
   named like a version alone; an edit made while conflict versions download
   kept; and a directory waiting on a conflict through `status`, `save`,
   `watch`, an unresolved second `sync`, `-abort` and a resolved `sync`;
+  `sync` stopping on an edit it can't save and sending one named with
+  `-include`; `-take change` putting the change's bytes back; a conflicting
+  `.gitignore` holding back what it governs; and a conflict under the
+  metadata folder refused;
 - `watch` saving by itself and printing an overlap, the target moving and a
   conflict, as one JSON record per line;
 - `sync` clean, saving unsaved edits first, and conflicting with markers and a
@@ -85,7 +89,10 @@ including UTF-8 names. `change_apply_test.go` covers the routine that changes th
 interruption at each of its steps followed by a replay that finishes alone,
 files written between staging and applying, between set-aside and placement and
 after a removal (each kept and reported), a directory swapped for a link before
-a first run and before a replay, and 255-byte names. `change_state_test.go`
+a first run and before a replay or after the path was checked, an edit made
+in place after a link and before the replay, a damaged staged copy, a path
+under the metadata folder, a file recreated after a finished removal, and
+255-byte names. `change_state_test.go`
 covers the token going only to the configured server and commands reading the
 state after taking the lock.
 

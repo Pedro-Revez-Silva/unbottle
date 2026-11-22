@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path"
 	"sort"
 	"strconv"
@@ -221,128 +220,154 @@ func (d *chDir) stage(ctx context.Context, api *chAPI, a *chApply) error {
 	return nil
 }
 
-func (d *chDir) components(p string, create bool) (string, bool, error) {
-	cur := ""
-	for _, seg := range strings.Split(path.Dir(p), "/") {
-		if seg == "." {
-			break
-		}
-		cur = path.Join(cur, seg)
-		info, err := d.root.Lstat(cur)
-		switch {
-		case absent(err) && create:
-			if err := d.root.Mkdir(cur, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
-				return "", false, err
-			}
-			if info, err = d.root.Lstat(cur); err != nil || !info.IsDir() {
-				return cur, false, nil
-			}
-		case absent(err):
-			return "", true, nil
-		case err != nil:
-			return "", false, err
-		case !info.IsDir():
-			return cur, false, nil
-		}
-	}
-	return "", false, nil
+type chStat struct {
+	dir, reg bool
+	perm     fs.FileMode
+	size     int64
+	mtime    int64
+	dev, ino uint64
+	fi       fs.FileInfo
 }
 
-func (d *chDir) holds(p string, want chEntry) bool {
-	info, err := d.root.Lstat(p)
-	if err != nil || !info.Mode().IsRegular() || localMode(info) != want.Mode {
-		return false
+func (s chStat) mode() string {
+	if s.perm&0o100 != 0 {
+		return "100755"
 	}
-	cur, _, err := d.record(p)
-	return err == nil && cur.OID == want.OID
+	return "100644"
+}
+
+type chDone struct {
+	Written bool     `json:"written,omitempty"`
+	Removed bool     `json:"removed,omitempty"`
+	Rec     *chLocal `json:"rec,omitempty"`
+	Blocked string   `json:"blocked,omitempty"`
+}
+
+func (d *chDir) markDone(name string, done chDone) error {
+	b, _ := json.Marshal(done)
+	return replaceFile(d.meta, name, b, 0o600, false)
+}
+
+func (d *chDir) replayDone(st chStep, name string, res *chApplyResult) error {
+	b, err := readNoFollow(d.meta, name, 1<<16)
+	if err != nil {
+		return err
+	}
+	var done chDone
+	if err := json.Unmarshal(b, &done); err != nil {
+		return err
+	}
+	switch {
+	case done.Blocked != "":
+		delete(d.St.Present, st.Path)
+		res.Blocked = append(res.Blocked, chHeld{Path: st.Path, Reason: "blocked", Detail: done.Blocked})
+	case done.Written && done.Rec != nil:
+		d.St.Present[st.Path] = *done.Rec
+		res.Written = append(res.Written, st.Path)
+	case done.Removed:
+		delete(d.St.Present, st.Path)
+		res.Removed = append(res.Removed, st.Path)
+	default:
+		delete(d.St.Present, st.Path)
+	}
+	return nil
+}
+
+func (d *chDir) blockStep(st chStep, doneName, detail string, res *chApplyResult) error {
+	delete(d.St.Present, st.Path)
+	res.Blocked = append(res.Blocked, chHeld{Path: st.Path, Reason: "blocked", Detail: detail})
+	return d.markDone(doneName, chDone{Blocked: detail})
 }
 
 func (d *chDir) applyStep(a *chApply, i int, res *chApplyResult) error {
 	st := a.Steps[i]
 	p := st.Path
-	aside := chWork + "/aside-" + strconv.Itoa(i)
-	place := chWork + "/place-" + strconv.Itoa(i)
+	n := strconv.Itoa(i)
+	aside, place, doneName := chWork+"/aside-"+n, chWork+"/place-"+n, chWork+"/done-"+n
+	if d.metaExists(doneName) {
+		return d.replayDone(st, doneName, res)
+	}
+	if reserved(p) {
+		return d.blockStep(st, doneName, chMetaDir+" belongs to this client, so nothing is written there", res)
+	}
 	if err := d.settleAside(aside, st, res, false); err != nil {
 		return err
 	}
-	blocked, missing, err := d.components(p, st.Want != nil)
+	par, blocked, missing, err := d.openParent(p, st.Want != nil)
 	if err != nil {
 		return err
 	}
 	if blocked != "" {
 		d.meta.Remove(place)
-		delete(d.St.Present, p)
-		res.Blocked = append(res.Blocked, chHeld{Path: p, Reason: "blocked", Detail: blocked + " isn't a directory (a link, a file or a special file), so nothing below it was touched"})
-		return nil
+		return d.blockStep(st, doneName, blocked+" isn't a directory (a link, a file or a special file), so nothing below it was touched", res)
 	}
 	if missing {
 		delete(d.St.Present, p)
-		return nil
+		return d.markDone(doneName, chDone{})
 	}
-	placing := d.metaExists(place)
-	if placing {
+	defer par.close()
+	if st.Want != nil {
 		if pi, err := d.meta.Lstat(place); err == nil {
-			if ti, err := d.root.Lstat(p); err == nil && os.SameFile(pi, ti) {
-				return d.placed(p, place, *st.Want, res)
+			if ts, ok, err := par.lstat(); err == nil && ok && sameObject(metaStat(pi), ts) {
+				return d.finishPlaced(par, st, place, doneName, res)
+			}
+		} else {
+			data, err := readNoFollow(d.meta, objectName(st.Want.OID), 1<<40)
+			if err != nil || blobOID(data) != st.Want.OID {
+				d.meta.Remove(objectName(st.Want.OID))
+				a.Staged = false
+				if werr := d.writeMeta(chApplyJournal, a); werr != nil {
+					return werr
+				}
+				return chFail("corrupt_staging", map[string]any{"path": p}, "the staged copy of %s is missing or damaged; nothing in the directory was touched for it; run the command again to download it", p)
+			}
+			if err := replaceFile(d.meta, place, data, filePerm(st.Want.Mode), false); err != nil {
+				return err
 			}
 		}
+		if b, s, err := par.read(); err == nil && s.mode() == st.Want.Mode && blobOID(b) == st.Want.OID {
+			return d.finishPlaced(par, st, place, doneName, res)
+		}
 	}
-	if !placing {
-		if st.Want != nil && d.holds(p, *st.Want) {
-			return d.placed(p, "", *st.Want, res)
-		}
-		if err := applyHook("aside", i); err != nil {
-			return err
-		}
-		if err := d.setAside(p, aside); err != nil {
-			return err
-		}
-		if err := applyHook("settle", i); err != nil {
-			return err
-		}
-		if err := d.settleAside(aside, st, res, false); err != nil {
-			return err
-		}
+	if err := applyHook("aside", i); err != nil {
+		return err
+	}
+	if err := par.toMeta(aside); err != nil {
+		return err
+	}
+	if err := applyHook("settle", i); err != nil {
+		return err
+	}
+	if err := d.settleAside(aside, st, res, false); err != nil {
+		return err
 	}
 	if st.Want == nil {
 		if err := applyHook("emptied", i); err != nil {
 			return err
 		}
-		if err := d.setAside(p, aside); err != nil {
+		if err := par.toMeta(aside); err != nil {
 			return err
 		}
 		if err := d.settleAside(aside, st, res, true); err != nil {
 			return err
 		}
 		delete(d.St.Present, p)
-		d.prune(p)
+		par.prune()
 		res.Removed = append(res.Removed, p)
-		return nil
-	}
-	if !placing {
-		data, err := readNoFollow(d.meta, objectName(st.Want.OID), 1<<40)
-		if err != nil || blobOID(data) != st.Want.OID {
-			d.meta.Remove(objectName(st.Want.OID))
-			a.Staged = false
-			d.writeMeta(chApplyJournal, a)
-			return chFail("corrupt_staging", map[string]any{"path": p}, "the staged copy of %s is missing or damaged; run the command again to download it", p)
-		}
-		if err := replaceFile(d.meta, place, data, filePerm(st.Want.Mode), false); err != nil {
-			return err
-		}
+		return d.markDone(doneName, chDone{Removed: true})
 	}
 	if err := applyHook("place", i); err != nil {
 		return err
 	}
 	for try := 0; ; try++ {
-		err := d.root.Link(metaPath(place), p)
+		err := par.fromMeta(place)
 		if err == nil {
 			break
 		}
 		if !errors.Is(err, fs.ErrExist) || try >= 3 {
 			return err
 		}
-		if err := d.setAside(p, aside); err != nil {
+		if err := par.toMeta(aside); err != nil {
 			return err
 		}
 		if err := d.settleAside(aside, st, res, true); err != nil {
@@ -352,28 +377,22 @@ func (d *chDir) applyStep(a *chApply, i int, res *chApplyResult) error {
 	if err := applyHook("linked", i); err != nil {
 		return err
 	}
-	return d.placed(p, place, *st.Want, res)
+	return d.finishPlaced(par, st, place, doneName, res)
 }
 
-func (d *chDir) placed(p, place string, want chEntry, res *chApplyResult) error {
-	if place != "" {
-		d.meta.Remove(place)
-	}
-	info, err := d.root.Lstat(p)
+func (d *chDir) finishPlaced(par *chParent, st chStep, place, doneName string, res *chApplyResult) error {
+	d.meta.Remove(place)
+	b, s, err := par.read()
 	if err != nil {
 		return err
 	}
-	d.St.Present[p] = chLocal{Mode: want.Mode, OID: want.OID, Size: info.Size(), MTime: info.ModTime().UnixNano(), Recorded: time.Now().UnixNano()}
-	res.Written = append(res.Written, p)
-	return nil
-}
-
-func (d *chDir) setAside(p, aside string) error {
-	err := d.root.Rename(p, metaPath(aside))
-	if absent(err) {
-		return nil
+	rec := chLocal{Mode: st.Want.Mode, OID: st.Want.OID, Size: s.size, MTime: s.mtime, Recorded: time.Now().UnixNano()}
+	if blobOID(b) != st.Want.OID || s.mode() != st.Want.Mode {
+		rec.Size = -1
 	}
-	return err
+	d.St.Present[st.Path] = rec
+	res.Written = append(res.Written, st.Path)
+	return d.markDone(doneName, chDone{Written: true, Rec: &rec})
 }
 
 func (d *chDir) settleAside(aside string, st chStep, res *chApplyResult, appeared bool) error {
@@ -399,7 +418,7 @@ func (d *chDir) settleAside(aside string, st chStep, res *chApplyResult, appeare
 		}
 		reason = "edited"
 	}
-	k := chKept{Path: st.Path, Name: randHex(6), Reason: reason, At: time.Now().UTC().Format(time.RFC3339)}
+	k := chKept{Path: st.Path, Name: randHex(12), Reason: reason, At: time.Now().UTC().Format(time.RFC3339)}
 	b, _ := json.Marshal(k)
 	if err := writeAtomic(d.meta, chKeptDir+"/"+k.Name+".json", b, 0o600); err != nil {
 		return err
@@ -449,7 +468,11 @@ func keptLine(d *chDir, k chKept) string {
 	return fmt.Sprintf("%s %s; its content is in %s/%s/%s (delete that file when you no longer need it)", k.Path, what, d.shown(), chMetaDir, chKeptDir+"/"+k.Name)
 }
 
-func followSteps(d *chDir, tree map[string]chEntry) []chStep {
+func followSteps(d *chDir, tree map[string]chEntry, force ...string) []chStep {
+	forced := map[string]bool{}
+	for _, p := range force {
+		forced[p] = true
+	}
 	var steps []chStep
 	for _, p := range sortedKeys(d.St.Present) {
 		rec := d.St.Present[p]
@@ -458,7 +481,7 @@ func followSteps(d *chDir, tree map[string]chEntry) []chStep {
 		case !ok || e.Type != "blob":
 			r := rec
 			steps = append(steps, chStep{Path: p, Expect: &r})
-		case e.OID != rec.OID || e.Mode != rec.Mode:
+		case e.OID != rec.OID || e.Mode != rec.Mode || forced[p]:
 			r, want := rec, e
 			steps = append(steps, chStep{Path: p, Want: &want, Expect: &r})
 		}

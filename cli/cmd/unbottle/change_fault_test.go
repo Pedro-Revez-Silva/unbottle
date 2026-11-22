@@ -411,3 +411,109 @@ func TestChangeCLIAMarkerPendingDirectory(t *testing.T) {
 		t.Fatalf("the second sync sends the resolution: %v", resolved)
 	}
 }
+
+func TestChangeCLISyncStopsOnAnEditItCannotSave(t *testing.T) {
+	e := newCtEnv(t, ctSeed)
+	id := e.create("Unsaveable")
+	dir := filepath.Join(e.scratch, "unsaveable")
+	e.must("checkout", e.repo, id, dir)
+	e.landViaREST("Target edits the guide", restPut("docs/guide.md", "guide, from the target\n"))
+	big := strings.Repeat("g", 9<<20)
+	writeTestFile(t, filepath.Join(dir, "docs/guide.md"), big)
+	before := e.change(id)
+	if m := e.fails("unsaved_edits", "sync", dir); fmt.Sprint(m["paths"]) != "[docs/guide.md]" {
+		t.Fatalf("sync with an edit too large to save: %v", m)
+	}
+	if after := e.change(id); after.Head != before.Head || after.Base != before.Base || e.read(filepath.Join(dir, "docs/guide.md")) != big {
+		t.Fatal("a refused sync changed something")
+	}
+	writeTestFile(t, filepath.Join(dir, "docs/guide.md"), "guide\n")
+	writeTestFile(t, filepath.Join(dir, ".gitignore"), "*.log\nbuild/\n")
+	e.must("save", dir, "-include", ".gitignore")
+	e.landViaREST("Adds an env file", restPut(".env.local", "X=1\n"))
+	e.must("sync", dir)
+	writeTestFile(t, filepath.Join(dir, ".env.local"), "X=2\n")
+	e.fails("unsaved_edits", "sync", dir)
+	e.must("sync", dir, "-include", ".env.local")
+	if e.must("cat", e.repo, id, ".env.local") != "X=2\n" {
+		t.Fatal("-include on sync didn't send the named edit")
+	}
+}
+
+func TestChangeCLITakeChangePutsTheChangeBytesBack(t *testing.T) {
+	e := newCtEnv(t, ctSeed)
+	id := e.create("Take")
+	dir := filepath.Join(e.scratch, "take")
+	e.must("checkout", e.repo, id, dir)
+	writeTestFile(t, filepath.Join(dir, "assets/logo.bin"), "\x00change\n")
+	e.must("save", dir)
+	e.landViaREST("Target logo", map[string]any{"op": "put", "path": "assets/logo.bin", "contentBase64": "AHRhcmdldAo="})
+	e.must("sync", dir)
+	writeTestFile(t, filepath.Join(dir, "assets/logo.bin"), "\x00an edit I decided to drop\n")
+	var res map[string]any
+	e.mustJSON(&res, "sync", dir, "-take", "assets/logo.bin=change")
+	if res["synced"] != true || e.read(filepath.Join(dir, "assets/logo.bin")) != "\x00change\n" || e.must("cat", e.repo, id, "assets/logo.bin") != "\x00change\n" {
+		t.Fatalf("-take change must put the change's bytes back here and on the server: %v", res)
+	}
+	if k := e.keptIn(dir); k["assets/logo.bin edited"] != "\x00an edit I decided to drop\n" {
+		t.Fatalf("the dropped edit is kept: %v", k)
+	}
+	if out := e.must("status", dir); !strings.Contains(out, "local: no unsaved edits") {
+		t.Fatalf("status after -take:\n%s", out)
+	}
+}
+
+func TestChangeCLIAConflictingIgnoreFileHoldsBackWhatItGoverns(t *testing.T) {
+	e := newCtEnv(t, ctSeed)
+	id := e.create("Ignore conflict")
+	dir := filepath.Join(e.scratch, "ignore-conflict")
+	e.must("checkout", e.repo, id, dir)
+	writeTestFile(t, filepath.Join(dir, ".gitignore"), "*.log\nbuild/\nchange-only\n")
+	e.must("save", dir)
+	e.landViaREST("Target ignore", restPut(".gitignore", "*.log\nbuild/\ntarget-only\n"))
+	e.must("sync", dir)
+	writeTestFile(t, filepath.Join(dir, "generated.log"), "noise\n")
+	writeTestFile(t, filepath.Join(dir, "README.md"), "# edited while the ignore file conflicts\n")
+	var st struct {
+		Local struct {
+			Held []chHeld `json:"held"`
+		} `json:"local"`
+	}
+	e.mustJSON(&st, "status", dir)
+	held := map[string]string{}
+	for _, h := range st.Local.Held {
+		held[h.Path] = h.Reason
+	}
+	if held["generated.log"] != "unsupported_ignore_rule" {
+		t.Fatalf("a new file under a conflicting .gitignore: %v", held)
+	}
+	e.must("save", dir)
+	if tree := e.serverTree(id, "head"); strings.Contains(tree, "generated.log") || !strings.Contains(e.must("cat", e.repo, id, "README.md"), "edited while") {
+		t.Fatalf("save while the ignore file conflicts:\n%s", tree)
+	}
+}
+
+func TestChangeCLIRefusesAConflictUnderTheMetadataFolder(t *testing.T) {
+	e := newCtEnv(t, map[string]string{"README.md": "# r\n", ".unbottle-change/note": "tracked\n"})
+	id := e.create("Reserved")
+	dir := filepath.Join(e.scratch, "reserved")
+	out := e.must("checkout", e.repo, id, dir)
+	if !strings.Contains(out, "skipped .unbottle-change/note") {
+		t.Fatalf("checkout:\n%s", out)
+	}
+	writeTestFile(t, filepath.Join(dir, "README.md"), "# change\n")
+	e.must("save", dir)
+	e.api("POST", "/api/repos/"+e.repo+"/changes/"+id+"/saves", map[string]any{"expectedHead": e.change(id).Head, "idempotencyKey": "rest-reserved",
+		"operations": []map[string]any{restPut(".unbottle-change/note", "change\n")}}, 201, nil)
+	e.landViaREST("Target note", restPut(".unbottle-change/note", "target\n"))
+	b, _ := os.ReadFile(filepath.Join(dir, chMetaDir, chStateFile))
+	var st chState
+	json.Unmarshal(b, &st)
+	st.Head = e.change(id).Head
+	nb, _ := json.Marshal(st)
+	os.WriteFile(filepath.Join(dir, chMetaDir, chStateFile), nb, 0o600)
+	e.fails("unsupported_conflict", "sync", dir)
+	if _, err := os.Stat(filepath.Join(dir, chMetaDir, "note")); err == nil {
+		t.Fatal("a conflict wrote into the metadata folder")
+	}
+}

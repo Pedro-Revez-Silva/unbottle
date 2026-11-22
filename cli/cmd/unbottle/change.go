@@ -507,12 +507,35 @@ func chAddPaths(ctx context.Context, args []string) error {
 	})
 }
 
+func includeSet(include []string) map[string]bool {
+	inc := map[string]bool{}
+	for _, p := range include {
+		inc[strings.TrimPrefix(path.Clean("/"+p), "/")] = true
+	}
+	return inc
+}
+
+func (d *chDir) heldTracked(s *chScan) []string {
+	var out []string
+	for _, h := range s.Held {
+		if _, tracked := d.St.Present[h.Path]; tracked {
+			out = append(out, h.Path)
+		}
+	}
+	return out
+}
+
 func (d *chDir) occupied(p string) bool {
-	if blocked, _, err := d.components(p, false); err != nil || blocked != "" {
+	par, blocked, missing, err := d.openParent(p, false)
+	if err != nil || blocked != "" {
 		return true
 	}
-	_, err := d.root.Lstat(p)
-	return !absent(err)
+	if missing {
+		return false
+	}
+	defer par.close()
+	_, exists, err := par.lstat()
+	return err != nil || exists
 }
 
 func (d *chDir) checkServerHead(ctx context.Context, api *chAPI) error {
@@ -661,6 +684,7 @@ type chWrite struct {
 	ExpectedHead string             `json:"expectedHead"`
 	Puts         map[string]chLocal `json:"puts"`
 	Deletes      []string           `json:"deletes"`
+	Force        []string           `json:"force,omitempty"`
 	CreatedAt    string             `json:"createdAt"`
 }
 
@@ -786,7 +810,7 @@ func (d *chDir) applyWrite(ctx context.Context, api *chAPI, w *chWrite, ans *chW
 			return err
 		}
 		d.meta.RemoveAll(chConflictDir)
-		if _, err := d.followHead(ctx, api, ans.Change.Head, ans.Change.Base); err != nil {
+		if _, err := d.followHead(ctx, api, ans.Change.Head, ans.Change.Base, w.Force...); err != nil {
 			return fmt.Errorf("the sync was accepted as %s but the directory isn't updated yet; the next command finishes it: %w", short(ans.Change.Head), err)
 		}
 		d.meta.Remove(chWriteJournal)
@@ -816,7 +840,7 @@ func (d *chDir) replayWrite(ctx context.Context, api *chAPI) (*chWriteAnswer, er
 
 var chReplayed []*chWriteAnswer
 
-func (d *chDir) followHead(ctx context.Context, api *chAPI, head, base string) (*chApplyResult, error) {
+func (d *chDir) followHead(ctx context.Context, api *chAPI, head, base string, force ...string) (*chApplyResult, error) {
 	tree, rev, err := api.tree(ctx, d.St.Repo, d.St.Change, "head")
 	if err != nil {
 		return nil, err
@@ -824,7 +848,7 @@ func (d *chDir) followHead(ctx context.Context, api *chAPI, head, base string) (
 	if rev != head {
 		return nil, chFail("head_moved", map[string]any{"head": rev}, "the change moved to %s on the server, past %s; someone else saved it", short(rev), short(head))
 	}
-	return d.runApply(ctx, api, &chApply{Kind: "follow", Head: head, Base: base, At: "head", Revision: head, Tree: tree, Steps: followSteps(d, tree)})
+	return d.runApply(ctx, api, &chApply{Kind: "follow", Head: head, Base: base, At: "head", Revision: head, Tree: tree, Steps: followSteps(d, tree, force...)})
 }
 
 func (d *chDir) save(ctx context.Context, api *chAPI, msg string, include map[string]bool, full bool) (*chScan, *chWriteAnswer, error) {
@@ -914,6 +938,9 @@ func chLandCmd(ctx context.Context, args []string) error {
 		s, err := d.scanFresh(ctx, api, false, nil)
 		if err != nil {
 			return err
+		}
+		if held := d.heldTracked(s); len(held) > 0 {
+			return chFail("unsaved_edits", map[string]any{"paths": held}, "these edits can't be saved yet and wouldn't land: %s (see status)", strings.Join(held, ", "))
 		}
 		if s.dirty() {
 			return chFail("unsaved_edits", map[string]any{"paths": s.changed()}, "these edits aren't saved and wouldn't land: %s; run: unbottle change save %s", strings.Join(s.changed(), ", "), d.shown())

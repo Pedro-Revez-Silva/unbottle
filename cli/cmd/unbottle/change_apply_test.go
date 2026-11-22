@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 type applyFixture struct {
@@ -259,5 +260,118 @@ func TestApplyHandlesLongNames(t *testing.T) {
 	}
 	if f.read(long) != "new\n" || !f.absent("dir/"+long) || !f.absent("dir") {
 		t.Fatal("a 255-byte name wasn't replaced and removed")
+	}
+}
+
+func TestApplyNeverFollowsALinkSwappedInAfterTheCheck(t *testing.T) {
+	f := newApplyFixture(t, map[string]string{"dst": "unrelated\n", "parent/dst": "old\n"})
+	f.stage("new\n")
+	a := &chApply{Kind: "test", Head: "h", Base: "b", Staged: true, Tree: map[string]chEntry{"dst": f.d.St.Tree["dst"], "parent/dst": *want("new\n")},
+		Steps: []chStep{{Path: "parent/dst", Want: want("new\n"), Expect: f.expect("parent/dst")}}}
+	chApplyHook = func(stage string, i int) error {
+		if stage == "aside" {
+			os.Rename(filepath.Join(f.d.Dir, "parent"), filepath.Join(f.d.Dir, "parent-moved"))
+			os.Symlink(".", filepath.Join(f.d.Dir, "parent"))
+		}
+		return nil
+	}
+	if _, err := f.d.runApply(context.Background(), nil, a); err != nil {
+		t.Fatal(err)
+	}
+	if f.read("dst") != "unrelated\n" || f.read("parent-moved/dst") != "new\n" {
+		t.Fatalf("a link swapped in after the check was followed: dst=%q", f.read("dst"))
+	}
+	if k := f.kept(); len(k) != 0 {
+		t.Fatalf("kept: %v", k)
+	}
+}
+
+func TestApplyRecordsAnInPlaceEditAfterTheLinkAsAnEdit(t *testing.T) {
+	f := newApplyFixture(t, applySeed)
+	chApplyHook = func(stage string, i int) error {
+		if stage == "linked" && i == 2 {
+			return errors.New("interrupted")
+		}
+		return nil
+	}
+	f.d.runApply(context.Background(), nil, f.plan())
+	chApplyHook = nil
+	full := filepath.Join(f.d.Dir, "c/d.txt")
+	info, _ := os.Stat(full)
+	fh, err := os.OpenFile(full, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fh.WriteString("edited in place, longer\n")
+	fh.Close()
+	os.Chtimes(full, info.ModTime().Add(-10*time.Second), info.ModTime().Add(-10*time.Second))
+	f.d.reload()
+	if _, err := f.d.resumeApply(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	s, err := f.d.scan(false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(s.Modified, ",") != "c/d.txt" {
+		t.Fatalf("an in-place edit after the link must show as an edit: modified %v", s.Modified)
+	}
+}
+
+func TestApplyChecksTheStagedCopyBeforeTouchingTheDirectory(t *testing.T) {
+	f := newApplyFixture(t, applySeed)
+	a := f.plan()
+	os.WriteFile(filepath.Join(f.d.Dir, chMetaDir, objectName(want("a, new\n").OID)), []byte("damaged"), 0o600)
+	if _, err := f.d.runApply(context.Background(), nil, a); reasonOf(err) != "corrupt_staging" {
+		t.Fatalf("a damaged staged copy: %v", err)
+	}
+	if f.read("a.txt") != "a, old\n" {
+		t.Fatal("the original was moved before the staged copy was checked")
+	}
+}
+
+func TestApplyNeverWritesTheMetadataFolder(t *testing.T) {
+	f := newApplyFixture(t, applySeed)
+	f.stage("markers\n")
+	before, _ := os.ReadFile(filepath.Join(f.d.Dir, chMetaDir, chStateFile))
+	res, err := f.d.runApply(context.Background(), nil, &chApply{Kind: "test", Head: f.d.St.Head, Base: f.d.St.Base, Staged: true, Tree: f.d.St.Tree,
+		Steps: []chStep{{Path: chMetaDir + "/" + chStateFile, Want: want("markers\n")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.ReadFile(filepath.Join(f.d.Dir, chMetaDir, chStateFile))
+	if len(res.Blocked) != 1 || strings.Contains(string(after), "markers") || len(before) == 0 {
+		t.Fatalf("a step under the metadata folder: blocked %+v", res.Blocked)
+	}
+	if k := f.kept(); len(k) != 0 {
+		t.Fatalf("kept: %v", k)
+	}
+}
+
+func TestApplyReplayLeavesAFileRecreatedAfterAFinishedRemoval(t *testing.T) {
+	f := newApplyFixture(t, applySeed)
+	chApplyHook = func(stage string, i int) error {
+		if stage == "applied" {
+			return errors.New("interrupted")
+		}
+		return nil
+	}
+	f.d.runApply(context.Background(), nil, f.plan())
+	chApplyHook = nil
+	f.write("b.txt", "b\n")
+	f.d.reload()
+	if _, err := f.d.resumeApply(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.read("b.txt") != "b\n" {
+		t.Fatal("the replay removed a file recreated after its removal had finished")
+	}
+}
+
+func TestTakeAcceptsPathsWithEquals(t *testing.T) {
+	c := &chConflict{Paths: []chConflictPath{{Path: "argument=value.txt"}}}
+	got, err := parseTakes(c, []string{"argument=value.txt=target"})
+	if err != nil || got["argument=value.txt"] != "target" {
+		t.Fatalf("%v %v", got, err)
 	}
 }

@@ -220,7 +220,7 @@ one JSON object, or one per line for `watch`; failures print
 | `status <dir> [-full]` | unsaved local edits, held-back files, and the server's answer |
 | `save <dir> [-m note] [-include path]… [-full]` | sends the local edits as one atomic save and prints the answer |
 | `watch <dir> [-interval 1s] [-settle 2s] [-poll 3s] [-include path]…` | saves settled edits by itself and prints a line whenever the answer changes |
-| `sync <dir> [-m note] [-take path=side]… [-allow-markers] [-abort]` | saves unsaved edits, brings the change onto the target's tip and updates the directory; resolves conflicts on a second run |
+| `sync <dir> [-m note] [-include path]… [-take path=side]… [-allow-markers] [-abort]` | saves unsaved edits, brings the change onto the target's tip and updates the directory; resolves conflicts on a second run |
 | `land <dir>`, `abandon <dir>` | lands or abandons the change |
 
 ### From an empty directory to a landed change
@@ -348,10 +348,12 @@ conflict files, `sync -abort`) goes through one routine:
 
 1. The new contents are downloaded into `objects/`, named by blob ID and checked
    against it, before anything in the working tree is touched.
-2. Each path is resolved from the directory one component at a time; a
+2. Each path is resolved from the directory one component at a time, opening
+   each directory without following links and working relative to the opened
+   directory from then on, so a link swapped in meanwhile is never followed. A
    component that isn't a real directory (a link, a file, a special file) stops
    that path, which is reported as `blocked` and left alone, as is everything
-   below it. Links are never followed, on a first run or a replay.
+   below it. Paths under `.unbottle-change/` are never written.
 3. Whatever is at a path is moved into `work/` before the path is replaced or
    emptied, and compared with what the directory was recorded to hold: if it is
    that, it is discarded; if not (someone wrote to it), it goes to `kept/` and
@@ -359,9 +361,11 @@ conflict files, `sync -abort`) goes through one routine:
    if anything appeared there meanwhile; that newcomer is moved to `kept/` the
    same way, as is anything that appears at a path just emptied. Nothing in the
    working tree is ever overwritten or deleted in place.
-4. `apply.json` records the head the directory is moving to and every step;
-   each step can be repeated, so the next command finishes an interrupted
-   update by itself, and never leaves two copies to sort out by hand.
+4. `apply.json` records the head the directory is moving to and every step,
+   and each finished step leaves a marker; the next command finishes an
+   interrupted update by itself, never redoes a finished step, and never leaves
+   two copies to sort out by hand. A file placed by a step is hashed when it is
+   recorded, so an edit made to it in the meantime shows as an edit.
 
 Other tools can see a mixture of old and new files while an update runs.
 Working files are not fsynced; the state and journals are. A file whose new
@@ -434,8 +438,10 @@ anything else) already there is refused and named.
 
 ### Sync and conflicts
 
-`sync` first saves any unsaved edits, as `save` would (`-m` gives the note);
-if that save can't complete it stops there. It then syncs against the tip it
+`sync` first saves any unsaved edits, as `save` would (`-m` gives the note,
+`-include` names held-back files to send); if that save can't complete, or an
+edit of a file the change has is held back (too large, or named like a
+credential), it stops there and names them. `land` refuses the same way. It then syncs against the tip it
 read (`expectedTip`) and updates the directory to the new head.
 
 When the merge conflicts, nothing is synced yet and the directory enters a
@@ -453,18 +459,21 @@ waiting state:
   change's.
 
 While a sync waits, `save` and `watch` send every other edit but never the
-conflicting files, so marker text can't be saved by accident; `land` refuses;
+conflicting files (a conflicting `.gitignore` holds back the new files it
+governs until it is resolved), so marker text can't be saved by accident; `land` refuses;
 and `status` lists each conflicting file with what the next `sync` would send
 for it. The agent resolves each file by editing it (or replacing or deleting
-it), or picks a version with `-take path=target|change|base|delete`, and runs
+it), or picks a version with `-take path=target|change|base|delete` (the
+directory then gets that version, keeping any edit as above), and runs
 `sync` again, which refuses while marker lines remain (`-allow-markers` sends
 them), sends the resolutions and updates the directory. If the target moved
 meanwhile without changing the conflict, the resolutions are sent against the
 new tip; if it changed it, nothing is sent and `sync -abort` is the way on.
 `sync -abort` puts the change's versions back through the routine (anything
 edited goes to `kept/`) and leaves the waiting state. A conflict where one side
-is a directory, a symlink or a submodule is reported, not written: resolve it
-with `get_change_conflicts` and `sync_change`.
+is a directory, a symlink or a submodule, or on a path under
+`.unbottle-change/`, is reported, not written: resolve it with
+`get_change_conflicts` and `sync_change`.
 
 ### Requests and speed
 

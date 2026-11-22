@@ -95,6 +95,13 @@ func (d *chDir) scan(full bool, include map[string]bool) (*chScan, error) {
 			}
 			return nil
 		}
+		if sides[rel] && name == ".gitignore" {
+			dir := path.Dir(rel)
+			if dir == "." {
+				dir = ""
+			}
+			ign.files[dir] = &ignoreFile{dir: dir, unsupported: []ignoreRule{{source: rel, text: "is waiting for a conflict to be resolved"}}}
+		}
 		if strings.HasPrefix(name, chTmpPrefix) || sides[rel] {
 			return nil
 		}

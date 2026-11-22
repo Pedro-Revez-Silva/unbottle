@@ -111,9 +111,11 @@ func chSyncCmd(ctx context.Context, args []string) error {
 	allow := fs.Bool("allow-markers", false, "send resolved files even if they still contain conflict-marker lines")
 	abort := fs.Bool("abort", false, "drop a sync that is waiting for its conflicts to be resolved")
 	msg := fs.String("m", "", "a note for the save of unsaved edits that sync makes first")
+	var include multiFlag
+	fs.Var(&include, "include", "save this held-back or ignored path too before syncing (repeatable)")
 	var take multiFlag
 	fs.Var(&take, "take", "resolve a conflicting path with one version: path=base|change|target|delete (repeatable)")
-	pos, err := chParse(fs, args, 1, 1, "sync <dir> [-m note] [-take path=base|change|target|delete]... [-allow-markers] [-abort]")
+	pos, err := chParse(fs, args, 1, 1, "sync <dir> [-m note] [-include path]... [-take path=base|change|target|delete]... [-allow-markers] [-abort]")
 	if err != nil {
 		return err
 	}
@@ -126,14 +128,17 @@ func chSyncCmd(ctx context.Context, args []string) error {
 		case len(take) > 0:
 			return chFail("usage", nil, "-take is for a sync that is waiting for its conflicts to be resolved")
 		}
-		return d.startSync(ctx, api, *msg)
+		return d.startSync(ctx, api, *msg, includeSet(include))
 	})
 }
 
-func (d *chDir) startSync(ctx context.Context, api *chAPI, msg string) error {
-	s, saved, err := d.save(ctx, api, msg, nil, false)
+func (d *chDir) startSync(ctx context.Context, api *chAPI, msg string, include map[string]bool) error {
+	s, saved, err := d.save(ctx, api, msg, include, false)
 	if err != nil {
 		return fmt.Errorf("nothing was synced: saving your edits first failed: %w", err)
+	}
+	if held := d.heldTracked(s); len(held) > 0 {
+		return chFail("unsaved_edits", map[string]any{"paths": held}, "nothing was synced: these edits can't be saved yet, so the directory isn't updated: %s (see status; name a file with -include to send it, or move the edit aside)", strings.Join(held, ", "))
 	}
 	for attempt := 0; attempt < 3; attempt++ {
 		ch, err := d.currentChange(ctx, api)
@@ -196,6 +201,10 @@ func (d *chDir) fetchConflicts(ctx context.Context, api *chAPI) (*chConflictsAns
 				return nil, chFail("unsupported_conflict", map[string]any{"path": c.Path, "type": s.Type},
 					"%s conflicts as a %s on one side; this client only resolves conflicts between files (use get_change_conflicts and sync_change over MCP or REST)", c.Path, s.Type)
 			}
+		}
+		if reserved(c.Path) {
+			return nil, chFail("unsupported_conflict", map[string]any{"path": c.Path},
+				"%s conflicts under %s, which belongs to this client; resolve it with get_change_conflicts and sync_change over MCP or REST", c.Path, chMetaDir)
 		}
 		if c.Base == nil && c.Head == nil && c.Target == nil {
 			return nil, chFail("unsupported_conflict", map[string]any{"path": c.Path},
@@ -384,7 +393,12 @@ func parseTakes(c *chConflict, takes []string) (map[string]string, error) {
 		paths[cp.Path] = true
 	}
 	for _, t := range takes {
-		p, side, ok := strings.Cut(t, "=")
+		i := strings.LastIndex(t, "=")
+		ok := i > 0
+		p, side := t, ""
+		if ok {
+			p, side = t[:i], t[i+1:]
+		}
 		p = strings.TrimPrefix(path.Clean("/"+p), "/")
 		if !ok || !paths[p] || (side != "base" && side != "change" && side != "target" && side != "delete") {
 			return nil, chFail("usage", map[string]any{"take": t}, "-take wants path=base|change|target|delete for a conflicting path; got %q", t)
@@ -406,6 +420,7 @@ func (d *chDir) resolveSync(ctx context.Context, api *chAPI, allow bool, takes [
 	for _, cp := range c.Paths {
 		if side, ok := chosen[cp.Path]; ok {
 			v := cp.version(side)
+			w.Force = append(w.Force, cp.Path)
 			if side == "delete" || v == nil {
 				ops = append(ops, chSaveOp{Op: "delete", Path: cp.Path})
 				continue
