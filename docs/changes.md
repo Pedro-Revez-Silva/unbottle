@@ -264,34 +264,38 @@ in the demonstration (`-json` prints the same as
 `{"event": "overlap", "with": "ch_…", "paths": [...], "time": …, "change": …}`):
 
 ```text
-07:59:49 saved            1 edit(s) as 083b70c66c54: src/greet.go
-07:59:49 overlap          ch_ak2i74q5a75ef7yqjtmmuvhxpe "Greet in French" by local also changes src/greet.go
-07:59:57 target_moved     main moved from 2c527c3e719b to 0271096975f3
-07:59:57 conflict         conflicts with main at 0271096975f3 in src/greet.go; run: unbottle change sync <dir>
-07:59:57 overlap_cleared  no longer overlaps ch_ak2i74q5a75ef7yqjtmmuvhxpe "Greet in French"
-07:59:57 not_landable     not landable: conflict
+09:31:31 saved            1 edit(s) as ed8203ebb853: src/greet.go
+09:31:31 overlap          ch_wk3s2tocce6ktz5zhfcnixt7gy "Greet in French" by local also changes src/greet.go
+09:31:40 target_moved     main moved from c50a91070569 to 04b722327ff6
+09:31:40 conflict         conflicts with main at 04b722327ff6 in src/greet.go; run: unbottle change sync <dir>
+09:31:40 overlap_cleared  no longer overlaps ch_wk3s2tocce6ktz5zhfcnixt7gy "Greet in French"
+09:31:40 not_landable     not landable: conflict
+09:31:47 sync_pending     a sync waits for src/greet.go; those files are not saved until it is resolved with unbottle change sync agent-b
 ```
 
 ```text
   $ unbottle change sync agent-b
-  1 file(s) conflict with main at 0271096975f3; nothing was synced yet
-  sync waiting for resolution against main at 0271096975f3:
-    src/greet.go: edit out the conflict markers (<<<<<<< target, >>>>>>> change)
+  1 file(s) conflict with main at 04b722327ff6; nothing was synced yet
+  sync waiting for resolution against main at 04b722327ff6 (save and watch leave these files alone until then):
+    src/greet.go: edit out the conflict markers (<<<<<<< target, >>>>>>> change); now sends unresolved: conflict markers left
+        base version: agent-b/.unbottle-change/conflict/1-base
+        change version: agent-b/.unbottle-change/conflict/1-change
+        target version: agent-b/.unbottle-change/conflict/1-target
   then run: unbottle change sync agent-b   (or sync -abort)
 
   $ cat agent-b/src/greet.go
   package shop
 
   func Greeting(name string) string {
-  <<<<<<< target main at 0271096975f3
+  <<<<<<< target main at 04b722327ff6
       return "Bonjour, " + name
   =======
       return "Hola, " + name
-  >>>>>>> change ch_zanpd3dc7gvhvw72vaxo3wydha at 083b70c66c54
+  >>>>>>> change ch_32izbkslwkjqlc4oputo6o5eue at ed8203ebb853
   }
 
   $ unbottle change sync agent-b
-  resolved 1 file(s) and synced onto main at 0271096975f3: the change is now ecbf4026e08a
+  resolved 1 file(s) and synced onto main at 04b722327ff6: the change is now f178c39c40de
   server: merges cleanly onto main; landable
 ```
 
