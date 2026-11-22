@@ -516,7 +516,12 @@ Reading them:
   restart on the same data 1,009 ms.
 - **API-token use recorded once a minute.** Every API-token request used to
   write the token's `last_used_at`, taking SQLite's single write lock. It is now
-  written at most once a minute per token, off the request's path. The same
+  written at most once a minute per token by each server process, off the
+  request's path; the settings screen shows "just now" for anything under a
+  minute. Expiry, revocation, the user, the tenant and the membership are still
+  checked on every request. The write is best-effort: if the process stops
+  before it commits, or it fails, the token keeps its previous value (empty for
+  a token's first use) until its next use a minute later. The same
   procedure as above, three runs before and three after in the order before,
   after, before, after, before, after, without Litestream:
 
@@ -533,13 +538,17 @@ Reading them:
   |---|---|---|
   | waits for one of the 8 database connections | 341,000-458,000 | 296,000-323,000 |
   | time spent in those waits, summed over requests | 6,200-10,000 s | 5,300-6,700 s |
+
+  The two connection rows are deltas of the pool's counters between the first
+  and last five-second samples of each run (which cover all but the first 3.5-4
+  and the last 0.6-4.6 seconds).
   | worst single save | 2.9 s | 2.3 s |
   | land 95th percentile, three-interval medians | 1.4-3.1 s | 1.3-3.0 s |
 
-  Saves held 396 to 524 per second throughout. Connection waits and the time spent in them
-  fell by a fifth to a quarter and the late-run save tail narrowed; most of the remaining waiting is
-  the reads every authenticated request makes (token, user, membership) on the
-  8-connection pool, which this change does not touch.
+  Saves held 396 to 524 per second throughout. Comparing the three-run
+  averages, connection waits fell by 22% and the time spent in them by 24%, and
+  the late-run save tail narrowed. The counters are for the whole pool, not per
+  query, so they do not show which reads make up the remaining waiting.
 - **With Litestream 0.5.2, the version `deploy/compose.yml` runs, the
   write-ahead log kept growing under this load.** In one run each before and
   after the fix with Litestream replicating to a local file replica, the log

@@ -141,7 +141,8 @@ type Service struct {
 	refreshing    map[int64]*sync.Mutex
 	refreshFailed map[int64]time.Time
 	locks         map[string]*sync.Mutex
-	recordingUse  sync.Map
+	useMu         sync.Mutex
+	useClaimed    map[string]time.Time
 }
 
 const tokenUseInterval = time.Minute
@@ -460,7 +461,7 @@ func (s *Service) fromTokenHash(ctx context.Context, h string) (*Identity, error
 	if err != nil || !s.usable(t) {
 		return nil, ErrUnauthenticated
 	}
-	s.recordTokenUse(tid, parseTS(lastUsed))
+	s.recordTokenUse(h, parseTS(lastUsed))
 	id, err := s.identity(ctx, uid, t)
 	if err != nil {
 		return nil, err
@@ -471,21 +472,48 @@ func (s *Service) fromTokenHash(ctx context.Context, h string) (*Identity, error
 	return id, nil
 }
 
-func (s *Service) recordTokenUse(tid int64, last time.Time) {
+func (s *Service) claimTokenUse(h string, last time.Time) (time.Time, time.Time, bool) {
 	now := s.now()
-	if now.Sub(last) < tokenUseInterval {
-		return
+	cutoff := now.Add(-tokenUseInterval).Truncate(time.Second)
+	if !last.Before(cutoff) && !last.After(now) {
+		return now, cutoff, false
 	}
-	if _, busy := s.recordingUse.LoadOrStore(tid, true); busy {
+	s.useMu.Lock()
+	defer s.useMu.Unlock()
+	if at, ok := s.useClaimed[h]; ok && !at.Before(cutoff) && !at.After(now) {
+		return now, cutoff, false
+	}
+	if s.useClaimed == nil || len(s.useClaimed) >= 10000 {
+		kept := map[string]time.Time{}
+		for k, at := range s.useClaimed {
+			if !at.Before(cutoff) {
+				kept[k] = at
+			}
+		}
+		s.useClaimed = kept
+	}
+	s.useClaimed[h] = now
+	return now, cutoff, true
+}
+
+func (s *Service) recordTokenUse(h string, last time.Time) {
+	now, cutoff, claimed := s.claimTokenUse(h, last)
+	if !claimed {
 		return
 	}
 	go func() {
-		defer s.recordingUse.Delete(tid)
-		if _, err := s.DB.ExecContext(context.Background(), `UPDATE api_tokens SET last_used_at=? WHERE id=? AND last_used_at<?`,
-			ts(now), tid, ts(now.Add(-tokenUseInterval))); err != nil {
-			slog.Warn("recording API token use", "token", tid, "err", err)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := s.writeTokenUse(ctx, h, now, cutoff); err != nil {
+			slog.Warn("recording API token use", "err", err)
 		}
 	}()
+}
+
+func (s *Service) writeTokenUse(ctx context.Context, h string, now, cutoff time.Time) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE api_tokens SET last_used_at=? WHERE hash=? AND (last_used_at<? OR last_used_at>?)`,
+		ts(now), h, ts(cutoff), ts(now))
+	return err
 }
 
 // Querier is the part of *sql.DB and *sql.Tx that StillActive needs.
