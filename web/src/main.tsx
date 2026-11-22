@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Outlet, RouterProvider, createRootRoute, createRoute, createRouter, lazyRouteComponent } from "@tanstack/react-router";
-import { StrictMode, useEffect, useState } from "react";
+import { Outlet, RouterProvider, createRootRoute, createRoute, createRouter, lazyRouteComponent, useRouterState, DefaultGlobalNotFound } from "@tanstack/react-router";
+import { StrictMode, Suspense, lazy, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { announce, identityKey, watchIdentity } from "./lib/identity";
 import { ApiError, api, type AuthMode, type Me } from "./lib/api";
@@ -117,7 +117,25 @@ function PageFallback() {
   );
 }
 
-const rootRoute = createRootRoute({ component: Root });
+const PublicMissing = lazy(() => import("./routes/PublicRepo").then((m) => ({ default: m.PublicMissing })));
+const isPublicPath = (pathname: string) => pathname.startsWith("/public/");
+
+function Shell() {
+  const inPublic = useRouterState({ select: (s) => isPublicPath(s.location.pathname) });
+  return inPublic ? <Outlet /> : <Root />;
+}
+
+function NotFound() {
+  const inPublic = useRouterState({ select: (s) => isPublicPath(s.location.pathname) });
+  if (!inPublic) return <DefaultGlobalNotFound />;
+  return (
+    <Suspense fallback={<PageFallback />}>
+      <PublicMissing />
+    </Suspense>
+  );
+}
+
+const rootRoute = createRootRoute({ component: Shell, notFoundComponent: NotFound });
 const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: HomePage });
 const newRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -230,10 +248,28 @@ const changesRoute = createRoute({
   component: loadChanges("ChangesPage"),
 });
 const changeRoute = createRoute({ getParentRoute: () => rootRoute, path: "/repos/$name/changes/$change", component: loadChanges("ChangePage") });
+const loadPublic = (page: "PublicCodePage" | "PublicHistoryPage") => lazyRouteComponent(() => import("./routes/PublicRepo"), page);
+const publicRepoRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/public/repos/$id",
+  validateSearch: (s: Record<string, unknown>): { rev?: string; path?: string; file?: string } => {
+    const file = text(s.file);
+    return { rev: text(s.rev), ...(file ? { file } : { path: text(s.path) }) };
+  },
+  component: loadPublic("PublicCodePage"),
+});
+const publicHistoryRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/public/repos/$id/history",
+  validateSearch: (s: Record<string, unknown>): { rev?: string; path?: string } => ({ rev: text(s.rev), path: text(s.path) }),
+  component: loadPublic("PublicHistoryPage"),
+});
 const router = createRouter({
   routeTree: rootRoute.addChildren([
     homeRoute, newRoute, prRoute, settingsRoute, reposRoute, repoRoute, repoHistoryRoute, repoBranchesRoute, repoSettingsRoute, repoAccessRoute,
     labRoute, labChangeRoute, labCandidateRoute, labIntegrationRoute, changesRoute, changeRoute,
+    publicRepoRoute,
+    publicHistoryRoute,
   ]),
   defaultPreload: "intent",
   // React Query owns data freshness; let every preload reach the loader.

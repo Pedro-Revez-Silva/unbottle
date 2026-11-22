@@ -1,9 +1,9 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useRouterState, useSearch } from "@tanstack/react-router";
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppBar } from "../components/AppBar";
 import { CodeView } from "../components/CodeView";
-import { ApiError, api, type RepoBlob, type RepoInfo, type Refs, type TreeEntry } from "../lib/api";
+import { ApiError, api, type History, type RepoBlob, type RepoInfo, type Refs, type Tree, type TreeEntry } from "../lib/api";
 import { changesApi } from "../lib/changes";
 import { VisibilityBadge } from "./Publications";
 import { labApi } from "../lib/lab";
@@ -24,6 +24,69 @@ export const branchRev = (name: string) => (isCommit(name) ? `refs/heads/${name}
 const defaultRev = (r: RepoInfo) => branchRev(r.defaultBranch);
 const definitive = (e: unknown) => e instanceof ApiError && (e.status === 404 || e.status === 503);
 const notFound = new ApiError(404, "not found");
+
+export type RepoSource = {
+  key: readonly unknown[];
+  fresh?: boolean;
+  refs: () => Promise<Refs>;
+  tree: (rev: string, path: string) => Promise<Tree>;
+  blob: (rev: string, path: string) => Promise<RepoBlob>;
+  history: (rev: string, path: string, cursor?: string) => Promise<History>;
+  codeRoute: string;
+  historyRoute: string;
+  params: Record<string, string>;
+};
+
+const SourceContext = createContext<RepoSource | undefined>(undefined);
+export const RepoSourceProvider = SourceContext.Provider;
+
+function useSource() {
+  const source = useContext(SourceContext);
+  if (!source) throw new Error("Repository pages need a RepoSourceProvider");
+  return source;
+}
+
+export function memberSource(name: string): RepoSource {
+  return {
+    key: ["repos", name],
+    refs: () => api.refs(name),
+    tree: (rev, path) => api.tree(name, rev, path),
+    blob: (rev, path) => api.blob(name, rev, path),
+    history: (rev, path, cursor) => api.history(name, rev, path, cursor),
+    codeRoute: "/repos/$name",
+    historyRoute: "/repos/$name/history",
+    params: { name },
+  };
+}
+
+type PlaceProps = { page?: "code" | "history"; search: CodeSearch; replace?: boolean };
+
+function useGo() {
+  const source = useSource();
+  const navigate = useNavigate();
+  return useCallback(
+    ({ page = "code", search, replace }: PlaceProps) =>
+      navigate({ to: (page === "code" ? source.codeRoute : source.historyRoute) as "/repos/$name", params: source.params as { name: string }, search, replace }),
+    [source, navigate],
+  );
+}
+
+function At({ page = "code", search, children, ...rest }: { page?: "code" | "history"; search?: CodeSearch; children: ReactNode; className?: string; title?: string; "aria-label"?: string }) {
+  const source = useSource();
+  return (
+    <Link activeOptions={exactly} to={(page === "code" ? source.codeRoute : source.historyRoute) as "/repos/$name"} params={source.params as { name: string }} search={search ?? {}} {...rest}>
+      {children}
+    </Link>
+  );
+}
+
+const unkept = { staleTime: 0, gcTime: 0 };
+const caching = (source: RepoSource, rev?: string) => (source.fresh ? unkept : rev === undefined ? {} : { staleTime: staleFor(rev) });
+
+function useSourceRefs(enabled = true) {
+  const source = useSource();
+  return useQuery({ queryKey: [...source.key, "refs"], queryFn: source.refs, enabled, ...caching(source) });
+}
 
 export function useRepo(name: string) {
   return useQuery({ queryKey: ["repos", name, "info"], queryFn: () => api.repo(name) });
@@ -104,6 +167,11 @@ export function RepoShell({ name, tab, children }: { name: string; tab: RepoTab;
           <h1>{name}</h1>
           {r && r.view !== "published" && (r.native ? <span className="tag">hosted by Unbottle</span> : <span className="tag">mirror of {r.githubOwner}/{r.githubRepo}</span>)}
           {r && <VisibilityBadge visibility={r.visibilityInEffect ?? r.visibility} published={r.view === "published"} />}
+          {r?.view === "full" && r.visibilityInEffect === "public" && (
+            <a className="tag public-link" href={`/public/repos/${r.id}`} title="The public page anyone can open, with or without an account">
+              Public page ↗
+            </a>
+          )}
           {r?.permission && <span className="tag" title="Your permission in this repository">{r.permission}</span>}
           <span className="spacer" />
           {r?.githubUrl && (
@@ -215,15 +283,18 @@ function TabLink({ name, tab, current, children }: { name: string; tab: RepoTab;
 export function LoadError({ what, error, retry, busy }: { what: string; error: Error; retry: () => void; busy: boolean }) {
   const missing = error instanceof ApiError && error.status === 404;
   const unavailable = error instanceof ApiError && error.status === 503 && error.data.reason === "published_view_unavailable";
+  const crowded = error instanceof ApiError && error.status === 503 && error.data.reason === "busy";
   return (
     <div className="empty-card" role="alert">
-      <strong>{missing ? "Not found" : unavailable ? "Temporarily unavailable" : `Couldn't load ${what}`}</strong>
+      <strong>{missing ? "Not found" : unavailable || crowded ? "Temporarily unavailable" : `Couldn't load ${what}`}</strong>
       <span>
         {missing
           ? "It doesn't exist here, or you don't have access to it."
           : unavailable
             ? "The published view of this repository can't be served right now. Try again in a moment."
-            : error.message}
+            : crowded
+              ? "Unbottle is busy right now. Try again shortly."
+              : error.message}
       </span>
       {!missing && (
         <button onClick={retry} disabled={busy}>
@@ -296,7 +367,7 @@ export function CloneBox({ r, firstPush }: { r: RepoInfo; firstPush?: boolean })
   );
 }
 
-function Command({ text }: { text: string }) {
+export function Command({ text }: { text: string }) {
   return (
     <span className="copy-field">
       <code className="cmd" tabIndex={0} aria-label={`Command: ${text}`}>
@@ -307,7 +378,7 @@ function Command({ text }: { text: string }) {
   );
 }
 
-function CopyField({ label, value }: { label: string; value: string }) {
+export function CopyField({ label, value }: { label: string; value: string }) {
   const id = useId();
   return (
     <div className="clone-field">
@@ -355,9 +426,14 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
 
 export function RepoCodePage() {
   const { name } = useParams({ strict: false }) as { name: string };
+  const source = useMemo(() => memberSource(name), [name]);
   return (
     <RepoShell name={name} tab="code">
-      {(r) => <Code r={r} />}
+      {(r) => (
+        <RepoSourceProvider value={source}>
+          <CodeBrowser r={r} />
+        </RepoSourceProvider>
+      )}
     </RepoShell>
   );
 }
@@ -366,7 +442,7 @@ export function useRefs(name: string, enabled = true) {
   return useQuery({ queryKey: ["repos", name, "refs"], queryFn: () => api.refs(name), enabled });
 }
 
-function Code({ r }: { r: RepoInfo }) {
+export function CodeBrowser({ r }: { r: RepoInfo }) {
   const search = useSearch({ strict: false }) as CodeSearch;
   const rev = search.rev || defaultRev(r);
   const file = search.file;
@@ -410,23 +486,21 @@ function EmptyRepo({ r }: { r: RepoInfo }) {
 }
 
 function CodeToolbar({ r, rev, path, file }: { r: RepoInfo; rev: string; path: string; file: boolean }) {
-  const navigate = useNavigate();
-  const refs = useRefs(r.name);
+  const go = useGo();
+  const refs = useSourceRefs();
   const parts = path ? path.split("/") : [];
   return (
     <div className="code-toolbar">
       <RefSelect
         refs={refs.data}
         rev={rev}
-        onChange={(next) => navigate({ to: "/repos/$name", params: { name: r.name }, search: file ? { rev: next, file: path } : { rev: next, path: path || undefined } })}
+        onChange={(next) => go({ search: file ? { rev: next, file: path } : { rev: next, path: path || undefined } })}
       />
       <nav aria-label="Location">
         <ol className="crumbs">
           <li>
             {parts.length ? (
-              <Link activeOptions={exactly} to="/repos/$name" params={{ name: r.name }} search={{ rev: revParam(r, rev) }}>
-                {r.name}
-              </Link>
+              <At search={{ rev: revParam(r, rev) }}>{r.name}</At>
             ) : (
               <span aria-current="location">{r.name}</span>
             )}
@@ -439,9 +513,7 @@ function CodeToolbar({ r, rev, path, file }: { r: RepoInfo; rev: string; path: s
                 {last ? (
                   <span aria-current="location">{p}</span>
                 ) : (
-                  <Link activeOptions={exactly} to="/repos/$name" params={{ name: r.name }} search={{ rev: revParam(r, rev), path: sub }}>
-                    {p}
-                  </Link>
+                  <At search={{ rev: revParam(r, rev), path: sub }}>{p}</At>
                 )}
               </li>
             );
@@ -449,9 +521,9 @@ function CodeToolbar({ r, rev, path, file }: { r: RepoInfo; rev: string; path: s
         </ol>
       </nav>
       <span className="spacer" />
-      <Link activeOptions={exactly} to="/repos/$name/history" params={{ name: r.name }} search={{ rev: revParam(r, rev), path: path || undefined }} className="small">
+      <At page="history" search={{ rev: revParam(r, rev), path: path || undefined }} className="small">
         History{path ? " of this path" : ""}
-      </Link>
+      </At>
     </div>
   );
 }
@@ -500,18 +572,16 @@ function RevNote({ r, rev, commit, path, file }: { r: RepoInfo; rev: string; com
           <span>
             Commit <code className="sha">{short(commit)}</code>: this link always shows the same content.
           </span>
-          <Link activeOptions={exactly} to="/repos/$name" params={{ name: r.name }} search={file ? { file: path } : { path: path || undefined }}>
-            Go to {r.defaultBranch}
-          </Link>
+          <At search={file ? { file: path } : { path: path || undefined }}>Go to {r.defaultBranch}</At>
         </>
       ) : (
         <>
           <span>
             <code>{rev}</code> is at <code className="sha">{short(commit)}</code>
           </span>
-          <Link activeOptions={exactly} to="/repos/$name" params={{ name: r.name }} search={search} title="A link to this exact commit that won't change when the branch moves">
+          <At search={search} title="A link to this exact commit that won't change when the branch moves">
             Permalink
-          </Link>
+          </At>
         </>
       )}
     </p>
@@ -519,14 +589,15 @@ function RevNote({ r, rev, commit, path, file }: { r: RepoInfo; rev: string; com
 }
 
 function TreeView({ r, rev, path }: { r: RepoInfo; rev: string; path: string }) {
-  const tree = useQuery({ queryKey: ["repos", r.name, "tree", rev, path], queryFn: () => api.tree(r.name, rev, path), staleTime: staleFor(rev) });
+  const source = useSource();
+  const tree = useQuery({ queryKey: [...source.key, "tree", rev, path], queryFn: () => source.tree(rev, path), ...caching(source, rev) });
   const heading = useMoveFocus(path);
-  const navigate = useNavigate();
+  const go = useGo();
   // A file's path (an old link, or a folder replaced by a file): show the file instead.
   const isFile = tree.error instanceof ApiError && tree.error.data.reason === "not_a_tree";
   useEffect(() => {
-    if (isFile) navigate({ to: "/repos/$name", params: { name: r.name }, search: { rev: revParam(r, rev), file: path }, replace: true });
-  }, [isFile, navigate, r, rev, path]);
+    if (isFile) go({ search: { rev: revParam(r, rev), file: path }, replace: true });
+  }, [isFile, go, r, rev, path]);
   if (tree.isPending || isFile) return <TreeSkeleton />;
   if (tree.error) return <LoadError what="this folder" error={tree.error} retry={() => tree.refetch()} busy={tree.isFetching} />;
   const t = tree.data;
@@ -544,12 +615,12 @@ function TreeView({ r, rev, path }: { r: RepoInfo; rev: string; path: string }) 
         <ul className="tree-list" aria-label={path ? `Contents of ${path}` : "Files"}>
           {path && (
             <li>
-              <Link activeOptions={exactly} to="/repos/$name" params={{ name: r.name }} search={{ rev: revParam(r, rev), path: parent(path) }} aria-label="Parent folder">
+              <At search={{ rev: revParam(r, rev), path: parent(path) }} aria-label="Parent folder">
                 <span className="tree-icon" aria-hidden>
                   ↰
                 </span>
                 <span className="tree-name">..</span>
-              </Link>
+              </At>
             </li>
           )}
           {t.entries.map((e) => (
@@ -591,13 +662,7 @@ function TreeRow({ r, rev, e }: { r: RepoInfo; rev: string; e: TreeEntry }) {
     );
   return (
     <li>
-      <Link activeOptions={exactly}
-        to="/repos/$name"
-        params={{ name: r.name }}
-        search={e.type === "tree" ? { rev: revParam(r, rev), path: e.path } : { rev: revParam(r, rev), file: e.path }}
-      >
-        {inner}
-      </Link>
+      <At search={e.type === "tree" ? { rev: revParam(r, rev), path: e.path } : { rev: revParam(r, rev), file: e.path }}>{inner}</At>
     </li>
   );
 }
@@ -635,16 +700,17 @@ function useMoveFocus(key: string) {
 }
 
 function FileView({ r, rev, path }: { r: RepoInfo; rev: string; path: string }) {
-  const blob = useQuery({ queryKey: ["repos", r.name, "blob", rev, path], queryFn: () => api.blob(r.name, rev, path), staleTime: staleFor(rev) });
+  const source = useSource();
+  const blob = useQuery({ queryKey: [...source.key, "blob", rev, path], queryFn: () => source.blob(rev, path), ...caching(source, rev) });
   const hash = useRouterState({ select: (s) => s.location.hash });
   const line = lineAnchor.exec(hash)?.[1];
   const selected = line ? Number(line) : undefined;
   const heading = useMoveFocus(path);
-  const navigate = useNavigate();
+  const go = useGo();
   const isFolder = blob.error instanceof ApiError && blob.error.data.reason === "not_a_blob";
   useEffect(() => {
-    if (isFolder) navigate({ to: "/repos/$name", params: { name: r.name }, search: { rev: revParam(r, rev), path }, replace: true });
-  }, [isFolder, navigate, r, rev, path]);
+    if (isFolder) go({ search: { rev: revParam(r, rev), path }, replace: true });
+  }, [isFolder, go, r, rev, path]);
   // Bring a linked line into view once the file is on screen.
   useEffect(() => {
     if (selected && blob.data) document.getElementById(`L${selected}`)?.scrollIntoView({ block: "center", inline: "nearest" });
@@ -752,27 +818,33 @@ function TextBody({ b, text, selected }: { b: RepoBlob; text: string; selected?:
 
 export function RepoHistoryPage() {
   const { name } = useParams({ strict: false }) as { name: string };
+  const source = useMemo(() => memberSource(name), [name]);
   return (
     <RepoShell name={name} tab="history">
-      {(r) => <HistoryList r={r} />}
+      {(r) => (
+        <RepoSourceProvider value={source}>
+          <HistoryBrowser r={r} />
+        </RepoSourceProvider>
+      )}
     </RepoShell>
   );
 }
 
-function HistoryList({ r }: { r: RepoInfo }) {
+export function HistoryBrowser({ r }: { r: RepoInfo }) {
   const search = useSearch({ strict: false }) as HistorySearch;
-  const navigate = useNavigate();
+  const go = useGo();
+  const source = useSource();
   const rev = search.rev || defaultRev(r);
   const path = search.path ?? "";
   const published = r.view === "published";
-  const refs = useRefs(r.name, !r.empty);
+  const refs = useSourceRefs(!r.empty);
   const history = useInfiniteQuery({
-    queryKey: ["repos", r.name, "history", rev, path],
-    queryFn: ({ pageParam }) => api.history(r.name, rev, path, pageParam || undefined),
+    queryKey: [...source.key, "history", rev, path],
+    queryFn: ({ pageParam }) => source.history(rev, path, pageParam || undefined),
     initialPageParam: "",
     getNextPageParam: (last) => last.nextCursor || undefined,
     enabled: !r.empty,
-    staleTime: staleFor(rev),
+    ...caching(source, rev),
   });
   if (r.empty && published)
     return search.rev || path ? <LoadError what="this location" error={notFound} retry={() => undefined} busy={false} /> : <NothingPublished />;
@@ -780,9 +852,7 @@ function HistoryList({ r }: { r: RepoInfo }) {
     return (
       <div className="empty-card">
         <strong>No commits yet</strong>
-        <Link activeOptions={exactly} to="/repos/$name" params={{ name: r.name }}>
-          See how to push the first branch
-        </Link>
+        <At>See how to push the first branch</At>
       </div>
     );
   const failed = !!history.error && (!history.isFetchNextPageError || definitive(history.error));
@@ -794,14 +864,14 @@ function HistoryList({ r }: { r: RepoInfo }) {
         <RefSelect
           refs={refs.data}
           rev={rev}
-          onChange={(next) => navigate({ to: "/repos/$name/history", params: { name: r.name }, search: { rev: next, path: path || undefined } })}
+          onChange={(next) => go({ page: "history", search: { rev: next, path: path || undefined } })}
         />
         {path && (
           <span className="small">
             Changes to <code>{path}</code> ·{" "}
-            <Link activeOptions={exactly} to="/repos/$name/history" params={{ name: r.name }} search={{ rev: revParam(r, rev) }}>
+            <At page="history" search={{ rev: revParam(r, rev) }}>
               whole repository
-            </Link>
+            </At>
           </span>
         )}
       </div>
@@ -828,15 +898,9 @@ function HistoryList({ r }: { r: RepoInfo }) {
                   {short(c.sha)}
                 </code>
                 <CopyButton text={c.sha} label={`Copy commit ID ${short(c.sha)}`} />
-                <Link activeOptions={exactly}
-                  className="button small"
-                  to="/repos/$name"
-                  params={{ name: r.name }}
-                  search={path ? { rev: c.sha, path } : { rev: c.sha }}
-                  aria-label={`Browse files at ${short(c.sha)}`}
-                >
+                <At className="button small" search={path ? { rev: c.sha, path } : { rev: c.sha }} aria-label={`Browse files at ${short(c.sha)}`}>
                   Browse files
-                </Link>
+                </At>
               </span>
             </li>
           ))}

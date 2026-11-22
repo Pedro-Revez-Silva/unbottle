@@ -125,7 +125,12 @@ Members without a grant then read and clone only the publications: branch names 
 the exact commits someone published. With `UNBOTTLE_PUBLIC_REPOS=on` as well,
 **visibility** `public` also lets anyone outside the workspace, with or without an
 account, read and clone the same publications from the same published store (see
-[public repositories](repository-permissions.md#public-repositories)).
+[public repositories](repository-permissions.md#public-repositories)). They read them in
+the web app at `/public/repos/{id}`, where members with the full view find the address
+on the Access page and in the repository header: Code and History of the published
+branches, raw downloads, previews and the clone address, without signing in. These pages
+don't update live; a withdrawal or a switch away from `public` applies on the visitor's
+next request.
 
 The publications in the database are the only source of truth. Readers never touch
 the repository's own store: they read a **published store**, an immutable bare

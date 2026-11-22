@@ -138,3 +138,7 @@ button[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
 .visibility p, .visibility li { overflow-wrap: anywhere; }
 .visibility-confirm ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .visibility-confirm form input { flex: 1 1 200px; min-width: 0; }
+.public-link { color: var(--accent); border-color: rgba(76, 141, 255, 0.5); }
+.public-link:hover { text-decoration: none; background: var(--bg2); }
+.public-address { display: flex; flex-direction: column; gap: 4px; margin: 12px 0; min-width: 0; }
+.public-address p { margin: 0; }

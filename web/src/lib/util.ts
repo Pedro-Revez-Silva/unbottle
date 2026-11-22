@@ -15,6 +15,12 @@ export function useLiveUpdates() {
       endView(qc);
     });
     es.onmessage = (e) => void applyLiveEvent(qc, JSON.parse(e.data) as LiveEvent);
+    let dropped = false;
+    es.onerror = () => void (dropped = true);
+    es.onopen = () => {
+      if (dropped) void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === "repos" && (q.queryKey[2] === "info" || q.queryKey[2] === "access") });
+      dropped = false;
+    };
     return () => es.close();
   }, [qc]);
 }

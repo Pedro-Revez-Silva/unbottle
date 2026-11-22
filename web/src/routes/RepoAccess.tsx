@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { AppBar } from "../components/AppBar";
-import { RepoTabs } from "./Repo";
+import { CopyField, RepoTabs, useRepo } from "./Repo";
 import { VisibilityBadge, visibilityWords } from "./Publications";
 import { ApiError, api, getCSRF, type RepoAccess, type RepoGrant, type VisibilityPreview, type RepoPermission, type Visibility as VisibilityLevel, type WorkspaceMember } from "../lib/api";
 import { short } from "../lib/util";
@@ -332,6 +332,8 @@ function Visibility({ name, a }: { name: string; a: RepoAccess }) {
   const [target, setTarget] = useState<VisibilityLevel>();
   const stored = a.visibility ?? "private";
   const current: VisibilityLevel = !a.visibilityAvailable ? "private" : stored === "public" && !a.publicAvailable ? "workspace" : stored;
+  const detail = useRepo(name).data;
+  const publicAddress = detail?.view === "full" && detail.visibilityInEffect === "public" && current === "public" ? `${location.origin}/public/repos/${detail.id}` : "";
   const [opening, setOpening] = useState(0);
   const [refusedAt, setRefusedAt] = useState(0);
   const preview = useQuery({
@@ -385,6 +387,12 @@ function Visibility({ name, a }: { name: string; a: RepoAccess }) {
             ? "Anyone, also without an account, can read and clone its published branches, each at the exact commit a writer published. Everything else stays visible only to people with a grant."
             : "Every member of the workspace can list it and read and clone its published branches, each at the exact commit a writer published. Everything else stays visible only to people with a grant."}
       </p>
+      {publicAddress && (
+        <div className="public-address">
+          <CopyField label="Public address" value={publicAddress} />
+          <p className="muted small">Anyone can open this address, with or without an account, and read the published branches.</p>
+        </div>
+      )}
       {stored !== current && (
         <p className="muted small">
           It is recorded as {visibilityWords[stored].toLowerCase()}; that takes effect again when {stored === "public" && a.visibilityAvailable ? "public repositories are" : "repository visibility is"}{" "}

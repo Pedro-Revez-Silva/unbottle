@@ -470,10 +470,38 @@ Per-address rate limiting is the reverse proxy's job; see [security](security.md
   with Try again. A withdrawal or a switch to private reaches an open page through the
   live event stream, which ends on not-found without the withdrawn content. A branch named
   like a full commit ID is browsed through its `refs/heads/` name.
+- **Public address (full view, while `public` is in effect):** the Access page shows the
+  public page's address under "Who can read it" with Copy, and the repository header
+  links to it ("Public page ↗"). Neither appears while the repository is private,
+  workspace-readable, or recorded as public with `UNBOTTLE_PUBLIC_REPOS` off, nor for a
+  member who has only the published view. An open page reads the repository again when
+  its live event stream reconnects, so a restart that turns the setting off removes both.
+- **Public pages (anyone, signed in or not):** `/public/repos/{id}` (Code) and
+  `/public/repos/{id}/history` (History) show a public repository's name, description
+  and published branches; the tree and files at a published branch or a commit reachable
+  from one, with raw downloads and the same inline previews as everywhere else (text as
+  text, Markdown and HTML never rendered, images inline only when their bytes identify
+  them as PNG, JPEG, GIF or WebP); history; the credential-free clone address; and a line
+  saying it is the public view. The header has only the product name and Sign in; there
+  is no Inbox, list, other tab or control. They are the same Code and History screens
+  members use, fed by a data source that only builds `/api/public/repos/{id}` requests
+  and sends no credentials, under a route that sits outside the signed-in application,
+  so opening one never checks or starts a sign-in, opens no live event stream and asks
+  nothing of the member API; a signed-in person gets exactly the same page, with no link
+  into the workspace. A private, workspace-readable, switched-off or missing repository,
+  and an unpublished or missing branch, commit or path, all render one identical
+  not-found page, as does any other address under `/public/`. Once any read answers that
+  the repository isn't there, the whole page becomes that not-found page. Nothing a
+  public page reads is kept for later: going back, forward or to an earlier permalink
+  asks the server again. A `503` shows "Temporarily unavailable" with Try again: "Unbottle is
+  busy right now" when every public slot is taken, and the published-view wording when
+  the published store can't be served. Public pages don't update live: a withdrawal or a
+  switch away from `public` takes effect on the visitor's next request, such as opening
+  another file or reloading, and what is already on screen stays until then.
 
 ### Not built yet
 
-There are no public web pages, no listing or search of public repositories, no automatic
+There is no listing or search of public repositories, no automatic
 following of a branch, no PR visibility for the published view, no published tags, no rate
 limiting of anonymous callers in the server, and no copy of published branches to GitHub.
 

@@ -136,6 +136,36 @@ developer, so Git there serves
 the developer's full view without credentials; development mode never listens beyond
 loopback.
 
+**Pages that render without a session.** The web app's public pages,
+`/public/repos/{id}` and `/public/repos/{id}/history`, are the only screens that render
+for someone who isn't signed in. The server serves them the same `index.html` as every
+other app path, with the same headers and no session check; what keeps them inside the
+public surface is the app's structure, not the document:
+
+- Every address under `/public/` is outside the signed-in application, including ones
+  no route matches or whose ID can't be decoded (those show the public not-found page),
+  so the layout that asks `/api/me`, opens the live event stream and watches the
+  sign-in never mounts on them.
+- Their data source can only build `/api/public/repos/{id}` URLs, for the five public
+  reads the pages use (the repository, refs, tree, blob and history), and calls `fetch`
+  with `credentials: "omit"` and `cache: "no-store"`; downloads and image previews use
+  the `rawUrl` of the public blob answer, which is in the same namespace (being
+  same-origin image and link requests, those carry the browser's cookies, which the
+  public routes never read); nothing read is kept in the page's cache, so a withdrawal
+  also applies to going back or forward; it doesn't use the member API client, so a `401` there can never
+  end a session or redirect. The Code and History screens take their data and their
+  links from that source, so the same screens can't reach a member endpoint from a
+  public route.
+- The only other requests are the app's own static files, and the only way out is the
+  Sign in link to `/auth/login`.
+- File content follows the rules for every page: text is rendered as text, Markdown and
+  HTML are never rendered, and only images whose bytes identify them are shown inline
+  from a sandboxed, `nosniff` raw answer.
+
+A browser test watches every request on every public page and interaction, for a
+visitor and for a signed-in member, and fails on anything outside the public namespace
+and the static files.
+
 **What to put in front of it.** The server does no per-address rate limiting and no bot
 detection. Before turning the setting on, put a reverse proxy in front that rate-limits
 `/api/public/` and anonymous `/git/` requests per address, limits request and idle time,

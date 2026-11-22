@@ -296,6 +296,32 @@ unservable store); a withdrawal from Code and from History, the last withdrawal 
 explicit and plain locations, and a switch to private reaching an open page; another
 workspace; and 390 px phones.
 
+`web/e2e/public.spec.ts` drives the public pages against the real server with both
+settings on, from browser contexts that have no cookies: a visitor reading a public
+repository's name, description, published branches (and not an unpublished one), tree,
+a file, an image preview, a raw download, Code and History, and the clone address, then
+cloning it with Git and no credentials; every request on every public page and
+interaction (navigation, Permalink, History, Browse files, Clone, reload, not-found
+pages) checked against the public namespace and the static files, for a visitor and
+for a signed-in member, who sees no account menu, including unmatched and undecodable
+addresses under `/public/`; the public page document served without a session with the
+same headers and body as other app pages; one identical not-found page for a private, a
+workspace-readable and a missing repository, a non-numeric or undecodable ID, an extra
+path segment, another `/public/` address, public repositories switched off by a
+restart, and unpublished and missing branches, commits and paths in Code and History; a
+withdrawal taking effect on the visitor's next navigation and on Back and Forward to a
+permalink read before it, and a switch to workspace-readable turning the whole open page
+into the same not-found page as a missing repository; the busy state produced by filling all 16
+public read slots with downloads that never read their answer, and the unavailable
+state by removing the published store, each with Try again that recovers; HTML,
+Markdown and SVG files shown as text and a file named with markup never executed; the
+public address on the Access page and the header link only for full-view members while
+`public` is in effect (not while private, workspace-readable, or recorded as public
+with the setting off, and not for a member with the published view), and open Access
+and Code pages dropping both without a reload when a restart turns the setting off; and
+390 px phones
+with a long path, a long line and a long commit subject.
+
 `public_repos_test.go` covers public repositories against a server holding one
 public, one workspace-readable and one private repository: a sweep of every route
 the router registers, with no credentials, another workspace's token and another

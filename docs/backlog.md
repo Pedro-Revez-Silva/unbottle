@@ -328,14 +328,20 @@ same refresh flow as `head_changed`.
 
 ### Phase-two slice: public repositories
 
-Implemented on the server only, off by default (`UNBOTTLE_PUBLIC_REPOS`, effective
-only with `UNBOTTLE_REPO_VISIBILITY`), with synthetic Go coverage: an administrator
-can set a workspace-readable repository to `public`, and anyone outside its
-workspace, with or without an account, reads its published branches through
-`/api/public/repos/{id}` and clones them over `/git/{id}.git` without credentials.
+Implemented, off by default (`UNBOTTLE_PUBLIC_REPOS`, effective only with
+`UNBOTTLE_REPO_VISIBILITY`), with synthetic Go coverage and browser tests: an
+administrator can set a workspace-readable repository to `public`, and anyone outside
+its workspace, with or without an account, reads its published branches through
+`/api/public/repos/{id}`, on the public pages at `/public/repos/{id}`, and clones them
+over `/git/{id}.git` without credentials.
 See [repository permissions](repository-permissions.md#public-repositories).
 
-Not built yet: public web pages; a listing, search or other discovery of public
+Public pages: a refs answer that still fails after its retry (for example `503` while
+the tree loads) leaves the branch selector with only the default revision and no Try
+again, and a `file` or `path` search value made only of digits reaches the toolbar as a
+number and breaks Code; both behave the same on members' Code and History pages on `main`.
+
+Not built yet: a listing, search or other discovery of public
 repositories (a reader needs the ID); following a public repository or its
 branches; anonymous rate limiting in the server (per-address limits are the
 reverse proxy's job; the server only caps concurrency, 16 REST reads and 4 Git
