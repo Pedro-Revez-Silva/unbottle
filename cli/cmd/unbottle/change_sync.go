@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/url"
 	"path"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -119,23 +118,18 @@ func chSyncCmd(ctx context.Context, args []string) error {
 		return err
 	}
 	return dirCommand(ctx, pos[0], func(d *chDir, api *chAPI) error {
+		if ans := replayedSync(); ans != nil && d.St.Conflict == nil && !*abort {
+			return chFail("replayed_instead", map[string]any{"replayed": true, "takeIgnored": len(take) > 0,
+				"replayedSync": map[string]any{"head": ans.Change.Head, "previousHead": ans.PreviousHead, "synced": ans.Synced != nil && *ans.Synced, "journaledAt": ans.journaled.CreatedAt}},
+				"a sync waiting in this directory since %s was sent first; the change is now %s. Nothing from this command was applied (any -take given here was ignored, because no conflict is left to resolve): check the files before syncing again",
+				ans.journaled.CreatedAt, short(ans.Change.Head))
+		}
 		switch {
 		case *abort:
 			return d.abortSync(ctx, api)
 		case d.St.Conflict != nil:
 			return d.resolveSync(ctx, api, *allow, take)
 		case len(take) > 0:
-			if ans := replayedSync(); ans != nil {
-				if sent := ans.journaled.Take; !slices.Equal(sent, sortedTakes(take)) {
-					return chFail("other_sync_sent", map[string]any{"sent": sent, "asked": sortedTakes(take), "head": ans.Change.Head},
-						"a sync waiting from an earlier attempt was sent first, with -take %s; the change is now %s with those choices, not -take %s. Look at the files, then save or sync again",
-						strings.Join(sent, " "), short(ans.Change.Head), strings.Join(sortedTakes(take), " "))
-				}
-				return emit(map[string]any{"synced": true, "change": ans.Change, "previousHead": ans.PreviousHead, "head": ans.Change.Head, "replayed": true, "applied": d.applied}, func(w io.Writer) {
-					fmt.Fprintf(w, "the sync waiting from an earlier attempt went through: the change is now %s\n", short(ans.Change.Head))
-					describeStatus(w, &ans.Change)
-				})
-			}
 			return chFail("usage", nil, "-take is for a sync that is waiting for its conflicts to be resolved")
 		}
 		return d.startSync(ctx, api, *msg, includeSet(include))
@@ -144,17 +138,11 @@ func chSyncCmd(ctx context.Context, args []string) error {
 
 func replayedSync() *chWriteAnswer {
 	for i := len(chReplayed) - 1; i >= 0; i-- {
-		if a := chReplayed[i]; a.Synced != nil && *a.Synced && a.journaled != nil && a.journaled.Kind == "sync" {
+		if a := chReplayed[i]; a.journaled != nil && a.journaled.Kind == "sync" {
 			return a
 		}
 	}
 	return nil
-}
-
-func sortedTakes(takes []string) []string {
-	out := slices.Clone(takes)
-	slices.Sort(out)
-	return out
 }
 
 func (d *chDir) startSync(ctx context.Context, api *chAPI, msg string, include map[string]bool) error {
@@ -433,7 +421,7 @@ func (d *chDir) resolveSync(ctx context.Context, api *chAPI, allow bool, takes [
 	if err != nil {
 		return err
 	}
-	w := &chWrite{Kind: "sync", Route: "sync", Puts: map[string]chLocal{}, Take: sortedTakes(takes), CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	w := &chWrite{Kind: "sync", Route: "sync", Puts: map[string]chLocal{}, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 	var ops []chSaveOp
 	var unresolved []string
 	for _, cp := range c.Paths {

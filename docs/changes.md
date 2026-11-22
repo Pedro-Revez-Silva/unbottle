@@ -375,12 +375,17 @@ answers `busy` with a `retryAfter` is sent again by the command itself after
 that many seconds, in up to 5 attempts in all. If the server is still busy, the
 command prints the busy answer with `"retryable": true` and exits 75. A save or
 sync it was sending stays in the directory's journal. `unbottle change status
-<dir>` (or any later command on the directory) sends it with the same key.
-Running the identical `sync -take` again also sends it, and reports its result,
-if that command is the one that sends it. Once `status` has sent it, repeating
-`-take` answers `usage`, because no conflict is waiting any more. A `-take` with
-other choices than the waiting sync's fails with `other_sync_sent`, which names
-the choices that were sent and the change's new head. `watch` reports a busy answer as an `error` event with
+<dir>` (or any later command on the directory) sends it with the same key. A
+`sync`, with or without `-take`, whose own start-up sends a waiting sync that
+leaves no conflict, applies nothing of its own (any `-take` it was given is
+ignored) and fails with `replayed_instead`, `"replayed": true`, `"takeIgnored"`
+and the sent sync's result under `replayedSync`. It exits 3, which means "a
+waiting write was sent instead of this command's: check the change before going
+on". Its text names the change's new head but not whether the sent sync moved
+it; only `replayedSync.synced` in the JSON says that. A waiting sync that leaves
+a conflict, and `sync -abort`, behave as before this answer existed: the command
+goes on to that conflict, and `-abort` sends the waiting sync, then reports
+`{"aborted": false}` (no sync is waiting) and exits 0. `watch` reports a busy answer as an `error` event with
 `"retrying": true` and keeps going, from its first round on; it sends the
 journaled write again on its next round.
 

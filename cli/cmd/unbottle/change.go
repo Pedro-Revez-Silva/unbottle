@@ -80,6 +80,10 @@ func changeFail(err error) {
 		fmt.Fprintln(chOut, string(b))
 	}
 	fmt.Fprintln(os.Stderr, "unbottle:", err)
+	var replayed *chErr
+	if errors.As(err, &replayed) && replayed.Reason == "replayed_instead" {
+		os.Exit(chExitReplayed)
+	}
 	if _, busy := busyWait(err); busy {
 		fmt.Fprintf(os.Stderr, "unbottle: the server stayed busy through %d attempts; nothing was refused. A save or sync waits in the directory's journal: run unbottle change status <dir> to send it with the same key. Anything else: run the same command again.\n", chBusyAttempts)
 		os.Exit(chExitBusy)
@@ -87,7 +91,10 @@ func changeFail(err error) {
 	os.Exit(1)
 }
 
-const chExitBusy = 75
+const (
+	chExitBusy     = 75
+	chExitReplayed = 3
+)
 
 type multiFlag []string
 
@@ -717,7 +724,6 @@ type chWrite struct {
 	Puts         map[string]chLocal `json:"puts"`
 	Deletes      []string           `json:"deletes"`
 	Force        []string           `json:"force,omitempty"`
-	Take         []string           `json:"take,omitempty"`
 	CreatedAt    string             `json:"createdAt"`
 }
 

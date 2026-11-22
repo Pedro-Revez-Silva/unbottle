@@ -30,17 +30,19 @@ database. `busy_test.go` holds the lock while a create, a save and a sync are
 sent. Over REST each answers `503 busy` with a `Retry-After` header and stores
 nothing; the same request sent again applies once, and a third copy of the
 save or sync replays. Over MCP each tool answers a busy error with `retryAfter`,
-and called again applies once. A create whose read-back after its commit meets
+and stores nothing (no created change, no save), and called again applies
+once. A create whose read-back after its commit meets
 an exclusive lock answers `500` as before, never `busy`, with exactly one
 change. A create sent while seven of the pool's eight connections are taken
 answers `201` within two seconds. `cli/cmd/unbottle/busy_test.go` checks three things:
 `unbottle change save` sends a busy save again by itself; a server that stays
 busy gives exit 75 with the save kept for the next command; and `watch` keeps a
 journaled save through busy answers from its first round and saves it once,
-with the same key, when the server recovers. Two more tests: `sync -take`
-through a busy server applies one sync under one key and ends in success when
-run again; the same with other choices the second time fails with
-`other_sync_sent`, leaving the journaled sync applied once; and a `busy` answer with no `retryAfter` (the land queue's own) is
+with the same key, when the server recovers. Two more tests: a `sync -take`
+through a busy server exits 75 and applies nothing, and the next `sync -take`
+(identical, with reversed choices for one path, or with another spelling of
+the path) reports the replay with exit 3 and `takeIgnored`, leaving the
+journaled sync applied once under one key; and a `busy` answer with no `retryAfter` (the land queue's own) is
 sent once and exits 1, as on `main`. `server/internal/changes/verdict_test.go` checks the status shortcut
 against `git merge-tree` on random trees and on named cases (file and directory
 swaps, string-prefix paths, mode-only changes, deletions, renames, empty

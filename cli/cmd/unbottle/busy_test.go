@@ -250,61 +250,78 @@ func (e *ctEnv) frontAnswering(answer func(r *http.Request, body []byte) (string
 	return srv.URL
 }
 
-func TestChangeCLISyncTakeThroughABusyServerAppliesOnceAndEndsInSuccess(t *testing.T) {
-	e := newCtEnv(t, ctSeed)
-	var busy atomic.Bool
-	var mu sync.Mutex
-	var keys []string
-	front := e.frontAnswering(func(r *http.Request, body []byte) (string, bool) {
-		if r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/sync") {
-			return "", false
-		}
-		var sent struct {
-			Key string `json:"idempotencyKey"`
-		}
-		json.Unmarshal(body, &sent)
-		mu.Lock()
-		keys = append(keys, sent.Key)
-		mu.Unlock()
-		return `{"error":"the database was too busy to take this write","reason":"busy","retryAfter":0.05}`, busy.Load()
-	})
-	id := e.create("Resolved through a busy server")
-	dir := filepath.Join(e.scratch, "resolving")
-	e.mustAt(front, "checkout", e.repo, id, dir)
-	writeTestFile(t, filepath.Join(dir, "src/app.go"), "package app\n\nfunc App() int { return 7 }\n")
-	e.mustAt(front, "save", dir)
-	e.landViaREST("Target edits the app", restPut("src/app.go", "package app\n\nfunc App() int { return 9 }\n"))
-	e.mustAt(front, "sync", dir)
-	before := e.change(id)
-	mu.Lock()
-	keys = nil
-	mu.Unlock()
+func TestChangeCLISyncAfterABusyExitReportsTheReplayAndIgnoresItsTake(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		first, second []string
+	}{
+		{"the identical command", []string{"-take", "src/app.go=target"}, []string{"-take", "src/app.go=target"}},
+		{"reversed choices for one path", []string{"-take", "src/app.go=change", "-take", "src/app.go=target"}, []string{"-take", "src/app.go=target", "-take", "src/app.go=change"}},
+		{"another spelling of the path", []string{"-take", "src/app.go=target"}, []string{"-take", "./src/app.go=target"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newCtEnv(t, ctSeed)
+			var busy atomic.Bool
+			var mu sync.Mutex
+			var keys []string
+			front := e.frontAnswering(func(r *http.Request, body []byte) (string, bool) {
+				if r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/sync") {
+					return "", false
+				}
+				var sent struct {
+					Key string `json:"idempotencyKey"`
+				}
+				json.Unmarshal(body, &sent)
+				mu.Lock()
+				keys = append(keys, sent.Key)
+				mu.Unlock()
+				return `{"error":"the database was too busy to take this write","reason":"busy","retryAfter":0.05}`, busy.Load()
+			})
+			id := e.create("Resolved through a busy server")
+			dir := filepath.Join(e.scratch, "resolving")
+			e.mustAt(front, "checkout", e.repo, id, dir)
+			writeTestFile(t, filepath.Join(dir, "src/app.go"), "package app\n\nfunc App() int { return 7 }\n")
+			e.mustAt(front, "save", dir)
+			e.landViaREST("Target edits the app", restPut("src/app.go", "package app\n\nfunc App() int { return 9 }\n"))
+			e.mustAt(front, "sync", dir)
+			before := e.change(id)
+			mu.Lock()
+			keys = nil
+			mu.Unlock()
 
-	busy.Store(true)
-	out, err := e.runAt(front, "sync", dir, "-take", "src/app.go=target", "-json")
-	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("exit status %d", chExitBusy)) || !strings.Contains(out, "unbottle change status") {
-		t.Fatalf("a resolved sync the server keeps answering busy: %v\n%s", err, out)
-	}
-	if e.change(id).Head != before.Head {
-		t.Fatal("a busy sync was applied")
-	}
-	busy.Store(false)
-	out, err = e.runAt(front, "sync", dir, "-take", "src/app.go=target", "-json")
-	if err != nil {
-		t.Fatalf("the same command after the server recovered: %v\n%s", err, out)
-	}
-	var m map[string]any
-	json.NewDecoder(strings.NewReader(out)).Decode(&m)
-	after := e.change(id)
-	if m["synced"] != true || after.Head == before.Head || after.Saves != before.Saves+1 || e.read(filepath.Join(dir, "src/app.go")) != "package app\n\nfunc App() int { return 9 }\n" {
-		t.Fatalf("the sync after recovery: %v, saves %d -> %d\n%s", m, before.Saves, after.Saves, out)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	for i, k := range keys {
-		if k == "" || k != keys[0] {
-			t.Fatalf("sync request %d carried key %q, want every request to carry %q", i, k, keys[0])
-		}
+			busy.Store(true)
+			out, err := e.runAt(front, append(append([]string{"sync", dir}, c.first...), "-json")...)
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("exit status %d", chExitBusy)) || !strings.Contains(out, "unbottle change status") {
+				t.Fatalf("a resolved sync the server keeps answering busy: %v\n%s", err, out)
+			}
+			if e.change(id).Head != before.Head {
+				t.Fatal("a busy sync was applied")
+			}
+			busy.Store(false)
+			out, err = e.runAt(front, append(append([]string{"sync", dir}, c.second...), "-json")...)
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("exit status %d", chExitReplayed)) {
+				t.Fatalf("the next sync must report the replay with exit %d: %v\n%s", chExitReplayed, err, out)
+			}
+			var m map[string]any
+			json.NewDecoder(strings.NewReader(out)).Decode(&m)
+			if m["reason"] != "replayed_instead" || m["replayed"] != true || m["takeIgnored"] != true || m["synced"] != nil {
+				t.Fatalf("the replay report: %v\n%s", m, out)
+			}
+			after := e.change(id)
+			if after.Saves != before.Saves+1 || e.read(filepath.Join(dir, "src/app.go")) != "package app\n\nfunc App() int { return 9 }\n" {
+				t.Fatalf("the journaled sync should be applied once and its choice kept: saves %d -> %d, file %q", before.Saves, after.Saves, e.read(filepath.Join(dir, "src/app.go")))
+			}
+			if replayed, _ := m["replayedSync"].(map[string]any); replayed == nil || replayed["head"] != after.Head {
+				t.Fatalf("the replay report should name the new head %s: %v", after.Head, m)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for i, k := range keys {
+				if k == "" || k != keys[0] {
+					t.Fatalf("sync request %d carried key %q, want every request to carry %q", i, k, keys[0])
+				}
+			}
+		})
 	}
 }
 
@@ -329,41 +346,5 @@ func TestChangeCLISendsABusyAnswerWithoutARetryHintOnceAsOnMain(t *testing.T) {
 	}
 	if n := lands.Load(); n != 1 {
 		t.Fatalf("%d land requests, want one as on main", n)
-	}
-}
-
-func TestChangeCLISyncTakeWithOtherChoicesThanTheJournaledSyncFails(t *testing.T) {
-	e := newCtEnv(t, ctSeed)
-	var busy atomic.Bool
-	front := e.frontAnswering(func(r *http.Request, _ []byte) (string, bool) {
-		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/sync") {
-			return `{"error":"the database was too busy to take this write","reason":"busy","retryAfter":0.05}`, busy.Load()
-		}
-		return "", false
-	})
-	id := e.create("Other choices")
-	dir := filepath.Join(e.scratch, "choices")
-	e.mustAt(front, "checkout", e.repo, id, dir)
-	writeTestFile(t, filepath.Join(dir, "src/app.go"), "package app\n\nfunc App() int { return 7 }\n")
-	e.mustAt(front, "save", dir)
-	e.landViaREST("Target edits the app", restPut("src/app.go", "package app\n\nfunc App() int { return 9 }\n"))
-	e.mustAt(front, "sync", dir)
-	before := e.change(id)
-	busy.Store(true)
-	if out, err := e.runAt(front, "sync", dir, "-take", "src/app.go=target", "-json"); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("exit status %d", chExitBusy)) {
-		t.Fatalf("a resolved sync the server keeps answering busy: %v\n%s", err, out)
-	}
-	busy.Store(false)
-	out, err := e.runAt(front, "sync", dir, "-take", "src/app.go=change", "-json")
-	if err == nil || strings.Contains(err.Error(), fmt.Sprintf("exit status %d", chExitBusy)) {
-		t.Fatalf("a sync asking for other choices than the journaled one must fail: %v\n%s", err, out)
-	}
-	var m map[string]any
-	json.NewDecoder(strings.NewReader(out)).Decode(&m)
-	if m["reason"] != "other_sync_sent" || m["synced"] == true || !strings.Contains(out, "src/app.go=target") {
-		t.Fatalf("the failure should say which choices were sent: %v\n%s", m, out)
-	}
-	if after := e.change(id); after.Saves != before.Saves+1 || e.read(filepath.Join(dir, "src/app.go")) != "package app\n\nfunc App() int { return 9 }\n" {
-		t.Fatalf("the journaled sync should be the one applied, once: saves %d -> %d, file %q", before.Saves, after.Saves, e.read(filepath.Join(dir, "src/app.go")))
 	}
 }

@@ -175,13 +175,21 @@ func TestBusyDatabaseAnswersCreateSaveAndSyncRetryablyOverMCP(t *testing.T) {
 			t.Errorf("%s while the database is busy: %s", name, resultText(res))
 		}
 	}
+	created := func() int {
+		var n int
+		f.e.srv.DB.QueryRow(`SELECT COUNT(*) FROM changes WHERE title='Created over MCP'`).Scan(&n)
+		return n
+	}
+	if n := created(); n != 0 || f.get(f.dan, ch.ID).Saves != 0 || f.get(f.dan, saved.ID).Saves != 1 {
+		t.Fatalf("a busy answer over MCP stored part of a write: %d created", n)
+	}
 	for name, args := range calls {
 		if res := callTool(t, cs, name, args); res.IsError {
 			t.Errorf("%s called again: %s", name, resultText(res))
 		}
 	}
-	if f.get(f.dan, ch.ID).Saves != 1 || f.get(f.dan, saved.ID).Saves != 2 {
-		t.Fatal("a save or sync over MCP did not apply exactly once")
+	if n := created(); n != 1 || f.get(f.dan, ch.ID).Saves != 1 || f.get(f.dan, saved.ID).Saves != 2 {
+		t.Fatalf("a create, save or sync over MCP did not apply exactly once: %d created", n)
 	}
 }
 

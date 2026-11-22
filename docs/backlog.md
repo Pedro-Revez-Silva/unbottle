@@ -192,6 +192,40 @@ land's last access check and a GitHub comment in the outbox. Instead, record
 WorkOS's fresh confirmation inside the save's own transaction, which already
 holds the lock.
 
+### CLI: a journaled write the server accepted, whose directory update then failed, is reported as refused
+
+`replayWrite` in `cli/cmd/unbottle/change.go` sends a journaled save or sync
+again and calls any error with a status below 500 a refusal. That includes an
+error from updating the directory after the server accepted the write. To
+reproduce:
+- let a clean sync meet a busy server through all its attempts, so it exits
+  75 with the sync in the journal;
+- run the next command, whose start-up sends the journaled sync; the server
+  takes it;
+- refuse the tree read that follows with `403`.
+
+The command exits 1 with "a sync journaled at … was refused when sent again,
+so nothing from it was applied: the sync was accepted as 053d9e61eb26 but the
+directory isn't updated yet; the next command finishes it: read permission was
+revoked", and its JSON is only `{"error":"read permission was revoked",
+"reason":"forbidden","status":403}`. The head did move and one sync was
+recorded. The journal is kept, so the next command sends it with the same key
+and the server answers it as a replay: nothing is applied twice. The code is the
+same on `main`, where a busy save or sync answers `500` and is journaled the
+same way. The fix: report a failure after the server accepted the write as
+accepted (its head, and that the next command finishes updating the
+directory), never as refused, and exit 3 with `replayed` and the head in the
+JSON. Test it with a `403` on the tree read after a journaled sync is sent: one
+sync on the server, no refusal, exit 3, and the next command finishes it with
+the same key. Found by the review of `fix/busy-database-answers` on 2026-11-22.
+
+### CLI: a replayed sync's text does not say whether it synced
+
+When a `sync`'s start-up sends a waiting sync and reports `replayed_instead`,
+the text says "the change is now <head>" whether or not that sync moved the
+head. Only the JSON's `replayedSync.synced` tells them apart. The text should
+say which it was.
+
 ### Review submission: pending comments keep their old positions
 
 A reviewer writes a pending line comment on revision A (say `a.go`, line 20,
