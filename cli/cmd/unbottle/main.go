@@ -50,6 +50,7 @@ Usage:
   unbottle auth login | logout | status         sign in through your browser (company account or GitHub)
   unbottle mcp                                  MCP server URL and client config for agents
   unbottle change <command> ...                 work on a change from a directory, without a clone (unbottle change help)
+  unbottle check report|list ...                report and read what was found on an exact commit (unbottle check help)
   unbottle lab <command> ...                    experimental Continuous Lab, JSON output (unbottle lab help)
 
 Environment:
@@ -72,6 +73,17 @@ func main() {
 			}
 			fmt.Fprintln(os.Stderr, "unbottle:", err)
 			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "check" {
+		for _, a := range os.Args[2:] {
+			if a == "-json" || a == "--json" {
+				chJSON = true
+			}
+		}
+		if err := checkMain(os.Args[2:]); err != nil {
+			changeFail(err)
 		}
 		return
 	}

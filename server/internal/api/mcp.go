@@ -162,6 +162,7 @@ func (s *Server) addMCPTools(srv *mcp.Server) {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	s.addRepoMCPTools(srv)
 	s.addChangeMCPTools(srv)
+	s.addCheckMCPTools(srv)
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_prs",

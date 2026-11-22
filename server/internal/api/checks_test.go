@@ -1,0 +1,397 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
+)
+
+type checkT struct {
+	ID          int64             `json:"id"`
+	Commit      string            `json:"commit"`
+	Name        string            `json:"name"`
+	Status      string            `json:"status"`
+	Summary     string            `json:"summary"`
+	Details     string            `json:"details"`
+	StartedAt   string            `json:"startedAt"`
+	FinishedAt  string            `json:"finishedAt"`
+	Agent       string            `json:"agent"`
+	Reporter    checkReporter     `json:"reporter"`
+	Annotations []checkAnnotation `json:"annotations"`
+}
+
+func (f *changeFixture) report(c client, body map[string]any) (int, map[string]any) {
+	f.e.t.Helper()
+	return c.raw("POST", "/api/repos/notes/checks", body)
+}
+
+func (f *changeFixture) mustReport(c client, body map[string]any) checkT {
+	f.e.t.Helper()
+	var out checkT
+	if code := c.do("POST", "/api/repos/notes/checks", body, &out); code != 201 {
+		_, raw := c.raw("POST", "/api/repos/notes/checks", body)
+		f.e.t.Fatalf("report %v: %d %v", body["name"], code, raw)
+	}
+	return out
+}
+
+func checkBody(commit, name, status string) map[string]any {
+	return map[string]any{"commit": commit, "name": name, "status": status}
+}
+
+func TestCheckReportReplaceHistoryAndLimits(t *testing.T) {
+	f := newChangeFixture(t)
+	head := f.tip()
+	run := checkBody(head, "tests", "running")
+	run["agent"] = "Opus 5.5"
+	started := f.mustReport(f.dan, run)
+	if started.Status != "running" || started.StartedAt == "" || started.FinishedAt != "" || started.Agent != "Opus 5.5" || started.Reporter.ID != f.e.uid("user_dan") {
+		t.Fatalf("running report: %+v", started)
+	}
+	done := checkBody(head, "tests", "failed")
+	done["summary"] = "2 failing"
+	done["details"] = "## Failures\n- a\n- b\n"
+	done["annotations"] = []map[string]any{
+		{"path": "src/app.go", "startLine": 3, "level": "failure", "title": "TestApp", "message": "want 2, got 1"},
+		{"path": "README.md", "startLine": 1, "endLine": 2, "side": "left", "level": "warning", "message": "old heading"},
+	}
+	failed := f.mustReport(f.dan, done)
+	if failed.FinishedAt == "" || len(failed.Annotations) != 2 || failed.Annotations[0].EndLine != 3 || failed.Annotations[0].Side != "right" || failed.Annotations[1].Side != "left" {
+		t.Fatalf("finished report: %+v", failed)
+	}
+	f.mustReport(f.carol, checkBody(head, "gate", "passed"))
+
+	var list struct {
+		Commit    string   `json:"commit"`
+		Checks    []checkT `json:"checks"`
+		Truncated bool     `json:"truncated"`
+	}
+	if code := f.erin.do("GET", "/api/repos/notes/checks?commit="+head, nil, &list); code != 200 || len(list.Checks) != 2 || list.Checks[0].Name != "gate" ||
+		list.Checks[1].Status != "failed" || list.Checks[1].ID != failed.ID {
+		t.Fatalf("list: %d %+v", code, list)
+	}
+	var hist struct {
+		Current checkT   `json:"current"`
+		History []checkT `json:"history"`
+	}
+	if code := f.erin.do("GET", "/api/repos/notes/checks/history?commit="+head+"&name=tests", nil, &hist); code != 200 || hist.Current.ID != failed.ID ||
+		len(hist.History) != 2 || hist.History[1].ID != started.ID {
+		t.Fatalf("history: %d %+v", code, hist)
+	}
+	if code, body := f.erin.raw("GET", "/api/repos/notes/checks/history?commit="+head+"&name=nope", nil); code != 404 || body["reason"] != "check_not_found" {
+		t.Fatalf("unknown check: %d %v", code, body)
+	}
+	for i := 0; i < checkKeep+5; i++ {
+		f.mustReport(f.dan, checkBody(head, "flaky", "passed"))
+	}
+	f.erin.do("GET", "/api/repos/notes/checks/history?commit="+head+"&name=flaky", nil, &hist)
+	if len(hist.History) != checkKeep {
+		t.Fatalf("%d reports kept, want %d", len(hist.History), checkKeep)
+	}
+
+	long := func(n int) string { return strings.Repeat("x", n) }
+	ann := func(k string, v any) map[string]any {
+		a := map[string]any{"path": "src/app.go", "startLine": 1, "level": "notice", "message": "m"}
+		a[k] = v
+		return map[string]any{"commit": head, "name": "lim", "status": "failed", "annotations": []any{a}}
+	}
+	with := func(k string, v any) map[string]any {
+		b := checkBody(head, "lim", "passed")
+		b[k] = v
+		return b
+	}
+	many := make([]any, checkMaxAnnotations+1)
+	for i := range many {
+		many[i] = map[string]any{"path": "a", "startLine": 1, "level": "notice", "message": "m"}
+	}
+	for label, c := range map[string]struct {
+		body   map[string]any
+		code   int
+		reason string
+	}{
+		"short commit":         {checkBody(head[:12], "lim", "passed"), 400, "invalid_input"},
+		"unknown commit":       {checkBody(strings.Repeat("ab", 20), "lim", "passed"), 404, "commit_not_found"},
+		"empty name":           {checkBody(head, "", "passed"), 400, "invalid_input"},
+		"long name":            {checkBody(head, long(checkMaxName+1), "passed"), 400, "invalid_input"},
+		"name with a space":    {checkBody(head, "my check", "passed"), 400, "invalid_input"},
+		"bad status":           {checkBody(head, "lim", "green"), 400, "invalid_input"},
+		"two-line summary":     {with("summary", "a\nb"), 400, "invalid_input"},
+		"long summary":         {with("summary", long(checkMaxSummary+1)), 400, "invalid_input"},
+		"long details":         {with("details", long(checkMaxDetails+1)), 400, "invalid_input"},
+		"file url":             {with("url", "file:///etc/passwd"), 400, "invalid_input"},
+		"long url":             {with("url", "https://x/"+long(checkMaxURL)), 400, "invalid_input"},
+		"long agent":           {with("agent", long(checkMaxAgent+1)), 400, "invalid_input"},
+		"bad time":             {with("startedAt", "yesterday"), 400, "invalid_input"},
+		"running and finished": {map[string]any{"commit": head, "name": "lim", "status": "running", "finishedAt": "2026-11-22T10:00:00Z"}, 400, "invalid_input"},
+		"too many annotations": {map[string]any{"commit": head, "name": "lim", "status": "failed", "annotations": many}, 400, "invalid_input"},
+		"escaping path":        {ann("path", "../x"), 400, "invalid_input"},
+		"line zero":            {ann("startLine", 0), 400, "invalid_input"},
+		"end before start":     {ann("endLine", -1), 400, "invalid_input"},
+		"bad side":             {ann("side", "middle"), 400, "invalid_input"},
+		"bad level":            {ann("level", "error"), 400, "invalid_input"},
+		"long title":           {ann("title", long(checkMaxTitle+1)), 400, "invalid_input"},
+		"empty message":        {ann("message", ""), 400, "invalid_input"},
+		"long message":         {ann("message", long(checkMaxMessage+1)), 400, "invalid_input"},
+		"oversized body":       {with("details", long(checkMaxBody)), 413, "too_large"},
+		"unknown field":        {with("color", "red"), 400, "invalid_input"},
+	} {
+		if code, body := f.report(f.dan, c.body); code != c.code || body["reason"] != c.reason {
+			t.Errorf("%s: %d %v, want %d %s", label, code, body, c.code, c.reason)
+		}
+	}
+	backwards := ann("startLine", 5)
+	backwards["annotations"].([]any)[0].(map[string]any)["endLine"] = 2
+	if code, body := f.report(f.dan, backwards); code != 400 || body["reason"] != "invalid_input" {
+		t.Errorf("end before start: %d %v", code, body)
+	}
+	for i := 0; i < checkMaxNames; i++ {
+		f.e.srv.DB.Exec(`INSERT INTO check_reports(repo_id, commit_sha, name, status) SELECT id, ?, ?, 'passed' FROM repos WHERE name='notes'`, head, fmt.Sprintf("bulk-%03d", i))
+	}
+	if code, body := f.report(f.dan, checkBody(head, "one-too-many", "passed")); code != 409 || body["reason"] != "too_many_checks" {
+		t.Fatalf("names per commit: %d %v", code, body)
+	}
+	f.mustReport(f.dan, checkBody(head, "tests", "passed"))
+	f.erin.do("GET", "/api/repos/notes/checks?commit="+head, nil, &list)
+	if len(list.Checks) != checkMaxNames || !list.Truncated {
+		t.Fatalf("reading is bounded: %d truncated=%v", len(list.Checks), list.Truncated)
+	}
+}
+
+func prStatus(t *testing.T, c client, id int64) Status {
+	t.Helper()
+	var st Status
+	if code := c.do("GET", fmt.Sprintf("/api/prs/%d/status", id), nil, &st); code != 200 {
+		t.Fatalf("status: %d", code)
+	}
+	return st
+}
+
+func hostedCheck(st Status, name string) *gh.Check {
+	for i := range st.Checks {
+		if st.Checks[i].Name == name && st.Checks[i].Source == "unbottle" {
+			return &st.Checks[i]
+		}
+	}
+	return nil
+}
+
+func TestChecksOnTheReviewPageFollowTheRevisionShown(t *testing.T) {
+	f := newChangeFixture(t)
+	id := f.openPR("feat")
+	st := prStatus(t, f.erin, id)
+	first := st.HeadSHA
+	if len(st.Checks) != 0 || st.Summary.Total != 0 {
+		t.Fatalf("a new PR has checks: %+v", st.Checks)
+	}
+	f.mustReport(f.dan, checkBody(f.tip(), "elsewhere", "failed"))
+	body := checkBody(first, "tests", "failed")
+	body["agent"] = "Opus 5.5"
+	body["annotations"] = []map[string]any{
+		{"path": "feat.txt", "startLine": 1, "level": "failure", "title": "added line", "message": "this line fails"},
+		{"path": "feat.txt", "startLine": 1, "endLine": 2, "level": "warning", "message": "a range"},
+		{"path": "README.md", "startLine": 1, "side": "left", "level": "notice", "message": "on the old side"},
+		{"path": "not/in/diff.go", "startLine": 9, "level": "notice", "message": "outside the diff"},
+	}
+	f.mustReport(f.dan, body)
+	f.mustReport(f.dan, checkBody(first, "gate", "running"))
+	st = prStatus(t, f.erin, id)
+	tests := hostedCheck(st, "tests")
+	if tests == nil || tests.Conclusion != "failure" || tests.Status != "completed" || tests.RevisionsAgo != 0 || tests.CommitSHA != first || tests.Agent != "Opus 5.5" ||
+		tests.Reporter == "" || len(tests.Annotations) != 4 || tests.Annotations[1].EndLine != 2 || tests.Annotations[2].Side != "left" || tests.Annotations[3].Path != "not/in/diff.go" {
+		t.Fatalf("hosted check on the review page: %+v", tests)
+	}
+	if hostedCheck(st, "elsewhere") != nil {
+		t.Fatal("a check on another commit shows on the review page")
+	}
+	if g := hostedCheck(st, "gate"); g == nil || g.Status != "in_progress" {
+		t.Fatalf("running check: %+v", g)
+	}
+	if st.Summary.Total != 2 || st.Summary.Failed != 1 || st.Summary.Pending != 1 {
+		t.Fatalf("summary: %+v", st.Summary)
+	}
+	for _, b := range st.Blockers {
+		if strings.Contains(b, "failing check") {
+			t.Fatalf("a hosted check gated the merge: %v", st.Blockers)
+		}
+	}
+
+	mustGit(t, f.h.clone, "", "checkout", "-q", "feat")
+	second := f.h.commit(t, "feat.txt", "f\nmore\n", "second revision")
+	mustGit(t, f.h.clone, f.carol.token, "push", "-q", "origin", "feat")
+	mustGit(t, f.h.clone, "", "checkout", "-q", "main")
+	st = prStatus(t, f.erin, id)
+	if st.HeadSHA != second {
+		t.Fatalf("the PR didn't move to the pushed head: %s", st.HeadSHA)
+	}
+	tests = hostedCheck(st, "tests")
+	if tests == nil || tests.RevisionsAgo != 1 || tests.CommitSHA != first || len(tests.Annotations) != 0 || tests.AnnotationCount != 4 {
+		t.Fatalf("an earlier revision's result must be marked earlier, without inline annotations: %+v", tests)
+	}
+	if st.Summary.Total != 0 {
+		t.Fatalf("earlier results counted as current: %+v", st.Summary)
+	}
+	f.mustReport(f.dan, checkBody(second, "tests", "passed"))
+	st = prStatus(t, f.erin, id)
+	if tests = hostedCheck(st, "tests"); tests == nil || tests.RevisionsAgo != 0 || tests.Conclusion != "success" || st.Summary.Passed != 1 {
+		t.Fatalf("the new revision's result: %+v %+v", tests, st.Summary)
+	}
+
+	var per struct {
+		HeadSHA   string `json:"headSha"`
+		Revisions []struct {
+			Commit  string   `json:"commit"`
+			Current bool     `json:"current"`
+			Ago     int      `json:"ago"`
+			Checks  []checkT `json:"checks"`
+		} `json:"revisions"`
+	}
+	if code := f.erin.do("GET", fmt.Sprintf("/api/prs/%d/checks", id), nil, &per); code != 200 || len(per.Revisions) != 2 || !per.Revisions[0].Current ||
+		per.Revisions[0].Commit != second || per.Revisions[1].Ago != 1 || per.Revisions[1].Commit != first || len(per.Revisions[1].Checks) != 2 {
+		t.Fatalf("checks per revision: %d %+v", code, per)
+	}
+}
+
+func TestChangeChecksFollowTheHead(t *testing.T) {
+	f := newChangeFixture(t)
+	ch := f.create(f.dan, "Checked")
+	ch = f.mustSave(f.dan, ch.ID, ch.Head, put("a.txt", "a\n"))
+	f.mustReport(f.dan, checkBody(ch.Head, "tests", "failed"))
+	type heads struct {
+		Head  string `json:"head"`
+		Heads []struct {
+			Commit  string   `json:"commit"`
+			Current bool     `json:"current"`
+			Ago     int      `json:"ago"`
+			Checks  []checkT `json:"checks"`
+		} `json:"heads"`
+	}
+	var got heads
+	if code := f.erin.do("GET", f.base+"/"+ch.ID+"/checks", nil, &got); code != 200 || len(got.Heads) != 1 || !got.Heads[0].Current || len(got.Heads[0].Checks) != 1 {
+		t.Fatalf("checks for the current head: %d %+v", code, got)
+	}
+	first := ch.Head
+	ch = f.mustSave(f.dan, ch.ID, ch.Head, put("a.txt", "b\n"))
+	ch = f.mustSave(f.dan, ch.ID, ch.Head, put("c.txt", "c\n"))
+	f.erin.do("GET", f.base+"/"+ch.ID+"/checks", nil, &got)
+	if got.Head != ch.Head || len(got.Heads) != 2 || got.Heads[0].Commit != ch.Head || len(got.Heads[0].Checks) != 0 ||
+		got.Heads[1].Commit != first || got.Heads[1].Ago != 2 || got.Heads[1].Checks[0].Name != "tests" {
+		t.Fatalf("after saves the result is for an earlier head: %+v", got)
+	}
+}
+
+func TestCheckAuthorizationMatrix(t *testing.T) {
+	f := newChangeFixture(t)
+	_, gina := f.e.person("user_gina", orgAcme, "")
+	f.grant("user_gina", "write")
+	head := f.tip()
+	id := f.openPR("matrix")
+	ch := f.create(f.dan, "Matrix")
+	f.mustReport(f.dan, checkBody(head, "tests", "passed"))
+	roles := []changeRole{{"no grant", f.frank}, {"read-only", f.erin}, {"writer", gina}, {"administrator", f.carol}, {"other workspace", f.bob}}
+	routes := []struct {
+		method, path string
+		body         any
+		want         [5]int
+	}{
+		{"POST", "/api/repos/notes/checks", checkBody(head, "matrix", "passed"), [5]int{404, 403, 201, 201, 404}},
+		{"GET", "/api/repos/notes/checks?commit=" + head, nil, [5]int{404, 200, 200, 200, 404}},
+		{"GET", "/api/repos/notes/checks/history?commit=" + head + "&name=tests", nil, [5]int{404, 200, 200, 200, 404}},
+		{"GET", fmt.Sprintf("/api/prs/%d/checks", id), nil, [5]int{404, 200, 200, 200, 404}},
+		{"GET", f.base + "/" + ch.ID + "/checks", nil, [5]int{404, 200, 200, 200, 404}},
+	}
+	for _, rt := range routes {
+		for i, role := range roles {
+			if code, body := role.c.raw(rt.method, rt.path, rt.body); code != rt.want[i] {
+				t.Errorf("%s %s as %s: %d %v, want %d", rt.method, rt.path, role.name, code, body, rt.want[i])
+			}
+		}
+	}
+	const ok, nf, rw = "", "not found", "write access"
+	tools := []struct {
+		name string
+		args map[string]any
+		want [5]string
+	}{
+		{"report_check", map[string]any{"repo": "notes", "commit": head, "name": "mcp", "status": "passed"}, [5]string{nf, rw, ok, ok, nf}},
+		{"list_checks", map[string]any{"repo": "notes", "commit": head}, [5]string{nf, ok, ok, ok, nf}},
+		{"get_check", map[string]any{"repo": "notes", "commit": head, "name": "tests"}, [5]string{nf, ok, ok, ok, nf}},
+		{"list_pr_checks", map[string]any{"pr": id}, [5]string{nf, ok, ok, ok, nf}},
+		{"list_change_checks", map[string]any{"repo": "notes", "change": ch.ID}, [5]string{nf, ok, ok, ok, nf}},
+	}
+	for _, role := range roles {
+		cs, err := mcpSession(t, f.e.ts.URL, role.c.token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range tools {
+			want := tool.want[0]
+			for i, r := range roles {
+				if r.name == role.name {
+					want = tool.want[i]
+				}
+			}
+			res := callTool(t, cs, tool.name, tool.args)
+			text := resultText(res)
+			switch {
+			case want == ok && res.IsError:
+				t.Errorf("%s as %s: %s", tool.name, role.name, text)
+			case want != ok && (!res.IsError || !strings.Contains(text, want)):
+				t.Errorf("%s as %s: error=%v %s, want %q", tool.name, role.name, res.IsError, text, want)
+			}
+		}
+	}
+	var mcpList map[string]any
+	res := callTool(t, mustSession(t, f.e.ts.URL, f.erin.token), "list_checks", map[string]any{"repo": "notes", "commit": head})
+	json.Unmarshal([]byte(resultText(res)), &mcpList)
+	if checks, _ := mcpList["checks"].([]any); len(checks) < 3 {
+		t.Fatalf("list_checks over MCP: %s", resultText(res))
+	}
+}
+
+func mustSession(t *testing.T, url, token string) *mcp.ClientSession {
+	t.Helper()
+	cs, err := mcpSession(t, url, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cs
+}
+
+func TestPublishedViewSeesNoChecks(t *testing.T) {
+	e, w := newWorkspaceRepo(t)
+	if code := w.carol.do("POST", "/api/repos/notes/checks", checkBody(w.main, "tests", "passed"), nil); code != 201 {
+		t.Fatalf("report: %d", code)
+	}
+	for _, rt := range []struct {
+		method, path string
+		body         any
+	}{
+		{"POST", "/api/repos/%s/checks", checkBody(w.main, "tests", "passed")},
+		{"GET", "/api/repos/%s/checks?commit=" + w.main, nil},
+		{"GET", "/api/repos/%s/checks/history?commit=" + w.main + "&name=tests", nil},
+	} {
+		sameAsMissing(t, w.dan, rt.method, rt.path, rt.body, "notes", "no-such-repo")
+	}
+	for _, tool := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"list_checks", map[string]any{"repo": "notes", "commit": w.main}},
+		{"get_check", map[string]any{"repo": "notes", "commit": w.main, "name": "tests"}},
+		{"report_check", map[string]any{"repo": "notes", "commit": w.main, "name": "x", "status": "passed"}},
+	} {
+		r := mcpTool(t, e, w.dan, tool.name, tool.args)
+		if r["isError"] != true || !strings.Contains(mcpText(r), "repo not found") {
+			t.Errorf("%s for a published-view member: %v", tool.name, r)
+		}
+	}
+	anon := client{t, e.ts.URL, ""}
+	if code, _ := anon.send("GET", "/api/repos/notes/checks?commit="+w.main, nil); code < 300 {
+		t.Fatalf("an anonymous caller read checks: %d", code)
+	}
+}

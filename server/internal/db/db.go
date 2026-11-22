@@ -46,6 +46,9 @@ var migration19 string
 //go:embed migrations/020_change_reviews.sql
 var migration20 string
 
+//go:embed migrations/021_checks.sql
+var migration21 string
+
 // migrations run in order after the baseline schema; user_version records how many
 // have been applied. Append only, never edit an applied entry.
 var migrations = []string{
@@ -244,6 +247,7 @@ var migrations = []string{
 	migration18,
 	migration19,
 	migration20,
+	migration21,
 }
 
 func Open(path string) (*sql.DB, error) {

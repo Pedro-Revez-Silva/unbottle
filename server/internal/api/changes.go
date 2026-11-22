@@ -757,6 +757,7 @@ func (s *Server) changeRoutes(h func(string, func(http.ResponseWriter, *http.Req
 	c("GET "+p+"/{change}/diff", s.getChangeDiff)
 	c("GET "+p+"/{change}/hunks", s.getChangeHunks)
 	c("POST "+p+"/{change}/export", s.exportChange)
+	c("GET "+p+"/{change}/checks", s.listChangeChecks)
 	c("GET "+p+"/{change}/conflicts", s.getChangeConflicts)
 	c("POST "+p+"/{change}/saves", s.saveChange)
 	c("POST "+p+"/{change}/sync", s.syncChange)

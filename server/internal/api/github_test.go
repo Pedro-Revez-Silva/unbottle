@@ -206,6 +206,20 @@ func TestGitHubReviewFlow(t *testing.T) {
 	if !ann || len(st.Blockers) == 0 || !st.CanMerge {
 		t.Fatalf("annotations/blockers/canMerge wrong: %+v", st)
 	}
+	githubFailing := st.Summary.Failed
+	if code := author.do("POST", "/api/repos/r/checks", map[string]any{"commit": head, "name": "review/agent", "status": "failed", "agent": "Opus 5.5",
+		"annotations": []map[string]any{{"path": "a.go", "startLine": 3, "level": "warning", "message": "x is unused"}}}, nil); code != 201 {
+		t.Fatalf("report a hosted check on a GitHub-linked repository: %d", code)
+	}
+	author.do("GET", base+"/status", nil, &st)
+	sources := map[string][]string{}
+	for _, c := range st.Checks {
+		sources[c.Source] = append(sources[c.Source], c.Name)
+	}
+	if len(sources["github"]) != 3 || len(sources["unbottle"]) != 1 || sources["unbottle"][0] != "review/agent" || len(sources) != 2 ||
+		st.Summary.Failed != githubFailing+1 {
+		t.Fatalf("both sources, each labelled: %v %+v", sources, st.Summary)
+	}
 
 	// Approval supersedes the earlier request for changes.
 	rev.do("POST", base+"/reviews", map[string]any{"event": "APPROVE"}, &rv)

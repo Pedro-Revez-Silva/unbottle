@@ -430,6 +430,7 @@ type Annotation struct {
 	Level     string `json:"level"` // notice | warning | failure
 	Title     string `json:"title,omitempty"`
 	Message   string `json:"message"`
+	Side      string `json:"side,omitempty"`
 }
 
 type Check struct {
@@ -441,6 +442,14 @@ type Check struct {
 	StartedAt   string       `json:"startedAt,omitempty"`
 	CompletedAt string       `json:"completedAt,omitempty"`
 	Annotations []Annotation `json:"annotations,omitempty"`
+
+	Source          string `json:"source,omitempty"`
+	CommitSHA       string `json:"commitSha,omitempty"`
+	RevisionsAgo    int    `json:"revisionsAgo,omitempty"`
+	AnnotationCount int    `json:"annotationCount,omitempty"`
+	Reporter        string `json:"reporter,omitempty"`
+	Agent           string `json:"agent,omitempty"`
+	Details         string `json:"details,omitempty"`
 }
 
 // Checks merges check runs (Actions and Apps) with legacy commit statuses, and fetches

@@ -391,7 +391,22 @@ func (s *Server) status(ctx context.Context, p PR, repo Repo) (Status, error) {
 			cancel()
 		}
 	}
+	for i := range st.Checks {
+		st.Checks[i].Source = "github"
+	}
+	hosted, err := s.prHostedChecks(ctx, p, repo)
+	if err != nil {
+		return st, err
+	}
+	st.Checks = append(st.Checks, hosted...)
+	githubFailed := 0
 	for _, c := range st.Checks {
+		if c.RevisionsAgo > 0 {
+			continue
+		}
+		if c.Source == "github" && c.Status == "completed" && c.Conclusion != "success" && c.Conclusion != "neutral" && c.Conclusion != "skipped" {
+			githubFailed++
+		}
 		st.Summary.Total++
 		switch {
 		case c.Status != "completed":
@@ -414,8 +429,8 @@ func (s *Server) status(ctx context.Context, p PR, repo Repo) (Status, error) {
 	if st.Changes > 0 {
 		st.Blockers = append(st.Blockers, fmt.Sprintf("%d reviewer(s) requested changes", st.Changes))
 	}
-	if st.Summary.Failed > 0 {
-		st.Blockers = append(st.Blockers, fmt.Sprintf("%d failing check(s)", st.Summary.Failed))
+	if githubFailed > 0 {
+		st.Blockers = append(st.Blockers, fmt.Sprintf("%d failing check(s)", githubFailed))
 	}
 	if m := st.Merge; m != nil {
 		switch m.MergeableState {
