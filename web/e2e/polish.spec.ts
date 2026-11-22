@@ -1114,3 +1114,31 @@ test("a conflict that answers after access was lost and restored stays with its 
     { expectedTextRevision: 2, body: "Draft from after access returned." },
   ]);
 });
+
+test("on a conflict, a blank title can't be sent with Replace it with mine any more than with Save", async ({ app, page, browser }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  const other = await (await browser.newContext()).newPage();
+  await app.signIn(other, "reviewer");
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  const card = page.getByRole("region", { name: "Overview" });
+  const saves: unknown[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "PATCH" && r.url().endsWith(`/api/prs/${pr.id}`)) saves.push(r.postDataJSON());
+  });
+  await card.getByRole("button", { name: "Edit title and description" }).click();
+  await card.getByRole("textbox", { name: "Description (Markdown)" }).fill("The author's draft.");
+  await app.api(other, "PATCH", `/api/prs/${pr.id}`, { body: "The reviewer's rewrite." });
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  const conflict = card.locator(".overview-conflict");
+  await expect(conflict.locator(".overview-current .md")).toHaveText("The reviewer's rewrite.");
+  await card.getByRole("textbox", { name: "Title" }).fill("   ");
+  await expect(card.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await expect(conflict.getByRole("button", { name: "Replace it with mine" })).toBeDisabled();
+  await card.getByRole("textbox", { name: "Title" }).fill("A clearer greeting");
+  await conflict.getByRole("button", { name: "Replace it with mine" }).click();
+  await expect(card.locator(".md")).toHaveText("The author's draft.");
+  expect(saves).toHaveLength(2);
+  expect(await app.api(page, "GET", `/api/prs/${pr.id}`)).toMatchObject({ title: "A clearer greeting", body: "The author's draft.", textRevision: 3 });
+});
