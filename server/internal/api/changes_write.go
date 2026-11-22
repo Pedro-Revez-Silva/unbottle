@@ -201,6 +201,8 @@ func (s *Server) createChange(w http.ResponseWriter, r *http.Request) error {
 }
 
 type changeSaveIn struct {
+	Repo           string  `json:"repo,omitempty"`
+	Change         string  `json:"change,omitempty"`
 	ExpectedHead   string  `json:"expectedHead"`
 	IdempotencyKey string  `json:"idempotencyKey"`
 	Message        string  `json:"message"`
@@ -208,6 +210,8 @@ type changeSaveIn struct {
 }
 
 type changeSyncIn struct {
+	Repo           string  `json:"repo,omitempty"`
+	Change         string  `json:"change,omitempty"`
 	ExpectedHead   string  `json:"expectedHead"`
 	IdempotencyKey string  `json:"idempotencyKey"`
 	Resolutions    []labOp `json:"resolutions"`
@@ -250,6 +254,14 @@ func changeDecode(w http.ResponseWriter, r *http.Request, n int64, v any) error 
 		return errReason(413, "too_large", map[string]any{"limit": n}, "the request is larger than %d bytes", n)
 	}
 	return errReason(400, "invalid_input", nil, "the body must be a single JSON object")
+}
+
+func bodyNamesURL(r *http.Request, repo, change *string) error {
+	if *repo != "" && *repo != r.PathValue("repo") || *change != "" && *change != r.PathValue("change") {
+		return errReason(400, "invalid_input", nil, "repo and change in the body must match the URL")
+	}
+	*repo, *change = "", ""
+	return nil
 }
 
 func errLanding(ch changeRow) error {
@@ -402,6 +414,9 @@ func (s *Server) saveChange(w http.ResponseWriter, r *http.Request) error {
 		if in.Operations == nil {
 			in.Operations = []labOp{}
 		}
+		if err := bodyNamesURL(r, &in.Repo, &in.Change); err != nil {
+			return ownerWrite{}, err
+		}
 		return ownerWrite{route: "change.save", key: in.IdempotencyKey, expected: in.ExpectedHead, body: in}, nil
 	})
 	if err != nil || done {
@@ -488,6 +503,9 @@ func (s *Server) syncChange(w http.ResponseWriter, r *http.Request) error {
 		}
 		if in.Resolutions == nil {
 			in.Resolutions = []labOp{}
+		}
+		if err := bodyNamesURL(r, &in.Repo, &in.Change); err != nil {
+			return ownerWrite{}, err
 		}
 		return ownerWrite{route: "change.sync", key: in.IdempotencyKey, expected: in.ExpectedHead, body: in, replayFirst: true}, nil
 	})

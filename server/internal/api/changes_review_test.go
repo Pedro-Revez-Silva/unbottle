@@ -531,30 +531,50 @@ func TestChangeConcurrentSavesSeeEachOthersOverlap(t *testing.T) {
 	}
 }
 
-func TestChangeEditedChangeLandsEvenWithoutNetEdits(t *testing.T) {
+func (f *changeFixture) refusedAsNothing(c client, ch changeT, what string) {
+	f.e.t.Helper()
+	got := f.get(c, ch.ID)
+	if s := got.Status; s.Landable || fmt.Sprint(s.Blockers) != "[nothing_to_land]" {
+		f.e.t.Fatalf("%s: status %+v", what, s)
+	}
+	tip := f.tip()
+	if code, body := f.land(c, ch.ID, got.Head); code != 409 || body["reason"] != "nothing_to_land" || f.tip() != tip {
+		f.e.t.Fatalf("%s: land %d %v", what, code, body)
+	}
+}
+
+func TestChangeNothingToLand(t *testing.T) {
 	f := newChangeFixture(t)
-	unedited := f.create(f.dan, "Never saved")
-	if s := unedited.Status; s.Landable || fmt.Sprint(s.Blockers) != "[no_edits]" {
-		t.Fatalf("status of a change without saves: %+v", s)
+	f.refusedAsNothing(f.dan, f.create(f.dan, "No saves"), "no saves")
+
+	synced := f.create(f.dan, "Only synced")
+	f.pushMain("pushed.txt", "p\n")
+	if code, body := f.sync(f.dan, synced.ID, synced.Head); code != 201 {
+		t.Fatalf("clean sync: %d %v", code, body)
 	}
-	if code, body := f.land(f.dan, unedited.ID, unedited.Head); code != 409 || body["reason"] != "no_edits" {
-		t.Fatalf("land without saves: %d %v", code, body)
+	f.refusedAsNothing(f.dan, synced, "no saves then a clean sync")
+
+	reverted := f.create(f.dan, "Reverted")
+	reverted = f.mustSave(f.dan, reverted.ID, reverted.Head, put("tmp.txt", "x\n"))
+	reverted = f.mustSave(f.dan, reverted.ID, reverted.Head, del("tmp.txt"))
+	f.refusedAsNothing(f.dan, reverted, "saves that were reverted")
+
+	first := f.create(f.dan, "First")
+	first = f.mustSave(f.dan, first.ID, first.Head, put("same.txt", "same\n"))
+	twin := f.create(f.carol, "Twin")
+	twin = f.mustSave(f.carol, twin.ID, twin.Head, put("same.txt", "same\n"))
+	if code, _ := f.land(f.dan, first.ID, first.Head); code != 200 {
+		t.Fatal("first land")
 	}
-	ch := f.create(f.dan, "Back and forth")
-	ch = f.mustSave(f.dan, ch.ID, ch.Head, put("tmp.txt", "x\n"))
-	ch = f.mustSave(f.dan, ch.ID, ch.Head, del("tmp.txt"))
-	if s := ch.Status; !s.Landable || len(s.Blockers) != 0 {
-		t.Fatalf("status of an edited change with a clean merge: %+v", s)
+	f.refusedAsNothing(f.carol, twin, "saves identical to a landed change")
+
+	real := f.create(f.dan, "Real")
+	real = f.mustSave(f.dan, real.ID, real.Head, put("real.txt", "r\n"))
+	if s := real.Status; !s.Landable {
+		t.Fatalf("a real edit: %+v", s)
 	}
-	before := f.tip()
-	code, body := f.land(f.dan, ch.ID, ch.Head)
-	if code != 200 {
-		t.Fatalf("land: %d %v", code, body)
-	}
-	main := f.mainDir()
-	landed := body["commit"].(string)
-	if gitIn(t, main, "rev-parse", landed+"^@") != before || gitIn(t, main, "rev-parse", landed+"^{tree}") != gitIn(t, main, "rev-parse", before+"^{tree}") {
-		t.Fatal("the land should be one commit on the tip with the tip's tree")
+	if code, _ := f.land(f.dan, real.ID, real.Head); code != 200 {
+		t.Fatal("a real edit should land")
 	}
 }
 
@@ -590,5 +610,129 @@ func TestChangeRecoveryKeepsIntentWhenAncestryIsUnknown(t *testing.T) {
 	}
 	if changeCount(t, f.e, `SELECT COUNT(*) FROM changes WHERE id=? AND landing<>''`, ch.ID) != 1 {
 		t.Fatal("an intent whose outcome is unknown was cleared")
+	}
+}
+
+func mcpPost(t *testing.T, c client, body io.Reader) (int, []byte) {
+	t.Helper()
+	req, _ := http.NewRequest("POST", c.base+"/mcp", body)
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, b
+}
+
+func unescapedJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func (f *changeFixture) restSaveAsSent(t *testing.T, ch changeT, key string, ops []any) (int, string) {
+	t.Helper()
+	body := unescapedJSON(t, map[string]any{"expectedHead": ch.Head, "idempotencyKey": key, "operations": ops})
+	req, _ := http.NewRequest("POST", f.dan.base+f.base+"/"+ch.ID+"/saves", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+f.dan.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	json.NewDecoder(resp.Body).Decode(&out)
+	reason, _ := out["reason"].(string)
+	return resp.StatusCode, reason
+}
+
+func (f *changeFixture) mcpSaveAsSent(t *testing.T, ch changeT, key string, ops []any) (bool, string) {
+	t.Helper()
+	body := unescapedJSON(t, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "save_change",
+		"arguments": map[string]any{"repo": "notes", "change": ch.ID, "expectedHead": ch.Head, "idempotencyKey": key, "operations": ops}}})
+	code, reply := mcpPost(t, f.dan, bytes.NewReader(body))
+	if code != 200 {
+		return true, fmt.Sprintf("http %d", code)
+	}
+	var out struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(reply, &out); err != nil {
+		t.Fatalf("MCP reply: %.300s", reply)
+	}
+	if !out.Result.IsError {
+		return false, ""
+	}
+	var e map[string]any
+	json.Unmarshal([]byte(out.Result.Content[0].Text), &e)
+	reason, _ := e["reason"].(string)
+	return true, reason
+}
+
+func TestChangeSizeIsMeasuredAsSent(t *testing.T) {
+	f := newChangeFixture(t)
+	angle := []any{put("angle.txt", strings.Repeat("<", 6<<20))}
+	restCh := f.create(f.dan, "REST")
+	if code, reason := f.restSaveAsSent(t, restCh, "angle", angle); code != 201 {
+		t.Fatalf("6 MiB of < over REST: %d %s", code, reason)
+	}
+	mcpCh := f.create(f.dan, "MCP")
+	if failed, reason := f.mcpSaveAsSent(t, mcpCh, "angle-mcp", angle); failed {
+		t.Fatalf("6 MiB of < over MCP: %s", reason)
+	}
+	if gitIn(t, f.storeDir(), "rev-parse", f.get(f.dan, mcpCh.ID).Head+":angle.txt") != gitIn(t, f.storeDir(), "rev-parse", f.get(f.dan, restCh.ID).Head+":angle.txt") {
+		t.Fatal("REST and MCP stored different content")
+	}
+
+	var big []any
+	for i := 0; i < 5; i++ {
+		big = append(big, put(fmt.Sprintf("big%d.txt", i), strings.Repeat("a", 13<<19)))
+	}
+	restBig := f.create(f.dan, "REST big")
+	if code, reason := f.restSaveAsSent(t, restBig, "big", big); code != 413 || reason != "too_large" {
+		t.Fatalf("a request over 32 MiB over REST: %d %s", code, reason)
+	}
+	mcpBig := f.create(f.dan, "MCP big")
+	if failed, reason := f.mcpSaveAsSent(t, mcpBig, "big-mcp", big); !failed || reason != "too_large" {
+		t.Fatalf("arguments over 32 MiB over MCP: %v %s", failed, reason)
+	}
+	if f.get(f.dan, restBig.ID).Saves != 0 || f.get(f.dan, mcpBig.ID).Saves != 0 {
+		t.Fatal("an oversized save was applied")
+	}
+
+	cur := f.get(f.dan, restCh.ID)
+	if code, body := f.dan.raw("POST", f.base+"/"+restCh.ID+"/saves", map[string]any{"repo": "other", "expectedHead": cur.Head,
+		"idempotencyKey": "wrong-repo", "operations": []any{put("x", "x")}}); code != 400 {
+		t.Fatalf("a body naming another repository: %d %v", code, body)
+	}
+}
+
+func TestMCPRequestLimitFollowsTheSwitch(t *testing.T) {
+	f := newChangeFixture(t)
+	ping := func() int {
+		pad := strings.Repeat("p", 5<<20)
+		code, _ := mcpPost(t, f.dan, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":{"pad":"`+pad+`"}}}`))
+		return code
+	}
+	if code := ping(); code != 200 {
+		t.Fatalf("a 5 MiB MCP request with changes on: %d", code)
+	}
+	f.e.srv.DisableChanges()
+	if code := ping(); code != 413 {
+		t.Fatalf("a 5 MiB MCP request with changes off: %d, want the SDK's 413", code)
 	}
 }

@@ -31,13 +31,22 @@ const mcpMaxRequestBytes = changeMaxRequestBytes + 1<<20
 func (s *Server) mcpHandler() http.Handler {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "unbottle", Title: "Unbottle", Version: "0.1.0"}, &mcp.ServerOptions{Instructions: mcpInstructions})
 	s.addMCPTools(srv)
-	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
+	standard := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
 		Stateless:    true,
 		JSONResponse: true,
 		// With sign-in every request carries a token, so a rebinding page gains nothing;
 		// in dev mode (no sign-in) keep the SDK's protection for loopback listeners.
 		DisableLocalhostProtection: s.Auth.Enabled(),
-		MaxRequestBodyBytes:        mcpMaxRequestBytes,
+	})
+	withChanges := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
+		Stateless: true, JSONResponse: true, DisableLocalhostProtection: s.Auth.Enabled(), MaxRequestBodyBytes: mcpMaxRequestBytes,
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.changes.Load() != nil {
+			withChanges.ServeHTTP(w, r)
+			return
+		}
+		standard.ServeHTTP(w, r)
 	})
 }
 

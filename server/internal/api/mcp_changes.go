@@ -88,7 +88,11 @@ type landChangeArgs struct {
 
 func (s *Server) mcpChangeCall(ctx context.Context, method string, fn func(http.ResponseWriter, *http.Request) error, repo, change string, q url.Values, body any) (any, error) {
 	var buf bytes.Buffer
-	if body != nil {
+	switch b := body.(type) {
+	case nil:
+	case json.RawMessage:
+		buf.Write(b)
+	default:
 		if err := json.NewEncoder(&buf).Encode(body); err != nil {
 			return nil, err
 		}
@@ -209,17 +213,15 @@ func (s *Server) addChangeMCPTools(srv *mcp.Server) {
 		Name: "save_change",
 		Description: "Save file operations to your change atomically (all or none). Pass the head you edited as expectedHead; a different head answers stale_head with currentHead. " +
 			"The answer carries the new head and the change's status (mergeable, conflicts, overlaps with other open changes). Deletes apply before puts, so a file can become a directory in one save.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in saveChangeArgs) (*mcp.CallToolResult, any, error) {
-		return s.changeTool(ctx, http.MethodPost, s.saveChange, in.Repo, in.Change, nil,
-			changeSaveIn{ExpectedHead: in.ExpectedHead, IdempotencyKey: in.IdempotencyKey, Message: in.Message, Operations: changeOps(in.Operations)})
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in saveChangeArgs) (*mcp.CallToolResult, any, error) {
+		return s.changeTool(ctx, http.MethodPost, s.saveChange, in.Repo, in.Change, nil, req.Params.Arguments)
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "sync_change",
 		Description: "Bring your change onto the target branch's current tip. A clean merge moves the base to the tip. A conflicting one answers the conflicting paths and changes nothing, " +
 			"unless resolutions give a put or delete for every conflicting path.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in syncChangeArgs) (*mcp.CallToolResult, any, error) {
-		return s.changeTool(ctx, http.MethodPost, s.syncChange, in.Repo, in.Change, nil,
-			changeSyncIn{ExpectedHead: in.ExpectedHead, IdempotencyKey: in.IdempotencyKey, Resolutions: changeOps(in.Resolutions)})
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in syncChangeArgs) (*mcp.CallToolResult, any, error) {
+		return s.changeTool(ctx, http.MethodPost, s.syncChange, in.Repo, in.Change, nil, req.Params.Arguments)
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "land_change",

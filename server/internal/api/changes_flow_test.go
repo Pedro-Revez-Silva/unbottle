@@ -142,7 +142,7 @@ func TestChangeLanding(t *testing.T) {
 	}
 
 	other := f.create(f.dan, "Behind but clean")
-	if code, body := f.land(f.dan, other.ID, other.Head); code != 409 || body["reason"] != "no_edits" {
+	if code, body := f.land(f.dan, other.ID, other.Head); code != 409 || body["reason"] != "nothing_to_land" {
 		t.Fatalf("empty land: %d %v", code, body)
 	}
 	other = f.mustSave(f.dan, other.ID, other.Head, put("later.txt", "later\n"))

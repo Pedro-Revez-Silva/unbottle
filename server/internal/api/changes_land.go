@@ -213,7 +213,9 @@ func (s *Server) landOne(ctx context.Context, job *landJob) (changeOut, error) {
 		outcome, err := s.finishLand(ctx, st, c, ch, commit, tip)
 		switch outcome {
 		case landMoved:
-			s.publishChanges(c.repo)
+			if err == nil {
+				s.publishChanges(c.repo)
+			}
 			s.scheduleBranchRefresh(c.eng, c.repo, ch.Target)
 			landed, lerr := loadChange(ctx, s.DB, c.repo, ch.ID)
 			if lerr != nil {
@@ -234,8 +236,8 @@ func (s *Server) landOne(ctx context.Context, job *landJob) (changeOut, error) {
 	return changeOut{}, errReason(409, "target_moving", nil, "the target branch kept moving during %d attempts; try again", changeLandAttempts)
 }
 
-func errNoEdits(ch changeRow) error {
-	return errReason(409, "no_edits", nil, "%s has no saves; there is nothing to land", ch.ID)
+func errNothingToLand(ch changeRow) error {
+	return errReason(409, "nothing_to_land", nil, "landing %s would not change %s", ch.ID, ch.Target)
 }
 
 func protectedLand(rules []protection, target string) error {
@@ -274,8 +276,8 @@ func (s *Server) prepareLand(ctx context.Context, st *changes.Store, c changeCtx
 		}
 		tree = res.Tree
 	}
-	if ch.Head == ch.Base {
-		return "", "", errNoEdits(ch)
+	if tree == tipTree {
+		return "", "", errNothingToLand(ch)
 	}
 	when := time.Now()
 	author := s.personSignature(ctx, ch.Owner, when)

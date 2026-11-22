@@ -72,8 +72,8 @@ target as it is now:
   its paths, so of two concurrent saves of one path the later one names the
   other.
 - `landable` and `blockers`: `conflict`, `protected_branch`,
-  `target_not_found` or `no_edits` (the change has no saves: its head is still
-  its base).
+  `target_not_found` or `nothing_to_land` (merging the change onto the tip
+  gives the tip's own tree, exactly when a land would refuse).
 
 ## Access
 
@@ -115,10 +115,11 @@ client never retries. For each queued land the server:
    that the change is open with the expected head, and that no protection rule
    matching the target requires a pull request or approvals
    (`409 protected_branch`: changes can't be reviewed yet);
-2. refuses a change without saves (`409 no_edits`) and merges `base`, the tip
-   and `head` (`409 conflict` with the paths, leaving the change open and the
-   branch untouched); a clean merge lands even when its tree equals the tip's,
-   for example after a save that added a file and one that deleted it;
+2. merges `base`, the tip and `head` (`409 conflict` with the paths, leaving the
+   change open and the branch untouched) and refuses a commit that would have
+   the tip's own tree (`409 nothing_to_land`): a change without saves, one only
+   synced, one whose saves were reverted, or one whose edits the target already
+   has;
 3. writes one commit: tree = the merge result, only parent = the tip, author =
    the change's owner, committer = the caller (both with their
    `user-<id>@users.noreply.unbottle` address), message = title, description and
@@ -167,7 +168,7 @@ Audit events: `change.created`, `change.synced`, `change.landed` (plus
 |---|---|
 | file content per put | 8 MiB |
 | operations per save or sync | 1000 |
-| request body | 32 MiB, one JSON object (read with a limit; larger answers `413 too_large` while reading); `/mcp` requests 33 MiB (raised from the MCP library's 4 MiB default for every tool) |
+| request body | 32 MiB, one JSON object (read with a limit; larger answers `413 too_large` while reading); `/mcp` requests 33 MiB while changes are on, the MCP library's 4 MiB otherwise |
 | path | 4096 bytes, segments 255 bytes |
 | files per read request | 100, 1 MiB each, 8 MiB together |
 | directory listing | 5000 entries |
@@ -211,7 +212,7 @@ checked before a request body is read. Errors carry `error`, a machine-readable
  "createdAt": "2026-11-22T10:00:00.000Z", "updatedAt": "2026-11-22T10:00:00.000Z",
  "status": {"tip": "9f1c…", "targetExists": true, "upToDate": true, "mergeable": true, "conflicts": [],
             "conflictsTruncated": false, "overlaps": [], "overlapsTruncated": false,
-            "landable": false, "blockers": ["no_edits"]}}
+            "landable": false, "blockers": ["nothing_to_land"]}}
 ```
 
 **Save** `POST /api/repos/notes/changes/{id}/saves`
@@ -275,7 +276,7 @@ answer `409 conflict` with `"conflictsTruncated": true`.
 `200` `{"change": {"state": "landed", "landedCommit": "c7d2…", "…": "…"}, "commit": "c7d2…", "replayed": false}`.
 Landing a change that already landed at that head returns the same with
 `"replayed": true`. Refusals: `stale_head`, `change_closed`, `conflict`,
-`no_edits`, `protected_branch`, `target_not_found`, `target_moving`, `busy`.
+`nothing_to_land`, `protected_branch`, `target_not_found`, `target_moving`, `busy`.
 
 **Abandon** `POST /api/repos/notes/changes/{id}/abandon` (no body): `200` with the
 abandoned change, without status:
@@ -338,6 +339,10 @@ the REST error body (`error`, `reason`, `status` and the same extra fields, such
 as `conflicts`, `unresolved` or `currentHead`). Internal errors are logged and
 answered as `{"error": "internal error (request …)", "reason": "internal", "status": 500}`,
 as REST does. A retry with the same idempotency key replays across REST and MCP.
+`save_change` and `sync_change` hand the caller's argument bytes to the REST
+handler unchanged, so the 32 MiB limit counts the same bytes on both surfaces;
+the REST body may therefore also name `repo` and `change`, which must match the
+URL.
 
 | tool | arguments | answer |
 |---|---|---|
@@ -357,7 +362,7 @@ are the same as in the REST examples above).
 
 ```json
 {"name": "create_change", "arguments": {"repo": "notes", "title": "Add notes", "target": "main"}}
-{"id": "ch_3k…", "state": "open", "base": "9f1c…", "head": "9f1c…", "status": {"landable": false, "blockers": ["no_edits"], "…": "…"}, "…": "…"}
+{"id": "ch_3k…", "state": "open", "base": "9f1c…", "head": "9f1c…", "status": {"landable": false, "blockers": ["nothing_to_land"], "…": "…"}, "…": "…"}
 ```
 
 ```json

@@ -41,7 +41,10 @@ automated synthetic tests.
 [Changes](changes.md), behind `UNBOTTLE_CHANGES`, let agents create, read,
 edit and land changes on hosted repositories through REST and MCP without a
 clone, with a merge and overlap status on every save and one serial land queue
-per branch. Next: review of a change (so protected branches can take lands),
+per branch. Known defect, pre-existing: `refresh` commits a PR's new head and its revision
+row separately, so a failed revision insert leaves a gap that later refreshes
+skip; pushes and land refreshes both reach it.
+Next: review of a change (so protected branches can take lands),
 a CLI and managed checkout, a web UI, clean-up of old change objects, private
 changes and secret files.
 
