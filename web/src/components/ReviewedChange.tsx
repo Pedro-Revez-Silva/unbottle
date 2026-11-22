@@ -187,7 +187,7 @@ export function LandPopover({ pr, change, n, shown, notice, onLanded, onDone }: 
           </ul>
         )
       )}
-      <RequiredChecksList checks={n.requiredChecks} commit={n.headSha} />
+      <RequiredChecksList checks={n.requiredChecks} />
       <div className="row-end">
         <span className="muted small spacer">
           {revision.ready ? (

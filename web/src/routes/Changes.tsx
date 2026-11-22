@@ -742,7 +742,7 @@ function WhereItStands({ r, ch }: { r: RepoInfo; ch: Change }) {
       <p className="ch-sentence" data-testid="standing">
         {standsSentence(ch)}
       </p>
-      <RequiredChecksList checks={s.requiredChecks} commit={ch.head} />
+      <RequiredChecksList checks={s.requiredChecks} />
       {!s.mergeable && s.conflicts.length > 0 && (
         <ul className="ch-conflicts" aria-label="Conflicting paths">
           {s.conflicts.map((p) => (
@@ -944,7 +944,7 @@ function Actions({ r, ch, shownHead, diffShown, unseen, onDone }: ActionsProps) 
             Land <strong>{ch.title}</strong> on <code>{ch.target}</code>? It becomes one commit on top of {ch.target}'s tip, at the version saved{" "}
             <code>{short(seen)}</code>.
           </p>
-          {seen === ch.head && ch.status?.requiredChecks?.some((c) => c.state !== "passed") && <RequiredChecksList checks={ch.status.requiredChecks} commit={ch.head} />}
+          {seen === ch.head && ch.status?.requiredChecks?.some((c) => c.state !== "passed") && <RequiredChecksList checks={ch.status.requiredChecks} />}
           {blind && (
             <div className="ch-blind" role="alert">
               <p>

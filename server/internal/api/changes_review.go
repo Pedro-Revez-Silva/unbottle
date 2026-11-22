@@ -346,7 +346,7 @@ func (s *Server) landGate(ctx context.Context, q execer, st *changes.Store, repo
 			return nil, errReason(409, "protected_branch", map[string]any{"rule": rule.Pattern},
 				"%s is protected (%s): it needs a reviewed pull request; request a review of %s first", ch.Target, rule.Pattern, ch.ID)
 		}
-		return nil, s.landRequiredChecks(ctx, q, st, repo, ch, rules, nil)
+		return nil, s.landRequiredChecks(ctx, q, st, repo, ch, rules, nil, false)
 	}
 	matches, err := reviewMatches(ctx, st, r, ch)
 	if err != nil {
@@ -355,77 +355,91 @@ func (s *Server) landGate(ctx context.Context, q execer, st *changes.Store, repo
 	if !matches {
 		return nil, errReviewOutdated(r, ch)
 	}
-	if blockers, err := s.reviewBlockers(ctx, q, repo, r, rules, ch.Target); err != nil || len(blockers) > 0 {
-		if err != nil {
-			return nil, err
-		}
-		return nil, errReason(409, "review_not_ready", map[string]any{"pr": r.PR, "blockers": blockers},
-			"PR %d can't land %s yet: %s", r.PR, ch.ID, blockers[0])
+	blockers, err := s.reviewBlockers(ctx, q, repo, r, rules, ch.Target)
+	if err != nil {
+		return nil, err
 	}
-	if err := s.landRequiredChecks(ctx, q, st, repo, ch, rules, &r); err != nil {
+	if len(blockers) > 0 {
+		extra := map[string]any{"pr": r.PR, "blockers": blockers}
+		if list, unmet, err := s.changeRequiredChecks(ctx, q, st, repo, ch, rules, &r, true); err != nil {
+			return nil, err
+		} else if list != nil {
+			extra["requiredChecks"] = list
+			if len(unmet) > 0 {
+				extra["blockers"] = append(blockers, requiredChecksMessage(ch.Head, unmet))
+			}
+		}
+		return nil, errReason(409, "review_not_ready", extra, "PR %d can't land %s yet: %s", r.PR, ch.ID, blockers[0])
+	}
+	if err := s.landRequiredChecks(ctx, q, st, repo, ch, rules, &r, true); err != nil {
 		return nil, err
 	}
 	return &r, nil
 }
 
-func (s *Server) landRequiredChecks(ctx context.Context, q execer, st *changes.Store, repo Repo, ch changeRow, rules []protection, reviewed *changeReview) error {
+func (s *Server) changeRequiredChecks(ctx context.Context, q execer, st *changes.Store, repo Repo, ch changeRow, rules []protection, r *changeReview, matches bool) ([]requiredCheck, []requiredCheck, error) {
 	rule := matchProtection(rules, ch.Target)
 	if rule == nil || len(rule.RequiredChecks) == 0 {
-		return nil
+		return nil, nil, nil
 	}
-	list, err := requiredChecksOn(ctx, q, repo.ID, rule.RequiredChecks, s.changeCheckSubject(st, ch, reviewed))
+	list, err := requiredChecksOn(ctx, q, repo.ID, rule.RequiredChecks, s.changeCheckSubject(st, ch, r, matches))
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	if unmet := unmetChecks(list); len(unmet) > 0 {
-		return errReason(409, "checks_required", map[string]any{"rule": rule.Pattern, "commit": ch.Head, "requiredChecks": list},
-			"%s is protected (%s): %s", ch.Target, rule.Pattern, requiredChecksMessage(ch.Head, unmet))
-	}
-	return nil
+	return list, unmetChecks(list), nil
 }
 
-func (s *Server) changeCheckSubject(st *changes.Store, ch changeRow, reviewed *changeReview) checkSubject {
+func (s *Server) landRequiredChecks(ctx context.Context, q execer, st *changes.Store, repo Repo, ch changeRow, rules []protection, r *changeReview, matches bool) error {
+	list, unmet, err := s.changeRequiredChecks(ctx, q, st, repo, ch, rules, r, matches)
+	if err != nil || len(unmet) == 0 {
+		return err
+	}
+	rule := matchProtection(rules, ch.Target)
+	return errReason(409, "checks_required", map[string]any{"rule": rule.Pattern, "commit": ch.Head, "requiredChecks": list},
+		"%s is protected (%s): %s", ch.Target, rule.Pattern, requiredChecksMessage(ch.Head, unmet))
+}
+
+func (s *Server) changeCheckSubject(st *changes.Store, ch changeRow, r *changeReview, matches bool) checkSubject {
 	content := []string{ch.Head}
-	if reviewed != nil {
-		content = append(content, reviewed.HeadSHA)
+	if r != nil && matches {
+		content = append(content, r.HeadSHA)
 	}
 	return checkSubject{content: content, history: func(ctx context.Context, q execer) ([]string, error) {
 		heads, err := s.changeHeadsNewestFirst(ctx, st, ch)
-		if err != nil || reviewed == nil {
+		if err != nil || r == nil {
 			return heads, err
 		}
-		revisions, err := prRevisionsNewestFirst(ctx, q, PR{ID: reviewed.PR, HeadSHA: reviewed.HeadSHA})
+		revisions, err := prRevisionsNewestFirst(ctx, q, PR{ID: r.PR, HeadSHA: r.HeadSHA})
 		return append(heads, revisions...), err
 	}}
 }
 
-func (s *Server) matchingReview(ctx context.Context, q execer, st *changes.Store, ch changeRow) (*changeReview, error) {
+func (s *Server) openReview(ctx context.Context, q execer, st *changes.Store, ch changeRow) (*changeReview, bool, error) {
 	r, found, err := loadChangeReview(ctx, q, ch.ID)
 	if err != nil || !found || r.State != "open" {
-		return nil, err
+		return nil, false, err
 	}
 	matches, err := reviewMatches(ctx, st, r, ch)
-	if err != nil || !matches {
-		return nil, err
+	if err != nil {
+		return nil, false, err
 	}
-	return &r, nil
+	return &r, matches, nil
 }
 
 func (s *Server) applyCheckBlockers(ctx context.Context, st *changes.Store, repo Repo, ch changeRow, rules []protection, out *changeStatus) error {
-	rule := matchProtection(rules, ch.Target)
-	if rule == nil || len(rule.RequiredChecks) == 0 {
-		return nil
-	}
-	reviewed, err := s.matchingReview(ctx, s.DB, st, ch)
+	r, matches, err := s.openReview(ctx, s.DB, st, ch)
 	if err != nil {
 		return err
 	}
-	list, err := requiredChecksOn(ctx, s.DB, repo.ID, rule.RequiredChecks, s.changeCheckSubject(st, ch, reviewed))
+	list, unmet, err := s.changeRequiredChecks(ctx, s.DB, st, repo, ch, rules, r, matches)
+	if err != nil || list == nil {
+		return err
+	}
 	if err != nil {
 		return err
 	}
 	out.RequiredChecks = list
-	if len(unmetChecks(list)) > 0 {
+	if len(unmet) > 0 {
 		out.Blockers = append(out.Blockers, "checks_required")
 	}
 	out.Landable = len(out.Blockers) == 0
@@ -581,7 +595,8 @@ func (s *Server) changeReviewStatus(ctx context.Context, p PR, repo Repo, ns *na
 		}
 		if !matches {
 			block("change %s has %d newer save(s) or sync(s) than this revision; update the review", ch.ID, max(ch.Saves-r.Saves, 0))
-		} else if err := ns.applyRequiredChecks(ctx, s.DB, repo, s.changeCheckSubject(st, ch, &r)); err != nil {
+		}
+		if err := ns.applyRequiredChecks(ctx, s.DB, repo, s.changeCheckSubject(st, ch, &r, matches)); err != nil {
 			return err
 		}
 	}

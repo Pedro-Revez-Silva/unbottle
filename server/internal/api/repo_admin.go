@@ -370,7 +370,13 @@ func (s *Server) applyRefChanges(ctx context.Context, repo Repo, m *gitx.Mirror,
 			out[i].Reason, out[i].Msg = "non_fast_forward", fmt.Sprintf("%s would lose commits (not a fast-forward); use force=1 to replace it", short)
 		}
 		if out[i].Reason == "" && c.New != gitx.NullOID && rule != nil && len(rule.RequiredChecks) > 0 {
-			subject := checkSubject{content: []string{c.New}}
+			tip := c.New
+			subject := checkSubject{content: []string{tip}, history: func(ctx context.Context, _ execer) ([]string, error) {
+				if q != nil {
+					return q.FirstParents(ctx, tip, checkMaxHeads)
+				}
+				return m.FirstParents(ctx, tip, checkMaxHeads)
+			}}
 			if w.Checks != nil {
 				subject = *w.Checks
 			}
@@ -818,6 +824,21 @@ func (s *Server) protectionAdmin(r *http.Request) (Repo, error) {
 	return repo, nil
 }
 
+func (s *Server) protectionTx(ctx context.Context, repo Repo) (*sql.Tx, error) {
+	if err := s.changeStage(ctx, "protection-write"); err != nil {
+		return nil, err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.stillWriter(ctx, tx, repo, permAdmin); err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
 func (s *Server) listProtections(w http.ResponseWriter, r *http.Request) error {
 	repo, _, err := s.accessRepo(r)
 	if err != nil {
@@ -852,7 +873,7 @@ func (s *Server) createProtection(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	uid := userIDOf(ctx)
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.protectionTx(ctx, repo)
 	if err != nil {
 		return err
 	}
@@ -897,7 +918,7 @@ func (s *Server) updateProtection(w http.ResponseWriter, r *http.Request) error 
 	if err := in.validate(ctx); err != nil {
 		return err
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.protectionTx(ctx, repo)
 	if err != nil {
 		return err
 	}
@@ -937,7 +958,7 @@ func (s *Server) deleteProtection(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	ctx := r.Context()
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.protectionTx(ctx, repo)
 	if err != nil {
 		return err
 	}

@@ -235,11 +235,7 @@ more:
   example a named account or group, or anyone but the change's owner and the
   PR's author);
 - token scopes, so a token can be issued that may report checks but not push,
-  or push but not report;
-- a link from a required check to what it ran (scenarios or recorded evidence).
-
-For a direct push, a check that passed on the pushed tip's parent is reported
-as `missing` rather than as passed on an earlier commit.
+  or push but not report.
 
 ### Review submission: pending comments keep their old positions
 

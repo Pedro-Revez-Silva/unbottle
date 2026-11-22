@@ -24,7 +24,7 @@ async function refresh(qc: QueryClient, keys: QueryKey[]) {
 export function applyLiveEvent(qc: QueryClient, ev: LiveEvent): Promise<void> {
   switch (ev.type) {
     case "repos":
-      return refresh(qc, [["repos"], ["prs"]]);
+      return refresh(qc, [["repos"], ["prs"], ["status"]]);
     case "pr":
       return refresh(qc, [["prs"], ["pr", ev.pr], ["status", ev.pr], ["sync", ev.pr]]);
     case "status":

@@ -143,6 +143,8 @@ revision it passed on. The list is `requiredChecks`, each entry
 `{"name", "state", "commit"}`:
 - a land answers `409 checks_required` with `rule`, `commit` and `requiredChecks`;
 - a native merge answers `409 merge_blocked` with `blockers` and `requiredChecks`;
+- a land of a reviewed change whose review is not ready answers
+  `409 review_not_ready` with `requiredChecks` too;
 - a bundle import or branch creation answers `409 checks_required` with
   `requiredChecks` (and per branch under `refs`); a Git push reports the
   checks and their states in the refused ref's message;
@@ -150,10 +152,18 @@ revision it passed on. The list is `requiredChecks`, each entry
   `GET /api/prs/{id}/status` (and the MCP tool `get_status`), `requiredChecks`
   and the blocker `checks_required` in a change's status (`get_change`,
   `unbottle change status`, the changes index), the merge and land dialogs and
-  the change page.
+  the change page. The PR status counts them on the head branch's tip when the
+  branch moved and the pull request has not been refreshed yet, with a blocker
+  saying so; for a pull request that reviews a change whose review is outdated,
+  on the change's head.
 
-For a push there is no earlier revision to compare with: a check that passed on
-another commit, the pushed tip's parent included, is `missing`.
+For a push, the earlier commits are the pushed tip's first-parent history (the
+branch's current tip among them), so a check that passed only there is
+`passed_earlier`.
+
+The protection rule is changed only by someone who is still an administrator
+when the change is stored: the grant is checked again in the transaction that
+writes it.
 
 ### Who may report a required check
 

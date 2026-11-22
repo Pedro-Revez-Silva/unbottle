@@ -35,12 +35,13 @@ var (
 )
 
 type changeIndexStatus struct {
-	UpToDate      bool     `json:"upToDate"`
-	Mergeable     bool     `json:"mergeable"`
-	ConflictCount int      `json:"conflictCount"`
-	OverlapCount  int      `json:"overlapCount"`
-	Landable      bool     `json:"landable"`
-	Blockers      []string `json:"blockers"`
+	UpToDate       bool            `json:"upToDate"`
+	Mergeable      bool            `json:"mergeable"`
+	ConflictCount  int             `json:"conflictCount"`
+	OverlapCount   int             `json:"overlapCount"`
+	Landable       bool            `json:"landable"`
+	Blockers       []string        `json:"blockers"`
+	RequiredChecks []requiredCheck `json:"requiredChecks,omitempty"`
 }
 
 type changeIndexRow struct {
@@ -346,6 +347,7 @@ func (s *Server) indexStatus(ctx context.Context, st *changes.Store, repo Repo, 
 		return out, err
 	}
 	out.UpToDate, out.Mergeable, out.ConflictCount, out.Landable, out.Blockers = status.UpToDate, status.Mergeable, len(status.Conflicts), status.Landable, status.Blockers
+	out.RequiredChecks = status.RequiredChecks
 	return out, nil
 }
 

@@ -161,14 +161,20 @@ checks and is refused on one that also requires approvals, with the message
 asking for a review. On a reviewed change a pass on the captured revision counts,
 a pass on the change's head counts, the newest of the two decides, and after a
 save neither counts until the review is updated and the check reported again.
-MCP's `get_change`, `land_change` and `get_status` carry the same states; the
+A protection edit whose author stops being an administrator before it is
+stored is refused; a push refusal names all 20 longest required checks in full
+and a pass on the pushed tip's parent as earlier; a PR whose head branch a land
+moved shows the checks of the new tip before the PR is refreshed; an outdated
+review shows the change head's checks; and `review_not_ready` names the required
+checks too. MCP's `get_change`, `land_change` and `get_status` carry the same states; the
 published view and anonymous callers see no rules; GitHub-linked repositories
 take no rule. `cli/cmd/unbottle/required_checks_test.go` runs the real server
 and CLI: `change status` lists each required check, `change land` is refused
 naming them, and lands once they pass. `web/e2e/checks.spec.ts` sets the rule in
 the branch protection settings, and shows the merge dialog, a reviewed change's
 land dialog and the change page naming the missing checks, then a report arriving
-live and the action becoming available; `web/unit/changes-live.test.ts` checks
+live, each result with the commit it came from, an edited rule reaching an open
+dialog, and the action becoming available; `web/unit/changes-live.test.ts` checks
 that a `checks` event refreshes change views.
 
 `changes_export_test.go` compares the recursive listing with `git ls-tree -r`

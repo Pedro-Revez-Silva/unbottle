@@ -127,6 +127,13 @@ test("a checks event refreshes change views too, so a required check's report re
   expect(qc.getQueryState(["status", 7])?.isInvalidated).toBe(true);
 });
 
+test("a repos event refreshes PR status, so a rule edited meanwhile reaches an open merge or land dialog", async () => {
+  const qc = new QueryClient();
+  qc.setQueryData(["status", 7], { blockers: [] });
+  await applyLiveEvent(qc, { type: "repos" });
+  expect(qc.getQueryState(["status", 7])?.isInvalidated).toBe(true);
+});
+
 test("the state a newcomer reads first", () => {
   expect(standingOf({ landable: true, blockers: [] })).toBe("ready");
   expect(standingOf({ landable: false, blockers: ["protected_branch", "conflict"] })).toBe("conflict");

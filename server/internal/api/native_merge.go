@@ -204,7 +204,19 @@ func (s *Server) nativeStatusFor(ctx context.Context, p PR, repo Repo) (nativeSt
 	if err != nil {
 		return nativeStatus{}, err
 	}
-	return s.nativeReadiness(ctx, s.DB, p, repo, m, base, p.HeadSHA)
+	st, err := s.nativeReadiness(ctx, s.DB, p, repo, m, base, p.HeadSHA)
+	if err != nil || p.State != "open" {
+		return st, err
+	}
+	branch := strings.TrimPrefix(p.HeadRef, "refs/heads/")
+	if moved, err := m.RefValue(ctx, "refs/heads/"+branch); err == nil && moved != gitx.NullOID && moved != p.HeadSHA {
+		st.Blockers = append(st.Blockers, fmt.Sprintf("%s moved to %s; the PR shows it once it is refreshed", branch, short7(moved)))
+		st.CanMerge = false
+		if err := st.applyRequiredChecks(ctx, s.DB, repo, prCheckSubject(p, moved)); err != nil {
+			return st, err
+		}
+	}
+	return st, nil
 }
 
 type mergeIn struct {

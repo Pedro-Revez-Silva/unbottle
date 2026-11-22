@@ -436,7 +436,7 @@ function NativeMergePopover({ pr, n, shown, notice, status, onDone }: MergeProps
           </ul>
         )
       )}
-      <RequiredChecksList checks={n.requiredChecks} commit={n.headSha} />
+      <RequiredChecksList checks={n.requiredChecks} />
       {n.protection && (
         <p className="muted small">
           {n.baseRef} is protected

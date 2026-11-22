@@ -506,8 +506,8 @@ func pktSafe(s string) string {
 		}
 		return r
 	}, s)
-	if len(s) > 400 {
-		s = s[:400]
+	if len(s) > 4096 {
+		s = s[:4096]
 	}
 	return s
 }

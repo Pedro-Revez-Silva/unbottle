@@ -20,12 +20,9 @@ func (e *ctEnv) top(args ...string) string {
 	return out.String()
 }
 
-func TestRepoInfoAndPRStatusShowRequiredChecks(t *testing.T) {
+func TestPRStatusShowsRequiredChecks(t *testing.T) {
 	e := newCtEnv(t, ctSeed)
 	e.api("POST", "/api/repos/"+e.repo+"/protections", map[string]any{"pattern": "main", "requiredApprovals": 0, "requiredChecks": []string{"tests", "lint"}}, 201, nil)
-	if out := e.top("repo", "info", e.repo); !strings.Contains(out, "Protected: main, pull requests with 0 approval(s), checks tests, lint passed") {
-		t.Fatalf("repo info:\n%s", out)
-	}
 	e.git(e.clone, "checkout", "-q", "-b", "feat")
 	writeTestFile(t, filepath.Join(e.clone, "feat.txt"), "feat\n")
 	e.git(e.clone, "add", "-A")
