@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -173,7 +174,11 @@ func TestChangeLandsRaceGitPush(t *testing.T) {
 		racing = f.mustSave(f.dan, racing.ID, racing.Head, put(fmt.Sprintf("landed/r%02d.txt", i), "r\n"))
 		h := &heldLand{held: make(chan struct{}), release: make(chan struct{})}
 		release := sync.OnceFunc(func() { close(h.release) })
-		t.Cleanup(release)
+		done := make(chan struct{})
+		t.Cleanup(func() {
+			release()
+			<-done
+		})
 		next.Store(h)
 		type answer struct {
 			body map[string]any
@@ -181,6 +186,7 @@ func TestChangeLandsRaceGitPush(t *testing.T) {
 		}
 		landed := make(chan answer, 1)
 		go func() {
+			defer close(done)
 			var body map[string]any
 			code, raw, err := reqJSON(ctx, f.dan, "POST", f.base+"/"+racing.ID+"/land", map[string]any{"expectedHead": racing.Head}, &body)
 			if err == nil && code != 200 {
@@ -216,9 +222,18 @@ func TestChangeLandsRaceGitPush(t *testing.T) {
 	if commits := f.linearHistory(t, start); len(commits) != 2*rounds {
 		t.Fatalf("%d commits on main, want %d", len(commits), 2*rounds)
 	}
-	files := gitIn(t, f.mainDir(), "ls-tree", "-r", "--name-only", "main")
-	if strings.Count(files, "landed/") != rounds || strings.Count(files, "pushed/") != rounds {
-		t.Fatalf("final tree:\n%s", files)
+	var want, got []string
+	for i := 0; i < rounds; i++ {
+		want = append(want, fmt.Sprintf("landed/r%02d.txt", i), fmt.Sprintf("pushed/p%02d.txt", i))
+	}
+	for _, name := range strings.Split(gitIn(t, f.mainDir(), "ls-tree", "-r", "--name-only", "main"), "\n") {
+		if strings.HasPrefix(name, "landed/") || strings.HasPrefix(name, "pushed/") {
+			got = append(got, name)
+		}
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("final tree has %q, want %q", got, want)
 	}
 	gitIn(t, f.mainDir(), "fsck", "--strict", "--no-dangling")
 }
