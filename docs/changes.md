@@ -446,43 +446,55 @@ unbottle-changes-load -url http://127.0.0.1:7521 -token "$TOKEN" -repo load -age
 
 | run | op | count | per second | p50 ms | p95 ms | p99 ms |
 |---|---|---|---|---|---|---|
-| 100 agents, no pause | save | 500 | 1161 | 60 | 93 | 113 |
-| | status | 100 | 524 | 34 | 61 | 72 |
-| | land | 100 | 228 | 180 | 285 | 290 |
-| 1,000 agents, no pause | save | 5000 | 953 | 745 | 1156 | 1366 |
-| | status | 1000 | 349 | 445 | 829 | 1026 |
-| | land | 1000 | 167 | 2093 | 3839 | 3996 |
-| 1,000 agents, 1.5 s pause | save | 5000 | 469 | 9 | 20 | 32 |
-| | status | 1000 | 132 | 4 | 13 | 25 |
-| | land | 1000 | 122 | 633 | 1271 | 1300 |
+| 100 agents, no pause | save | 500 | 963 | 72 | 120 | 148 |
+| | status | 100 | 390 | 41 | 75 | 111 |
+| | land | 100 | 183 | 208 | 334 | 340 |
+| 1,000 agents, no pause | save | 5000 | 675 | 1112 | 1854 | 2232 |
+| | status | 1000 | 216 | 661 | 1266 | 1507 |
+| | land | 1000 | 128 | 2358 | 4127 | 4301 |
+| 1,000 agents, 1.5 s pause | save | 5000 | 522 | 12 | 61 | 127 |
+| | status | 1000 | 172 | 4 | 12 | 24 |
+| | land | 1000 | 136 | 1005 | 1656 | 1698 |
 
 Every run had 0 errors; the only refused lands were the expected shared-file
 conflicts (1 at 100 agents, 46 at 1,000). All lands of a run target the same
-branch.
+branch. The runs follow one another on one fresh server, in the order shown.
 
 Reading them:
 
-- Saves saturate at about 950 per second. With 1,000 agents saving back to
-  back, the 95th percentile is about 1.2 s: that is queueing (1,000 requests in
-  flight at 950 per second wait about a second), not the work of one save.
-  At the expected rate of about 500 saves per second (the 1.5 s pause) the
-  95th percentile is 20 ms.
-- Where a save's time goes: the server uses about 6 of the 24 cores. Requests
-  wait for the database's 8 SQLite connections; in a block profile at
-  saturation 99% of waiting is for a connection, about a third of it in
-  authenticating the API token (looked up, its `last_used_at` written, the
-  membership checked) on every request, which is shared with every other API
-  route. The rest is the change row, the status (merge, overlap query, branch
-  protection) and the write transaction. Writing objects in-process cost 22% of
-  CPU until the zlib compressors were pooled; saves and syncs no longer
-  authenticate the credential a second time, since the in-transaction check
-  enforces the same freshness bound.
-- Lands run one at a time per branch, about 6 ms each at saturation (167 per
-  second): merge, commit, the copy into the repository's store, the intent
-  transaction and the final transaction under the ref lock, the last two
-  queueing for SQLite's single writer behind the saves. Land latency is the
-  time waiting in the branch's queue: in these runs every agent lands at about
-  the same moment.
+- Saves saturate at about 675 per second with 1,000 agents saving back to
+  back; the 95th percentile of about 1.9 s is queueing (1,000 requests in flight
+  at that rate wait more than a second), not the work of one save. At the
+  expected rate of about 500 saves per second (the 1.5 s pause) the 95th
+  percentile is 61 ms on a fresh database.
+- **Sustained load degrades latency.** Repeating the 1.5 s-pause run on the
+  same server gave a 95th percentile of 61 ms, then 1,385 ms, then 2,728 ms, at
+  the same throughput. Each run writes about 90 MB to SQLite's write-ahead log,
+  and under continuous load the automatic checkpoint never finds a moment
+  without readers, so the log only grows and commits that run a checkpoint
+  stall the connection pool. After `PRAGMA wal_checkpoint(TRUNCATE)` on the idle
+  server the next run was back at 70 ms. This affects every write of the server,
+  not only changes, and is left for a separate change to the database layer: a
+  periodic truncating checkpoint, and fewer writes per request (every API-token
+  request also writes the token's `last_used_at`).
+- Where a save's time goes: the server uses one to six of the 24 cores.
+  Requests wait for the database's 8 SQLite connections; in a block profile
+  about 99% of waiting is for a connection, about half of it while
+  authenticating the API token, which every API route shares. The rest is
+  the change row, the status (merge, protection) and the write transaction,
+  which also reads the overlaps so that two concurrent saves of one path see
+  each other. Writing objects in-process cost 22% of CPU until the zlib
+  compressors were pooled.
+- Lands run one at a time per branch, about 8 ms each at saturation (128 per
+  second): authenticating the caller again, the merge, the commit, the copy into
+  the repository's store, the intent transaction and the final transaction under
+  the ref lock, the last two queueing for SQLite's single writer behind the
+  saves. Land latency is the time waiting in the branch's queue: in these runs
+  every agent lands at about the same moment.
+- Disk: each status check that needs a merge writes the merged trees into the
+  changes store, and each save writes the trees along its path. With 1,000 files
+  in one directory that is about 40 KB per save; 25,000 saves left about 1 GB of
+  loose objects, which nothing cleans up yet.
 
 ## Not built yet
 
