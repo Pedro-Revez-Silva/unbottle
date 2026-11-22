@@ -20,7 +20,8 @@ description write and on nothing else, including a rename imported from GitHub, 
 change review rewriting the text and an older binary's write after a rollback; a
 stale `expectedTextRevision` is refused with the current text; of concurrent
 edits from one revision exactly one wins; a request without a revision still
-writes, and only the fields it names; and lists and the inbox carry the revision.
+writes, and only the fields it names; an edit still mirrors to GitHub when another
+writer's identical edit was discarded; and lists and the inbox carry the revision.
 
 [Changes](changes.md) are covered by `server/internal/api/changes*_test.go` and
 `server/internal/db/migrate18_test.go`: trees built by random saves compared

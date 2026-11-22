@@ -546,6 +546,19 @@ from an older version can replace newer text, as before. The next change makes
 the web editor send the revision it opened on and show the current text on a
 409; add the revision to the CLI and MCP tools when they edit PR text.
 
+### Text arriving from GitHub over a newer save
+
+Text arriving from GitHub (a pull, a webhook or the CI media lookup, all through
+`upsertGitHubPR`) is applied without checking whether Unbottle's text moved since
+GitHub's copy was read, so a delayed read or delivery can put older text back
+over a newer save. The replacement raises the text revision, so an editor that
+sends the revision is told its copy is stale rather than overwriting silently.
+Direction: apply inbound text only when the local text revision is still the one
+read before the fetch began, and decide webhooks by GitHub's `updated_at`. Start
+from the review's reproduction, `TestReviewDelayedGitHubReadShouldPreserveSavedTitle`
+in `local test-reports archive`,
+which holds a pull's GitHub answer while a title is saved and mirrored.
+
 ### Go test duration
 
 The `server/internal/api` package's race run (`go test -race ./server/internal/api/`
