@@ -137,10 +137,12 @@ type apiError struct {
 
 func (e *apiError) Error() string { return fmt.Sprintf("HTTP %d %s: %s", e.status, e.reason, e.body) }
 
+const busyAttempts = 30
+
 func (l *loader) call(ctx context.Context, method, path string, in, out any) error {
-	for {
+	for attempt := 1; ; attempt++ {
 		wait, err := l.callOnce(ctx, method, path, in, out)
-		if wait == 0 {
+		if wait == 0 || attempt == busyAttempts {
 			return err
 		}
 		l.n.busy.Add(1)
@@ -184,12 +186,8 @@ func (l *loader) callOnce(ctx context.Context, method, path string, in, out any)
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
-		if resp.StatusCode == http.StatusServiceUnavailable && e.Reason == "busy" {
-			wait := time.Second
-			if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 {
-				wait = time.Duration(s) * time.Second
-			}
-			return wait, &apiError{status: resp.StatusCode, reason: e.Reason, body: msg}
+		if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 && resp.StatusCode == http.StatusServiceUnavailable && e.Reason == "busy" {
+			return time.Duration(s) * time.Second, &apiError{status: resp.StatusCode, reason: e.Reason, body: msg}
 		}
 		return 0, &apiError{status: resp.StatusCode, reason: e.Reason, body: msg}
 	}

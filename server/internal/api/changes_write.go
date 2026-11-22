@@ -185,18 +185,19 @@ func (s *Server) createChange(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	s.auditTx(ctx, tx, "change.created", changeAuditTarget(c.repo), map[string]any{"change": id, "target": in.Target, "base": tip})
+	ch, err := loadChange(ctx, tx, c.repo, id)
+	if err != nil {
+		return err
+	}
+	out := changeView(ctx, tx, c.repo, c.uid, ch)
+	if out.Status, err = s.computeStatus(ctx, st, c.repo, ch); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.changeStage(ctx, "create-committed")
 	s.publishChanges(c.repo)
-	ch, err := loadChange(ctx, s.DB, c.repo, id)
-	if err != nil {
-		return err
-	}
-	out, err := s.changeWithStatus(ctx, st, c, ch)
-	if err != nil {
-		return err
-	}
 	return writeJSON(w, http.StatusCreated, out)
 }
 

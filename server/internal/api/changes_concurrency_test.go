@@ -25,7 +25,7 @@ var busyAnswers atomic.Int64
 func reqUntilNotBusy(ctx context.Context, c client, method, path string, in any, out any) (int, []byte, error) {
 	for {
 		code, body, err := reqJSON(ctx, c, method, path, in, out)
-		if err != nil || code != 503 || !strings.Contains(string(body), `"reason":"busy"`) {
+		if err != nil || code != 503 || !strings.Contains(string(body), `"reason":"busy"`) || !strings.Contains(string(body), `"retryAfter"`) {
 			return code, body, err
 		}
 		busyAnswers.Add(1)

@@ -21,16 +21,24 @@ and without resolutions, landing and its recovery, a failed object copy, an
 authorization matrix over every route and MCP tool, hundreds of concurrent
 agents (run with `-race`) including a racing `git push`, and coalesced PR
 refreshes. `TestChangeConcurrentAgents` runs in two phases. In the first, 300
-agents create, save and sync with the database's write lock held past its wait:
-their busy answers are sent again and each save applies exactly once. In the
-second, every change lands once, without a busy database. `busy_test.go` holds
+agents create, save and sync with the database's write lock held past its wait;
+the busy answers are sent again and each save applies exactly once. All of that
+phase's busy answers may fall on creates, and its syncs change nothing, because
+the target doesn't move. The REST and MCP busy tests cover a sync that moves
+the head. In the second phase, every change lands once, without a busy
+database. `TestACreateIsAnsweredBeforeAnythingAfterItsCommitCanBeBusy` takes an
+exclusive lock right after a create commits and requires `201` and exactly one
+change. `busy_test.go` holds
 the lock while a create, a save and a sync are sent over REST and over MCP: each
 answers `503 busy` with `Retry-After` and stores nothing, and the same request
 sent again applies once. `cli/cmd/unbottle/busy_test.go` checks three things:
 `unbottle change save` sends a busy save again by itself; a server that stays
 busy gives exit 75 with the save kept for the next command; and `watch` keeps a
 journaled save through busy answers from its first round and saves it once,
-with the same key, when the server recovers. `server/internal/changes/verdict_test.go` checks the status shortcut
+with the same key, when the server recovers. Two more tests: `sync -take`
+through a busy server applies one sync under one key and ends in success when
+run again; and a `busy` answer with no `retryAfter` (the land queue's own) is
+sent once and exits 1, as on `main`. `server/internal/changes/verdict_test.go` checks the status shortcut
 against `git merge-tree` on random trees and on named cases (file and directory
 swaps, string-prefix paths, mode-only changes, deletions, renames, empty
 directories). `changes_view_test.go` covers the index view (states, overlaps,

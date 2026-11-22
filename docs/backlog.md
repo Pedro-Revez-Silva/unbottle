@@ -120,15 +120,17 @@ list:
   `server/internal/api/changes_land.go`). Reproduce: make the `land-commit`
   stage hook fail the recording, take SQLite's write lock from a second
   connection right after the rollback, and hold it past the 5-second wait. A
-  same-head land sent while the lock is still held answers `busy` from
-  `resolveLanding`. After unlock, it records the original commit once.
-- **After a busy answer.** A land refused busy can leave its `landing` intent
-  committed, so saves and syncs answer `409 landing` until it is landed again or
-  the server restarts. Reproduce: hold the repository's ref lock until the
-  change's `landing` column is set, take SQLite's write lock, release the ref
-  lock, and hold SQLite past both 5-second waits (`finishLand`'s transaction and
-  `clearLanding`). Retrying `clearLanding` only widens the window; settle the
-  intent under the land queue instead.
+  same-head land sent while the lock is still held also answers a generic
+  `500`, from `resolveLanding`. After unlock, it records the original commit
+  once. (An earlier attempt mapped that second answer to `busy`.)
+- **After a busy database fails a land before the move.** The land answers a
+  generic `500` and can leave its `landing` intent committed, so saves and syncs
+  answer `409 landing` until it is landed again or the server restarts.
+  Reproduce: hold the repository's ref lock until the change's `landing` column
+  is set, take SQLite's write lock, release the ref lock, and hold SQLite past
+  both 5-second waits (`finishLand`'s transaction and `clearLanding`). Retrying
+  `clearLanding` only widens the window; settle the intent under the land queue
+  instead.
 - **An unknown outcome confirmed against a different head.** After a `500`
   before the move, another writer can save and land a different head. A read
   of the change then shows `landed`, but not at the requested `expectedHead`.
@@ -152,8 +154,11 @@ list:
 Reporting a check, posting a PR comment (REST and `add_comment`) and submitting
 a review (REST and `submit_review`) still answer a busy database with a `500`.
 The same `503 busy` answer was built and tested for them in commit `2e93308`
-(branch `archive/busy-database-all-routes`): `retryable` on their routes,
-structured MCP results, and a test holding the write lock while each is sent.
+(branch `archive/busy-database-all-routes`): `retryable` on their routes, and a
+test holding the write lock while each is sent over REST. Its MCP test covered
+`report_check` and `add_comment`; `submit_review` was mapped but tested only
+over REST. Today MCP `add_comment` and `submit_review` return the SDK's ordinary
+tool error, and REST answers `500`.
 It was left out so that this change makes promises only about creates, saves
 and syncs. A review found one conditional case: a busy error on the read after
 the comment or review commits would make a retry post it twice. That case was

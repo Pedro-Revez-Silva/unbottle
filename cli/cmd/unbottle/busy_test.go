@@ -230,3 +230,104 @@ func TestChangeCLIWatchKeepsGoingThroughABusyServerAndSavesWithTheSameKey(t *tes
 		t.Fatalf("the change has %d saves, want exactly one", e.change(id).Saves)
 	}
 }
+
+func (e *ctEnv) frontAnswering(answer func(r *http.Request, body []byte) (string, bool)) string {
+	e.t.Helper()
+	upstream, _ := url.Parse(e.server)
+	rp := httputil.NewSingleHostReverseProxy(upstream)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if reply, ok := answer(r, body); ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(reply))
+			return
+		}
+		rp.ServeHTTP(w, r)
+	}))
+	e.t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestChangeCLISyncTakeThroughABusyServerAppliesOnceAndEndsInSuccess(t *testing.T) {
+	e := newCtEnv(t, ctSeed)
+	var busy atomic.Bool
+	var mu sync.Mutex
+	var keys []string
+	front := e.frontAnswering(func(r *http.Request, body []byte) (string, bool) {
+		if r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/sync") {
+			return "", false
+		}
+		var sent struct {
+			Key string `json:"idempotencyKey"`
+		}
+		json.Unmarshal(body, &sent)
+		mu.Lock()
+		keys = append(keys, sent.Key)
+		mu.Unlock()
+		return `{"error":"the database was too busy to take this write","reason":"busy","retryAfter":0.05}`, busy.Load()
+	})
+	id := e.create("Resolved through a busy server")
+	dir := filepath.Join(e.scratch, "resolving")
+	e.mustAt(front, "checkout", e.repo, id, dir)
+	writeTestFile(t, filepath.Join(dir, "src/app.go"), "package app\n\nfunc App() int { return 7 }\n")
+	e.mustAt(front, "save", dir)
+	e.landViaREST("Target edits the app", restPut("src/app.go", "package app\n\nfunc App() int { return 9 }\n"))
+	e.mustAt(front, "sync", dir)
+	before := e.change(id)
+	mu.Lock()
+	keys = nil
+	mu.Unlock()
+
+	busy.Store(true)
+	out, err := e.runAt(front, "sync", dir, "-take", "src/app.go=target", "-json")
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("exit status %d", chExitBusy)) || !strings.Contains(out, "unbottle change status") {
+		t.Fatalf("a resolved sync the server keeps answering busy: %v\n%s", err, out)
+	}
+	if e.change(id).Head != before.Head {
+		t.Fatal("a busy sync was applied")
+	}
+	busy.Store(false)
+	out, err = e.runAt(front, "sync", dir, "-take", "src/app.go=target", "-json")
+	if err != nil {
+		t.Fatalf("the same command after the server recovered: %v\n%s", err, out)
+	}
+	var m map[string]any
+	json.NewDecoder(strings.NewReader(out)).Decode(&m)
+	after := e.change(id)
+	if m["synced"] != true || after.Head == before.Head || after.Saves != before.Saves+1 || e.read(filepath.Join(dir, "src/app.go")) != "package app\n\nfunc App() int { return 9 }\n" {
+		t.Fatalf("the sync after recovery: %v, saves %d -> %d\n%s", m, before.Saves, after.Saves, out)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for i, k := range keys {
+		if k == "" || k != keys[0] {
+			t.Fatalf("sync request %d carried key %q, want every request to carry %q", i, k, keys[0])
+		}
+	}
+}
+
+func TestChangeCLISendsABusyAnswerWithoutARetryHintOnceAsOnMain(t *testing.T) {
+	e := newCtEnv(t, ctSeed)
+	var lands atomic.Int64
+	front := e.frontAnswering(func(r *http.Request, _ []byte) (string, bool) {
+		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/land") {
+			lands.Add(1)
+			return `{"error":"too many lands are waiting for this branch; try again shortly","reason":"busy"}`, true
+		}
+		return "", false
+	})
+	id := e.create("Queue full")
+	dir := filepath.Join(e.scratch, "queue-full")
+	e.mustAt(front, "checkout", e.repo, id, dir)
+	writeTestFile(t, filepath.Join(dir, "docs/queued.md"), "queued\n")
+	e.mustAt(front, "save", dir)
+	out, err := e.runAt(front, "land", dir, "-json")
+	if err == nil || strings.Contains(err.Error(), fmt.Sprintf("exit status %d", chExitBusy)) || strings.Contains(out, `"retryable":true`) {
+		t.Fatalf("the land queue's own busy answer: %v\n%s", err, out)
+	}
+	if n := lands.Load(); n != 1 {
+		t.Fatalf("%d land requests, want one as on main", n)
+	}
+}

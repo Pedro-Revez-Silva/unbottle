@@ -183,3 +183,69 @@ func TestBusyDatabaseAnswersCreateSaveAndSyncRetryablyOverMCP(t *testing.T) {
 		t.Fatal("a save or sync over MCP did not apply exactly once")
 	}
 }
+
+func holdExclusiveLock(t *testing.T, d *sql.DB) (func(), error) {
+	t.Helper()
+	var seq int
+	var name, file string
+	if err := d.QueryRow(`PRAGMA database_list`).Scan(&seq, &name, &file); err != nil {
+		return nil, err
+	}
+	other, err := sql.Open("sqlite", fmt.Sprintf("file:%s?_pragma=busy_timeout(10000)&_pragma=locking_mode(EXCLUSIVE)", file))
+	if err != nil {
+		return nil, err
+	}
+	conn, err := other.Conn(context.Background())
+	if err != nil {
+		other.Close()
+		return nil, err
+	}
+	if _, err := conn.ExecContext(context.Background(), `BEGIN EXCLUSIVE`); err != nil {
+		conn.Close()
+		other.Close()
+		return nil, err
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			conn.ExecContext(context.Background(), `ROLLBACK`)
+			conn.Close()
+			other.Close()
+		})
+	}, nil
+}
+
+func TestACreateIsAnsweredBeforeAnythingAfterItsCommitCanBeBusy(t *testing.T) {
+	f := newChangeFixture(t)
+	count := func() int {
+		var n int
+		f.e.srv.DB.QueryRow(`SELECT COUNT(*) FROM changes WHERE title='Created once'`).Scan(&n)
+		return n
+	}
+	f.e.srv.DB.SetMaxIdleConns(0)
+	t.Cleanup(func() { f.e.srv.DB.SetMaxIdleConns(2) })
+	var release func()
+	var held error
+	f.hook(func(_ context.Context, stage string) error {
+		if stage == "create-committed" && release == nil {
+			release, held = holdExclusiveLock(t, f.e.srv.DB)
+		}
+		return nil
+	})
+	a := f.dan.answerOf("POST", f.base, map[string]any{"title": "Created once"})
+	if release != nil {
+		release()
+	}
+	if held != nil {
+		t.Fatalf("taking the exclusive lock after the commit: %v", held)
+	}
+	if release == nil {
+		t.Fatal("the create never reached its commit")
+	}
+	if a.code != 201 {
+		t.Fatalf("a create that committed answered %d %v; once committed it must answer 201, never busy", a.code, a.body)
+	}
+	if n := count(); n != 1 {
+		t.Fatalf("%d changes created, want exactly one", n)
+	}
+}

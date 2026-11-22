@@ -81,7 +81,7 @@ func changeFail(err error) {
 	}
 	fmt.Fprintln(os.Stderr, "unbottle:", err)
 	if _, busy := busyWait(err); busy {
-		fmt.Fprintf(os.Stderr, "unbottle: the server stayed busy through %d attempts; nothing was refused. Run the same command again: a save or sync waiting in this directory is sent again with the same key.\n", chBusyAttempts)
+		fmt.Fprintf(os.Stderr, "unbottle: the server stayed busy through %d attempts; nothing was refused. A save or sync waits in the directory's journal: run unbottle change status <dir> to send it with the same key. Anything else: run the same command again.\n", chBusyAttempts)
 		os.Exit(chExitBusy)
 	}
 	os.Exit(1)

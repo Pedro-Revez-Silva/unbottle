@@ -119,11 +119,11 @@ func busyWait(err error) (time.Duration, bool) {
 	if !errors.As(err, &ae) || ae.Status != http.StatusServiceUnavailable || ae.Reason != "busy" {
 		return 0, false
 	}
-	wait := time.Second
-	if s, ok := ae.Body["retryAfter"].(float64); ok && s > 0 {
-		wait = time.Duration(s * float64(time.Second))
+	s, ok := ae.Body["retryAfter"].(float64)
+	if !ok || s <= 0 {
+		return 0, false
 	}
-	return min(wait, chBusyMaxWait), true
+	return min(time.Duration(s*float64(time.Second)), chBusyMaxWait), true
 }
 
 func (a *chAPI) sendWhileBusy(ctx context.Context, client *http.Client, method, p string, body []byte) (*http.Response, error) {

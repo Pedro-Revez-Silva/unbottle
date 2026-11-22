@@ -371,11 +371,13 @@ once whether the change still merges and whom it overlaps. No clone and no Git
 on the agent's side. Every command takes `-json` for machine-readable output:
 one JSON object, or one per line for `watch`; failures print
 `{"error", "reason", …}` on stdout and exit 1. A save, sync or create the server
-answers `busy` is sent again by the command itself after `retryAfter`, in up to
-5 attempts in all. If the server is still busy, the command prints the busy
-answer with `"retryable": true` and exits 75. A save or sync it was sending
-stays in the directory's journal and goes out, with the same key, with the next
-command. `watch` reports a busy answer as an `error` event with
+answers `busy` with a `retryAfter` is sent again by the command itself after
+that many seconds, in up to 5 attempts in all. If the server is still busy, the
+command prints the busy answer with `"retryable": true` and exits 75. A save or
+sync it was sending stays in the directory's journal. `unbottle change status
+<dir>` (or any later command on the directory) sends it with the same key. A
+`sync -take` run again after that finds the journaled sync already sent and
+reports its result. `watch` reports a busy answer as an `error` event with
 `"retrying": true` and keeps going, from its first round on; it sends the
 journaled write again on its next round.
 
@@ -703,9 +705,11 @@ again, unchanged, after `retryAfter` seconds:
 - if an earlier copy did go through, the same key replays its answer;
 - a create creates one change.
 
-No other route answers `busy` yet; the [backlog](backlog.md) lists them. The
-server does not retry internally beyond the 5-second wait (see
-[load measurements](#load-measurements)).
+No other route answers a busy database with `busy` yet; the
+[backlog](backlog.md) lists them. The land queue's own `busy`, when too many
+lands wait for one branch, predates this change and carries no `retryAfter`;
+clients don't resend it. The server does not retry internally beyond the
+5-second wait (see [load measurements](#load-measurements)).
 
 **Create** `POST /api/repos/notes/changes`
 

@@ -124,10 +124,25 @@ func chSyncCmd(ctx context.Context, args []string) error {
 		case d.St.Conflict != nil:
 			return d.resolveSync(ctx, api, *allow, take)
 		case len(take) > 0:
+			if ans := replayedSync(); ans != nil {
+				return emit(map[string]any{"synced": true, "change": ans.Change, "previousHead": ans.PreviousHead, "head": ans.Change.Head, "replayed": true, "applied": d.applied}, func(w io.Writer) {
+					fmt.Fprintf(w, "the sync waiting from an earlier attempt went through: the change is now %s\n", short(ans.Change.Head))
+					describeStatus(w, &ans.Change)
+				})
+			}
 			return chFail("usage", nil, "-take is for a sync that is waiting for its conflicts to be resolved")
 		}
 		return d.startSync(ctx, api, *msg, includeSet(include))
 	})
+}
+
+func replayedSync() *chWriteAnswer {
+	for i := len(chReplayed) - 1; i >= 0; i-- {
+		if a := chReplayed[i]; a.Synced != nil && *a.Synced {
+			return a
+		}
+	}
+	return nil
 }
 
 func (d *chDir) startSync(ctx context.Context, api *chAPI, msg string, include map[string]bool) error {
