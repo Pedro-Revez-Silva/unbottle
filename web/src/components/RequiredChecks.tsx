@@ -1,7 +1,7 @@
 import { ApiError, type RequiredCheck } from "../lib/api";
 import { short } from "../lib/util";
 
-export const requiredChecksBlocker = (b: string) => b.includes("required checks have not passed for the content of ");
+export const requiredChecksBlocker = (b: string) => b.includes("required checks are not met: ");
 
 function stateWords(c: RequiredCheck) {
   switch (c.state) {
@@ -33,7 +33,7 @@ export function checksRefusal(e: ApiError) {
 
 export function refusedBlockers(e: ApiError) {
   const blockers = ((e.data.blockers as string[] | undefined) ?? [e.message]).filter((b) => !requiredChecksBlocker(b));
-  return unmetOf(e).length ? [...blockers, "required checks have not passed"] : blockers;
+  return unmetOf(e).length ? [...blockers, "required checks are not met"] : blockers;
 }
 
 export function RefusedChecks({ error }: { error: unknown }) {

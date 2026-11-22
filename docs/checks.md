@@ -141,12 +141,11 @@ read on the exact content being merged, landed or pushed and on no other commit:
 the status of its newest report there (`passed`, `running`, `failed`, `neutral`
 or `skipped`), or `missing` when there is none. All the required names are read
 in one statement, so a status is always a state that existed. Every refusal and
-blocker is worded by one function from that list: "required checks have not
-passed for the content of <commit>: tests (failed), lint (no passing result)",
-where the commit is the one the caller asked to move, and each check has only
-its name and state (`missing` reads "no passing result"). A sentence never says
-which commit a report is on: reports are matched by content, so a pass or a
-failure may sit on another commit with the same content. The commit of each
+blocker, the Git push message included, is worded by one function from that
+list: "required checks are not met: tests (failed), lint (no passing result)",
+each unmet check with only its name and state (`missing` reads "no passing
+result"). No sentence names a commit: reports are matched by content, so a pass
+or a failure may sit on another commit with the same content. The commit of each
 report is only in the structured `commit` field. The [checks list](#a-check-is-about-a-commit-and-commits-move)
 keeps showing results on earlier revisions and heads with its own label; required
 checks do not repeat or reinterpret them. The list is `requiredChecks`, each entry
@@ -165,8 +164,8 @@ checks do not repeat or reinterpret them. The list is `requiredChecks`, each ent
   `unbottle change status`, the changes index), the merge and land dialogs and
   the change page. A merge or land refused for them lists each unmet one in the
   dialog, one line each and without the aggregate sentence, and reads the status
-  again. A protection edit publishes a `protection` event, which refreshes open
-  PR statuses and change pages. Without a rule that requires checks, every status,
+  again. An open page or dialog learns of a protection edit as before required
+  checks existed: on its next status read, or on a refused submit. Without a rule that requires checks, every status,
   refusal and move is as it was before required checks existed. The PR status
   counts them on the head branch's tip when the
   branch moved and the pull request has not been refreshed yet, with a blocker

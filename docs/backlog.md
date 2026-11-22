@@ -237,8 +237,13 @@ more:
 - token scopes, so a token can be issued that may report checks but not push,
   or push but not report.
 
-An open merge or land dialog can show an obsolete pass (accepted limit). Saves
-publish no event and the PR status polls only while a check is running, so: open
+An open page or dialog can show readiness from before a rule edit or a save
+until it reads the status again (accepted limit); the server refuses the move
+regardless. A protection edit publishes only the `repos` event, as before
+required checks existed, so an open PR page learns of a new required check on its
+next status read, or on a refused submit, which lists one row per unmet check
+and reads the status again. Saves publish no event and the PR status polls only
+while a check is running, so: open
 the land dialog of a reviewed change whose captured revision passed every
 required check, with nothing running; save different content to the change from
 another client; the dialog keeps showing the pass and Land, while a fresh status

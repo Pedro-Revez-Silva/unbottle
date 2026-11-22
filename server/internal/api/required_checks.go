@@ -113,11 +113,11 @@ func requiredCheckState(c requiredCheck) string {
 	return c.State
 }
 
-func requiredChecksSentence(named string, list []requiredCheck) string {
+func requiredChecksSentence(list []requiredCheck) string {
 	unmet := unmetChecks(list)
 	words := make([]string, len(unmet))
 	for i, c := range unmet {
 		words[i] = fmt.Sprintf("%s (%s)", c.Name, requiredCheckState(c))
 	}
-	return fmt.Sprintf("required checks have not passed for the content of %s: %s", short7(named), strings.Join(words, ", "))
+	return "required checks are not met: " + strings.Join(words, ", ")
 }

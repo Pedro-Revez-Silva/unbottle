@@ -25,9 +25,6 @@ export function applyLiveEvent(qc: QueryClient, ev: LiveEvent): Promise<void> {
   switch (ev.type) {
     case "repos":
       return refresh(qc, [["repos"], ["prs"]]);
-    case "protection":
-      announceChanges();
-      return refresh(qc, [["status"]]);
     case "pr":
       return refresh(qc, [["prs"], ["pr", ev.pr], ["status", ev.pr], ["sync", ev.pr]]);
     case "status":
@@ -51,7 +48,6 @@ export function applyLiveEvent(qc: QueryClient, ev: LiveEvent): Promise<void> {
       announceChanges();
       return Promise.resolve();
     case "checks":
-      announceChanges();
       return refresh(qc, [["status"], ["checks"]]);
   }
   return Promise.resolve();

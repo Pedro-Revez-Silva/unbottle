@@ -152,8 +152,9 @@ bundle import and creating a branch through the API) is refused while a required
 check is missing, `running`, `failed`, `neutral`, `skipped`, or `passed` and
 then replaced by a `failed`, and `passed` only on another commit (a PR's earlier
 head, a change's earlier head, the pushed tip's parent, or the branch's old tip as
-a merge's second parent), which reads as no passing result for the content; each refusal names every required check with its
-state and commit, the PR's status and the change's status (and the changes
+a merge's second parent), which reads as no passing result; each refusal names every unmet required check
+with its state and no commit, the structured `requiredChecks` gives each
+report's commit, the PR's status and the change's status (and the changes
 index) say the same before anyone tries, and the move is accepted once all have
 passed on the right commit. A failing report committed between the request and
 the branch moving (sent from a stage hook, for a push, a merge and a land)
@@ -182,11 +183,12 @@ naming them, and lands once they pass; a plain `change land` refused with
 `review_not_ready` prints one line per unmet required check. `web/e2e/checks.spec.ts` sets the rule in
 the branch protection settings, and shows the merge dialog, a reviewed change's
 land dialog and the change page naming the missing checks, then a report arriving
-live, each result with the commit it came from, an edited rule reaching an open
-dialog, and the action becoming available; with the event stream blocked, a
-merge and a reviewed change's land that the dialog shows as ready are refused,
-list each unmet check and read the status again; `web/unit/changes-live.test.ts` checks
-that a `checks` event refreshes change views.
+live (the change page within its poll), each result with the commit it came
+from, and the action becoming available; with the event stream blocked, a merge
+and a reviewed change's land that the dialog shows as ready are refused, list
+each unmet check and read the status again. A status read with a PR loaded
+before its review moved names no commit in its blockers and lists the failure
+on the new revision.
 
 `changes_export_test.go` compares the recursive listing with `git ls-tree -r`
 and checks that every exported file hashes to its blob ID, and checks the

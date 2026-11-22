@@ -336,10 +336,6 @@ plain("branch protection: an administrator requires checks, the merge dialog nam
     await expect(required.getByRole("listitem")).toHaveText(["tests no passing result", "lint no passing result"]);
     const merge = dialog.getByRole("button", { name: "Merge", exact: true });
     await expect(merge).toBeDisabled();
-    const [rule] = (await H.session("GET", "/api/repos/atlas/protections")) as { id: number }[];
-    await H.session("PUT", `/api/repos/atlas/protections/${rule.id}`, { pattern: "main", requiredApprovals: 0, requiredChecks: ["tests", "lint", "docs"] });
-    await expect(required.getByRole("listitem")).toHaveText(["tests no passing result", "lint no passing result", "docs no passing result"]);
-    await H.session("PUT", `/api/repos/atlas/protections/${rule.id}`, { pattern: "main", requiredApprovals: 0, requiredChecks: ["tests", "lint"] });
     await expect(required.getByRole("listitem")).toHaveText(["tests no passing result", "lint no passing result"]);
 
     expect((await H.report({ commit: head, name: "tests", status: "failed" })).status).toBe(201);
@@ -452,7 +448,7 @@ plain("a merge or land refused for required checks lists each check and reads th
     expect((await H.report({ commit: head, name: "tests", status: "failed" })).status).toBe(201);
     await expect(required.getByRole("listitem")).toHaveText([`tests passed (${head.slice(0, 7)})`, `lint passed (${head.slice(0, 7)})`]);
     await dialog.getByRole("button", { name: "Merge", exact: true }).click();
-    await expect(dialog.getByRole("alert")).toHaveText("Nothing was merged: required checks have not passed.");
+    await expect(dialog.getByRole("alert")).toHaveText("Nothing was merged: required checks are not met.");
     await expect(dialog.getByRole("list", { name: "Required checks not passed" }).getByRole("listitem")).toHaveText([`tests failed (${head.slice(0, 7)})`]);
     await expect(required.getByRole("listitem")).toHaveText([`tests failed (${head.slice(0, 7)})`, `lint passed (${head.slice(0, 7)})`]);
     await page.keyboard.press("Escape");

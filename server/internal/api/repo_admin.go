@@ -380,7 +380,7 @@ func (s *Server) applyRefChanges(ctx context.Context, repo Repo, m *gitx.Mirror,
 			}
 			out[i].checks = list
 			if len(unmetChecks(list)) > 0 {
-				out[i].Reason, out[i].Msg = "checks_required", fmt.Sprintf("%s is protected (%s): %s", short, rule.Pattern, requiredChecksSentence(content[0], list))
+				out[i].Reason, out[i].Msg = "checks_required", fmt.Sprintf("%s is protected (%s): %s", short, rule.Pattern, requiredChecksSentence(list))
 			}
 		}
 	}
@@ -892,7 +892,6 @@ func (s *Server) createProtection(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	s.Events.Publish(Event{Type: "repos", Tenant: repo.TenantID})
-	s.Events.Publish(Event{Type: "protection", Tenant: repo.TenantID, Repo: repo.ID})
 	return writeJSON(w, http.StatusCreated, p)
 }
 
@@ -940,7 +939,6 @@ func (s *Server) updateProtection(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	s.Events.Publish(Event{Type: "repos", Tenant: repo.TenantID})
-	s.Events.Publish(Event{Type: "protection", Tenant: repo.TenantID, Repo: repo.ID})
 	return ok(w, after)
 }
 
@@ -971,7 +969,6 @@ func (s *Server) deleteProtection(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	s.Events.Publish(Event{Type: "repos", Tenant: repo.TenantID})
-	s.Events.Publish(Event{Type: "protection", Tenant: repo.TenantID, Repo: repo.ID})
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

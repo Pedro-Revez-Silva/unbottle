@@ -1035,9 +1035,9 @@ Both pages follow the server without a reload. The list asks for the whole
 index (above) again on a `changes` event and on a poll, spaced by the index's
 size: every 5 seconds up to 1,000 open changes, 5 more seconds per further
 thousand, at most every 30 seconds, events included; a change page refreshes at
-most once a second and polls every 4 seconds (saves publish no event). A
-`checks` event refreshes both too, so a required check reported as passed
-makes the change ready to land on screen. No read
+most once a second and polls every 4 seconds (saves publish no event), so a
+required check reported as passed makes the change ready to land on screen
+within one poll. No read
 from either page leaves while the tab is hidden, whatever asks for it (a
 scheduled refresh, an event, the network coming back, or a lookup that follows a
 refresh which finished after the tab was hidden); it goes when the tab is shown. The list
