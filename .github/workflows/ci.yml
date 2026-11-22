@@ -15,13 +15,27 @@ concurrency:
 
 jobs:
   go:
-    name: Go tests and build
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Go tests and build
+            tests: others
+          - name: Go api tests (partition 1 of 4)
+            tests: api 1 4
+          - name: Go api tests (partition 2 of 4)
+            tests: api 2 4
+          - name: Go api tests (partition 3 of 4)
+            tests: api 3 4
+          - name: Go api tests (partition 4 of 4)
+            tests: api 4 4
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Go race tests, vet and build as non-root
-        run: docker build --progress=plain --file deploy/ci/go.Dockerfile --tag unbottle:ci-go .
+      - name: Go race tests as non-root
+        run: docker build --progress=plain --build-arg "GO_TESTS=${{ matrix.tests }}" --file deploy/ci/go.Dockerfile --tag unbottle:ci-go .
 
   browser:
     name: Frontend build and browser tests (shard ${{ matrix.shard }} of 3)

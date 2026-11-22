@@ -352,6 +352,21 @@ go test -timeout 20m ./...
 go build ./...
 ```
 
+To run the suite as CI does, with the race detector, then vet and build:
+
+```sh
+deploy/ci/go-test.sh
+```
+
+It runs the `server/internal/api` package as up to eight partitions at once, one
+per core, beside the other packages. `deploy/ci/go-test.sh api 2 4` runs the second
+of four partitions, `deploy/ci/go-test.sh others` the other packages with vet and
+build, and `deploy/ci/go-test.sh split 4` prints which tests each partition runs.
+The partitions are the package's tests in name order, dealt out in turn, so a new
+test joins one without a list to edit; the script stops if any test would run in
+no partition or two, or if a partition would run none. It sets `LC_ALL=C`, so the
+tests and the commands they start run in the C locale, as they do in CI.
+
 From `web/`:
 
 ```sh
@@ -414,13 +429,16 @@ failure evidence before rerunning it.
 ## CI
 
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on pull requests,
-pushes to `main` and manual dispatch. The Go job uses
+pushes to `main` and manual dispatch. The Go jobs use
 [`deploy/ci/go.Dockerfile`](../deploy/ci/go.Dockerfile): Go 1.26.6 and Alpine 3.24,
 with git, ffmpeg/ffprobe and the C toolchain needed by the race detector. Tests,
 vet and build run as UID 10001 with writable cache and disk-backed temporary
 directories. This avoids the hosted runner's slow Ubuntu media-package mirror.
-Run the same check locally with
-`docker build --progress=plain --file deploy/ci/go.Dockerfile --tag unbottle:ci-go .`.
+"Go tests and build" runs `deploy/ci/go-test.sh others`, and each "Go api tests"
+job one partition of the `api` package, passed as the `GO_TESTS` build argument.
+Run all of it locally with
+`docker build --progress=plain --file deploy/ci/go.Dockerfile --tag unbottle:ci-go .`,
+which runs `deploy/ci/go-test.sh all`, the same as no arguments.
 The browser job installs
 the locked Bun dependencies and Chromium, runs the identity unit tests, then
 runs the same browser command as local development, including the production

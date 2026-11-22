@@ -9,5 +9,7 @@ WORKDIR /src
 COPY --chown=10001:10001 go.mod go.sum ./
 COPY --chown=10001:10001 server/ server/
 COPY --chown=10001:10001 cli/ cli/
+COPY --chown=10001:10001 deploy/ci/go-test.sh deploy/ci/
 USER 10001:10001
-RUN go test -race -timeout 20m ./... && go vet ./... && go build ./...
+ARG GO_TESTS=all
+RUN sh deploy/ci/go-test.sh $GO_TESTS

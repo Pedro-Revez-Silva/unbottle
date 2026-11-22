@@ -297,8 +297,21 @@ The `server/internal/api` package's race run (`go test -race ./server/internal/a
 from the repository root) took 485 s on `6098eef` on a 24-thread workstation at
 load average 12 to 16, and on a busier machine it twice reached `go test`'s
 ten-minute default per package (600 s, no test failing); the whole Go job took
-9 min 32 s on GitHub. The 20-minute limit in `deploy/ci/go.Dockerfile` is
-headroom, not the fix: make the package faster or split it.
+9 min 32 s on GitHub, and 11 min 24 s to 16 min 52 s in three runs on
+22 November. `deploy/ci/go-test.sh` now runs the package as partitions of its tests
+in name order: on GitHub as four jobs of one partition each beside a job for the
+other packages with vet and build, and in the local build as up to eight
+partitions at once. In branch runs 45028847951 and 45029470422 the Go jobs took
+3 min 7 s to 5 min 51 s, each `api` job spending 66 to 104 s downloading modules
+and building and listing its race test binary before its partition started. On
+the 24-thread workstation at load average 14 to 28, the package's 229 tests took
+707 s in one process and 158 s as four partitions at once, and the whole local
+build took 420 s with eight. No test dominates: the slowest, `TestChangeSizeIsMeasuredAsSent`,
+`TestChangeConcurrentAgents` and `TestOAuthProxyRegressionBackgroundDenials`, took
+19 to 21 s, and the median 2.6 s. The longest Go job was an `api` partition in
+the first run (4 min 59 s) and the other packages' in the second (5 min 51 s, with
+`cli/cmd/unbottle` taking 139 s). The 20-minute limit in `deploy/ci/go-test.sh` is
+headroom, not the fix.
 
 ### Browser test duration
 
@@ -326,9 +339,11 @@ after this change and whenever the key changes or the cache is evicted, two shar
 took 10 min 16 s and 5 min 23 s in run 45021879360, 77 to 81 s of each before the
 first test. Playwright splits shards by test count in file order, so
 `changes.spec.ts` and `lab.spec.ts` share shard 1, which sets the wall time. The
-"Go tests and build" job took 11 to 17 minutes in those three runs and now sets the
-workflow's wall time. The 30-minute limit in `.github/workflows/ci.yml` is
-headroom, not the fix: make the slow tests faster or balance the shards.
+"Go tests and build" job took 11 to 17 minutes in those three runs; with the Go
+tests partitioned, shard 1 sets the workflow's wall time again (6 min 20 s and
+6 min 29 s in runs 45028847951 and 45029470422). The 30-minute limit in
+`.github/workflows/ci.yml` is headroom, not the fix: make the slow tests faster or
+balance the shards.
 
 ## P3: evaluate after the pilot
 
