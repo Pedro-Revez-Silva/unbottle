@@ -269,6 +269,10 @@ unbottle pr status 12                        # reviews, checks, blockers
 unbottle pr merge 12 -method squash
 unbottle pr propose-walkthrough 12 order.json   # suggest a reading order; the author accepts or dismisses it
 unbottle mcp                                 # MCP URL and client config for agents
+unbottle change create notes -title "Add notes"           # a change, with UNBOTTLE_CHANGES=on (docs/changes.md)
+unbottle change checkout notes ch_3k… work src docs/*.md  # only the files asked for, no clone
+unbottle change watch work                   # saves edits as they settle; prints overlaps and conflicts at once
+unbottle change status work | save work | sync work | land work
 ```
 
 ### Trying the GitHub flow without GitHub

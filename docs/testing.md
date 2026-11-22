@@ -47,6 +47,49 @@ and with a bounded DOM; and phone width with long paths, titles and branch
 names. `web/unit/changes-live.test.ts` checks the refresh spacing and how live
 updates are coalesced and paused.
 
+`changes_export_test.go` compares the recursive listing with `git ls-tree -r`
+and checks that every exported file hashes to its blob ID, and checks the
+conflicts route's three versions and relabelled markers and a sync refused for
+a moved tip.
+
+The `unbottle change` CLI is covered by `cli/cmd/unbottle/change*_test.go`.
+`change_runtime_test.go` builds the server and the CLI and runs them as
+processes against a dev-mode server with changes on. It covers:
+
+- a full checkout, edits, a new file, a deletion and mode changes saved as one
+  change whose tree equals what Git makes of the same edits;
+- a partial checkout whose save touches only the paths it holds, and
+  `add-paths`;
+- ignore rules, the secrets guard and `-include`, symlinks, a FIFO, and a file
+  replaced by a directory and back;
+- a save killed after its journal was written while a proxy holds the answer,
+  replayed exactly once by the next command;
+- (`change_fault_test.go`, through a proxy that fails or holds chosen requests)
+  a sync accepted before the directory update failed, finished by the next
+  command; conflict files interrupted half written, finished only by `sync`,
+  never saved, with edits made meanwhile kept and `-abort` working while the
+  target's versions can't be downloaded; a file that appears while `add-paths`
+  downloads, and an edit that keeps size and modification time while `sync`
+  downloads, never overwritten, and moving the edit aside lets the sync finish; a lost
+  sync answer; a partial directory staying partial; a file growing past the
+  export limit taken away; the target moving during a resolution, with and
+  without changing the conflict, and `-abort` keeping edits beside an
+  existing name;
+- `watch` saving by itself and printing an overlap, the target moving and a
+  conflict, as one JSON record per line;
+- `sync` clean, refused for a dirty overlap with nothing changed, and
+  conflicting with markers and three side versions resolved and landed;
+- a 5,001-file checkout and status, asserting 3 and 1 requests and logging
+  their times.
+
+`change_ignore_test.go` checks the ignore subset against `git check-ignore`,
+including UTF-8 names. `change_state_test.go` covers the token going only to
+the configured server, resuming an update where a directory became a file or a
+file was left aside by an interrupted removal, and commands reading the state
+after taking the lock.
+`change_scan_test.go` checks the size-and-time filter, including the edit it
+misses and `-full` catching it.
+
 Managed-directory tests exercise checkout, add/edit/delete/mode sync, ignored
 files, pending requests after a lost response, pull/restart, symlink refusal,
 historical restore and watch. Browser tests in `web/e2e/lab*.spec.ts` cover editing,

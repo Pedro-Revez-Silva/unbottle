@@ -182,7 +182,8 @@ Audit events: `change.created`, `change.synced`, `change.landed` (plus
 | request body | 32 MiB, one JSON object (read with a limit; larger answers `413 too_large` while reading); `/mcp` requests 33 MiB while changes are on, the MCP library's 4 MiB otherwise |
 | path | 4096 bytes, segments 255 bytes |
 | files per read request | 100, 1 MiB each, 8 MiB together |
-| directory listing | 5000 entries |
+| directory listing | 5000 entries; a recursive listing 100000 |
+| export | 100000 paths or files per request, 64 MiB per file (larger files are listed as skipped) |
 | changed-paths listing | 5000 entries |
 | conflicts reported | 500 in a status or land answer; a sync resolves up to 1000 |
 | overlaps reported | 50 changes, 20 paths each |
@@ -198,6 +199,260 @@ a directory or the reverse. Deleting a directory's last file removes the
 directory; deleting a directory itself is refused (`not_a_file`). Every tree
 entry a save doesn't name, including symlinks and submodules, is kept byte for
 byte. `GET /api/changes` returns the limits.
+
+## Working from a directory
+
+`unbottle change` lets an agent work on a change in an ordinary directory that
+holds only the files it asked for. It uses its usual file tools and shell, runs
+builds and tests there, and the server hears about each edit and answers at
+once whether the change still merges and whom it overlaps. No clone and no Git
+on the agent's side. Every command takes `-json` for machine-readable output:
+one JSON object, or one per line for `watch`; failures print
+`{"error", "reason", …}` on stdout and exit 1.
+
+| command | what it does |
+|---|---|
+| `create <repo> -title T [-description D] [-target B]` | starts a change and prints it |
+| `ls <repo> <change> [path] [-at head\|base\|target] [-r]` | lists a directory (or with `-r` every file below it), no directory needed |
+| `cat <repo> <change> <path> [-at …]` | prints a file |
+| `checkout <repo> <change> <dir> [paths or globs…]` | materialises everything, or only the named paths, into a new or empty directory |
+| `add-paths <dir> <paths or globs…>` | brings more of the tree down later |
+| `status <dir> [-full]` | unsaved local edits, held-back files, and the server's answer |
+| `save <dir> [-m note] [-include path]… [-full]` | sends the local edits as one atomic save and prints the answer |
+| `watch <dir> [-interval 1s] [-settle 2s] [-poll 3s] [-include path]…` | saves settled edits by itself and prints a line whenever the answer changes |
+| `sync <dir> [-allow-markers] [-abort]` | brings the change onto the target's tip and updates the directory; resolves conflicts on a second run |
+| `land <dir>`, `abandon <dir>` | lands or abandons the change |
+
+### From an empty directory to a landed change
+
+Real output, from a server in local dev mode (the second transcript is
+indented by two spaces):
+
+```text
+$ unbottle change create shop -title "Greet in French"
+ch_peegdtid43zffp6xm7eyrukowq "Greet in French" on main at 77c1392d289d
+next: unbottle change checkout shop ch_peegdtid43zffp6xm7eyrukowq <dir>
+
+$ unbottle change checkout shop ch_peegdtid43zffp6xm7eyrukowq agent src/greet.go
+checked out ch_peegdtid43zffp6xm7eyrukowq "Greet in French" into agent at 77c1392d289d: 1 of 3 files
+server: merges cleanly onto main; not landable (nothing_to_land)
+
+$ sed -i 's/Hello, /Bonjour, /' agent/src/greet.go && printf 'TOKEN=x\n' > agent/.env && printf 'package shop\n' > agent/src/fr.go
+
+$ unbottle change status agent
+ch_peegdtid43zffp6xm7eyrukowq "Greet in French" on main, directory at 77c1392d289d (1 of 3 files present)
+local edits not saved:
+  M src/greet.go
+  A src/fr.go
+  held back .env (likely_secret): a new file named like a credential (.env) is never saved automatically; name it with -include to send it
+server: merges cleanly onto main; not landable (nothing_to_land)
+
+$ unbottle change save agent -m 'French'
+saved 2 edit(s) as ff28362114dc
+  held back .env (likely_secret): a new file named like a credential (.env) is never saved automatically; name it with -include to send it
+server: merges cleanly onto main; landable
+
+$ unbottle change land agent
+landed ch_peegdtid43zffp6xm7eyrukowq on main as cda960aed1ac
+```
+
+`watch` prints one line per event (`watching`, `saved`, `overlap`,
+`overlap_cleared`, `target_moved`, `conflict`, `conflict_cleared`, `landable`,
+`not_landable`, `held`, `not_saved`, `sync_pending`, `head_moved`, `closed`,
+`error`, `stopped`). Two agents on two changes of one repository, as recorded
+in the demonstration (`-json` prints the same as
+`{"event": "overlap", "with": "ch_…", "paths": [...], "time": …, "change": …}`):
+
+```text
+07:59:49 saved            1 edit(s) as 083b70c66c54: src/greet.go
+07:59:49 overlap          ch_ak2i74q5a75ef7yqjtmmuvhxpe "Greet in French" by local also changes src/greet.go
+07:59:57 target_moved     main moved from 2c527c3e719b to 0271096975f3
+07:59:57 conflict         conflicts with main at 0271096975f3 in src/greet.go; run: unbottle change sync <dir>
+07:59:57 overlap_cleared  no longer overlaps ch_ak2i74q5a75ef7yqjtmmuvhxpe "Greet in French"
+07:59:57 not_landable     not landable: conflict
+```
+
+```text
+  $ unbottle change sync agent-b
+  1 file(s) conflict with main at 0271096975f3; nothing was synced yet
+  sync waiting for resolution against main at 0271096975f3:
+    src/greet.go: edit out the conflict markers (<<<<<<< target, >>>>>>> change)
+  then run: unbottle change sync agent-b   (or sync -abort)
+
+  $ cat agent-b/src/greet.go
+  package shop
+
+  func Greeting(name string) string {
+  <<<<<<< target main at 0271096975f3
+      return "Bonjour, " + name
+  =======
+      return "Hola, " + name
+  >>>>>>> change ch_zanpd3dc7gvhvw72vaxo3wydha at 083b70c66c54
+  }
+
+  $ unbottle change sync agent-b
+  resolved 1 file(s) and synced onto main at 0271096975f3: the change is now ecbf4026e08a
+  server: merges cleanly onto main; landable
+```
+
+The watch interval, settle time and poll interval are the only delays: an
+edit is saved once it has stayed the same for `-settle`, and another change's
+save or a land on the target is seen within `-poll`, independently of
+`-interval`. The server publishes no
+event for another change's save, so `watch` asks for the change (one `GET`)
+every poll.
+
+### State on disk
+
+The directory holds a private `.unbottle-change/` folder (0700, files 0600),
+never saved and never holding a token: the token comes from `UNBOTTLE_TOKEN` or
+`unbottle auth login`, per server.
+
+- `state.json`: the server, repository, change and target; the head the
+  directory reflects and its base; every file, symlink and submodule of the
+  change at that head with its mode and Git blob ID; for each file present here
+  its blob ID, mode, size, modification time and when it was recorded; the
+  paths skipped and why; and a sync waiting for resolution.
+- `write.json`: a save or sync journaled before it is sent: the exact request
+  body and its idempotency key. The next command sends it again, byte for byte,
+  before anything else, so a crash or a lost answer leaves at most one save on
+  the server. A definite refusal drops it; an unreachable server keeps it.
+- `write.json` of a sync stays until the directory has been updated to the
+  synced head, so a failure after the server accepted the sync is finished by
+  the next command.
+- `update.json`: the plan of a directory update (checkout, add-paths, sync, the
+  ignore files fetched for status or save). Files are replaced one by one, each
+  through a temporary file and a rename, and the next command resumes an
+  interrupted update by comparing each file with what it should become. A file
+  being replaced or removed is first moved aside under a fixed hidden name and
+  hashed; if it isn't exactly what was brought down it is moved back untouched
+  and the command stops, and the next command restores a file an interruption
+  left aside. A file that should be absent is written with a link that fails if
+  anything appeared there meanwhile. A file the agent moved out of the way
+  doesn't block an update: the new version is written in its place. Other
+  tools can see a mixture of old and new files while an update runs. Working
+  files are not fsynced; the state and journals are. A file whose new version is
+  larger than the server sends (64 MiB) is taken away instead of left stale,
+  and the command says so.
+- `lock`: one command at a time; another waits up to 10 seconds and then reads
+  the state afresh. `watch` holds it only while it scans or saves.
+
+A command in a directory talks to the server recorded there.
+`UNBOTTLE_TOKEN` is sent to it only when it is also the server `UNBOTTLE_URL`
+(or `unbottle auth login`) names; otherwise only the token saved for that
+server by `unbottle auth login` is sent, so a copied or edited directory can't
+send a token elsewhere.
+
+Blob IDs are computed locally the way Git does (`blob <size>\0` + content, SHA-1),
+so telling whether a file changed needs no download. A file whose size,
+modification time and executable bit are as recorded is taken as unchanged
+without reading it, unless it was recorded within 2 seconds of its
+modification (then it is hashed until a later run records it again). What that
+misses: an edit that keeps the size and puts the modification time back, more
+than 2 seconds after the file was recorded (`touch -r`, `cp -p`, `rsync -t`).
+`status -full` and `save -full` hash every file.
+
+### What gets saved
+
+Edits, deletions and mode changes (the owner's executable bit) of files the
+directory brought down, and new files. Nothing else:
+
+- **A path never brought down is untouched by any save.** A new local file
+  where the change has a file this directory doesn't hold is held back
+  (`not_checked_out`: run `add-paths` first), as is one that would turn a
+  file the change has, or a directory with files never brought down, into the
+  other (`path_collision`). Deleting a file here deletes it in the change.
+- **Ignore rules.** New files matched by the change's `.gitignore` files are
+  not saved (`-include path` sends one anyway); edits of files the change
+  already has are saved whatever the rules say, as in Git. Supported: blank
+  lines and `#` comments, `\#` and `\!`, trailing spaces, `!` negation, a
+  trailing `/` for directories only, a leading or inner `/` anchoring to the
+  `.gitignore`'s directory, `*`, `?` (one byte, as in Git), and `**` as `**/x`,
+  `x/**` and `a/**/b`,
+  with nested `.gitignore` files taking precedence over their parents and no
+  file re-included under an excluded directory. Tested against
+  `git check-ignore` on 418 paths, some with UTF-8 names. A rule using `[…]`,
+  another backslash, a tab or a carriage return isn't evaluated, and neither is
+  a `.gitignore` that can't be read (or is over 16 MiB): every new file it could
+  govern is held back as `unsupported_ignore_rule` until named with `-include`.
+  `.git/info/exclude` and global excludes don't apply. The `.gitignore` files
+  of every directory above a present or new file are always brought down.
+  Directories that are ignored and hold nothing of the change (nor a path named
+  with `-include`) are not entered.
+- **Likely secrets.** A file, new or already in the change, whose name matches `.env`, `.env.*` (except
+  `.example`, `.sample`, `.template`, `.dist`), `*.pem`, `*.key`, `*.p12`,
+  `*.pfx`, `*.jks`, `*.keystore`, `id_rsa`, `id_dsa`, `id_ecdsa`,
+  `id_ed25519`, `.netrc`, `_netrc`, `.npmrc`, `.pypirc`, `.git-credentials`,
+  `credentials.json`, `credentials` or `*.tfvars` is held back as
+  `likely_secret` when it is new or edited (a deletion is sent); `status` and
+  `watch` say so, and only `save -include <path>` sends it. This is a guard against an accident, not the secret-files
+  feature (not built): an included file is an ordinary file in the change.
+- **Only regular files.** Symlinks, sockets, pipes and devices here are reported
+  as `not saved` and left alone, even where a file was; files of the change
+  below a directory that a symlink or special file replaced are held back as
+  `obstructed`, not deleted. Symlinks and submodules
+  of the change are listed by `ls` and skipped by `checkout` (it says so); `.git`
+  directories here are ignored.
+- A save carries at most 1000 edits, 8 MiB per file and 32 MiB in all, as the
+  server allows; beyond that `save` refuses before sending anything.
+
+### Partial directories
+
+`checkout` with paths or globs brings down only the matching files (a pattern
+matches a file or any directory above it; `*`, `?` and `**` are supported) plus
+the `.gitignore` files above them. A directory stays partial (or full) for its
+life, whatever `add-paths` brings down. A partial directory saves, syncs and lands
+like a full one: only what it holds is compared, a sync updates only the files
+it holds (and new `.gitignore` files above them), and `add-paths` brings more
+later. `sync` and `add-paths` never overwrite a file with unsaved edits or a
+local file in the way: they stop before changing anything and name the files.
+
+### Sync and conflicts
+
+`sync` first checks that the target's changes don't touch any path with
+unsaved local edits (or a held-back or ignored local file); if they do it
+changes nothing and names them. It then syncs with the tip it checked as
+`expectedTip` and updates the directory to the new head. When the merge
+conflicts it writes, for each conflicting file, either Git's merge with
+conflict markers (`<<<<<<< target main at …` above, `>>>>>>> change ch_… at …`
+below) when both sides are files and Git could merge the text, or otherwise the
+change's version at the path with all three versions beside it as `<path>~base`,
+`<path>~change` and `<path>~target`. The pending conflict is recorded before the
+first file is written; if writing is interrupted, other commands only report it
+and the next `sync` finishes it (or, if the target moved meanwhile, asks for
+`sync -abort`). Saving pauses. A file that would be written over but was
+edited in the meantime is kept first as `<path>~resolved` (or `~resolved.1`, …,
+never over an existing file); kept copies are held back from saves as
+`kept_copy` until deleted or named with `-include`. The agent edits the files
+with any tool (deleting one resolves it as a deletion) and runs `sync` again,
+which refuses while marker lines remain (`-allow-markers` sends them), sends
+the files as the resolutions, removes the side files and updates the directory.
+If the target moved meanwhile without changing the conflict, the resolutions are
+sent against the new tip; if it changed the conflict, nothing is sent or
+changed and `sync -abort` is the way on. `sync -abort` drops a waiting sync and
+puts each conflicting file back to the change's version, keeping anything the
+agent edited (the conflicting files and the side files) as above; it downloads
+only the change's own versions, so it works while the target's can't be
+fetched. A conflict where one side is a
+directory, a symlink or a submodule is reported, not written: resolve it with
+`get_change_conflicts` and `sync_change`.
+
+### Requests and speed
+
+A checkout takes three requests whatever its size: the change, its recursive
+listing and one streamed export. On a 5,001-file tree (the scale test, local
+server and client on one machine) a checkout took 0.6 s. `status` takes one request:
+0.19 s when every file is hashed (right after a checkout, or after every
+modification time changed), 0.04 s when size and time suffice. A save of one
+edit took 0.07 s. A checkout of more than 100000 files is refused.
+
+### Limits
+
+One writer per change, its owner: when the change moves on the server under a
+directory (another directory or a REST client saved it), the directory's
+commands refuse with `head_moved` and `watch` stops. No virtual filesystem, no
+secret files, POSIX file modes only (not tested on Windows), SHA-1 repositories
+only.
 
 ## REST
 
@@ -281,6 +536,12 @@ name other paths, which a file/directory conflict needs: Git reports the file
 moved aside (for example `collision~3fa1…`), and the resolution deletes it and the
 directory's files and puts the file back. More than 1000 conflicting paths
 answer `409 conflict` with `"conflictsTruncated": true`.
+
+An optional `expectedTip` names the target tip the resolutions were written
+against; when the tip is another commit the sync answers
+`409 target_moved` with `tip` and changes nothing, so a resolution is never
+applied to a merge it wasn't written for. Without it a sync merges whatever the
+tip is, as before.
 
 **Land** `POST /api/repos/notes/changes/{id}/land` `{"expectedHead": "4b0e…"}`
 
@@ -383,7 +644,46 @@ entry. There is no MCP tool for it; agents read files and changed paths instead.
 **Directory** `GET /api/repos/notes/changes/{id}/tree?path=src&at=head`:
 `{"revision": "4b0e…", "path": "src", "entries": [{"name": "app.go", "path": "src/app.go", "type": "blob", "mode": "100644", "oid": "…"}], "truncated": false, "status": {"…": "…"}}`.
 `at` is `head` (default), `base` or `target` (the target's tip now). Errors:
-`path_not_found`, `not_a_tree`, `target_not_found`.
+`path_not_found`, `not_a_tree`, `target_not_found`. With `recursive=true` the
+answer has `"recursive": true` and lists every file, symlink and submodule
+below `path` (not the directories), in Git's order, up to 100000 entries
+(`truncated` beyond); it is what `git ls-tree -r` prints.
+
+**Export** `POST /api/repos/notes/changes/{id}/export`
+`{"at": "head", "revision": "4b0e…", "paths": ["src", "README.md"]}` answers
+`200` with `Content-Type: application/x-tar`, `Unbottle-Revision` (the commit
+read) and `Unbottle-Files` (the number of entries), and streams one tar entry
+per file below each path (`""` is everything), in path order, each once. Every
+entry carries the PAX records `UNBOTTLE.oid` (the Git blob ID, which the
+content hashes to) and `UNBOTTLE.mode` (`100644` or `100755`). A symlink, a
+submodule or a file over 64 MiB is an empty entry with `UNBOTTLE.skipped`
+(`symlink`, `submodule` or `too_large`, the last with `UNBOTTLE.size`).
+`revision` is optional: when given and `at` now names another commit, the
+answer is `409 revision_moved` with `revision`. A missing path answers
+`404 path_not_found` with `paths`, before anything is streamed; a failure while
+streaming cuts the connection, so a client sees a truncated archive, never a
+short one. This route is REST only: an MCP result can't carry an archive.
+
+**Conflicts** `GET /api/repos/notes/changes/{id}/conflicts`: for an open
+change, the merge of its base, the target's tip now and its head:
+
+```json
+{"base": "9f1c…", "head": "4b0e…", "tip": "77aa…", "upToDate": false, "truncated": false, "conflicts": [
+  {"path": "README.md",
+   "base": {"type": "blob", "mode": "100644", "oid": "…"},
+   "head": {"type": "blob", "mode": "100644", "oid": "…"},
+   "target": {"type": "blob", "mode": "100644", "oid": "…"},
+   "merged": {"type": "blob", "mode": "100644", "oid": "…", "size": 82, "truncated": false,
+              "text": "<<<<<<< target main at 77aa…\n# carol\n=======\n# dan\n>>>>>>> change ch_3k… at 4b0e…\n"}}]}
+```
+
+`base`, `head` and `target` are each side's entry at the path (`null` where the
+path doesn't exist there); `merged` is what Git's merge left there, with the
+marker labels rewritten from commit IDs to `target <branch> at <tip>` and
+`change <id> at <head>`, and `text` only when that is text of at most 1 MiB
+(8 MiB for the whole answer, `truncated` beyond). Up to 500 conflicting paths
+(`truncated` beyond). An up-to-date or cleanly merging change answers an empty
+list; a closed one `409 change_closed`.
 
 **Files** `GET /api/repos/notes/changes/{id}/files?path=README.md&path=bin/logo.png&at=head`:
 
@@ -476,11 +776,12 @@ URL.
 | `create_change` | `repo`, `title`, `target`?, `description`? | the change with its status |
 | `get_change` | `repo`, `change` | the change with its status |
 | `list_changes` | `repo`, `state`?, `target`?, `mine`? (REST `owner=me`), `limit`?, `before`? | `{"changes": [...], "nextBefore": …}` |
-| `list_change_tree` | `repo`, `change`, `path`?, `at`? | the directory answer |
+| `list_change_tree` | `repo`, `change`, `path`?, `at`?, `recursive`? | the directory answer |
+| `get_change_conflicts` | `repo`, `change` | the conflicts answer |
 | `read_change_files` | `repo`, `change`, `paths` (list), `at`? | the files answer |
 | `list_changed_paths` | `repo`, `change` | the changed-paths answer |
 | `save_change` | `repo`, `change`, `expectedHead`, `idempotencyKey`, `operations`, `message`? | the save answer |
-| `sync_change` | `repo`, `change`, `expectedHead`, `idempotencyKey`, `resolutions`? | the sync answer |
+| `sync_change` | `repo`, `change`, `expectedHead`, `idempotencyKey`, `resolutions`?, `expectedTip`? | the sync answer |
 | `land_change` | `repo`, `change`, `expectedHead` | the land answer |
 | `abandon_change` | `repo`, `change` | the abandoned change |
 
@@ -721,10 +1022,13 @@ Reading them:
 
 - No review of a change: a target whose protection requires a pull request or
   approvals refuses lands.
-- No CLI and no managed checkout; agents use REST or MCP.
 - No editing, creating or syncing in the browser, and no review of a change
   there either.
 - No incremental feed for views: the Changes tab refetches the whole index.
+- No watching of other writers in a directory: one writer per change (its
+  owner), and `unbottle change` stops when the change moves under it.
+- No virtual filesystem: a directory holds real copies of the files brought
+  down.
 - No parallelism across lands of one branch: about 170 lands per second per
   branch on the machine above. Different branches have separate queues.
 - No retry of a failed pull-request refresh after a land other than the next

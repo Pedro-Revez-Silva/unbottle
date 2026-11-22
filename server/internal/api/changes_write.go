@@ -214,6 +214,7 @@ type changeSyncIn struct {
 	Change         string  `json:"change,omitempty"`
 	ExpectedHead   string  `json:"expectedHead"`
 	IdempotencyKey string  `json:"idempotencyKey"`
+	ExpectedTip    string  `json:"expectedTip,omitempty"`
 	Resolutions    []labOp `json:"resolutions"`
 }
 
@@ -523,6 +524,9 @@ func (s *Server) syncChange(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err != nil {
 		return err
+	}
+	if in.ExpectedTip != "" && in.ExpectedTip != tip {
+		return errReason(409, "target_moved", map[string]any{"tip": tip}, "%s moved to %.12s, not %.12s; look at the conflicts again", ch.Target, tip, in.ExpectedTip)
 	}
 	if tip == ch.Base {
 		if len(resolutions) > 0 {

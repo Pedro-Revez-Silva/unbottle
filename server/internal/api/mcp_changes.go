@@ -42,10 +42,11 @@ type changeArgs struct {
 }
 
 type changeTreeArgs struct {
-	Repo   string `json:"repo" jsonschema:"Unbottle repository name"`
-	Change string `json:"change" jsonschema:"change ID (ch_...)"`
-	Path   string `json:"path,omitempty" jsonschema:"directory, e.g. src; empty for the root"`
-	At     string `json:"at,omitempty" jsonschema:"head (default: the change's content), base (what it started from) or target (the target branch now)"`
+	Repo      string `json:"repo" jsonschema:"Unbottle repository name"`
+	Change    string `json:"change" jsonschema:"change ID (ch_...)"`
+	Path      string `json:"path,omitempty" jsonschema:"directory, e.g. src; empty for the root"`
+	At        string `json:"at,omitempty" jsonschema:"head (default: the change's content), base (what it started from) or target (the target branch now)"`
+	Recursive bool   `json:"recursive,omitempty" jsonschema:"list every file below path instead of one directory (up to 100000 entries)"`
 }
 
 type changeFilesArgs struct {
@@ -77,6 +78,7 @@ type syncChangeArgs struct {
 	Change         string        `json:"change" jsonschema:"change ID (ch_...)"`
 	ExpectedHead   string        `json:"expectedHead" jsonschema:"the change's current head"`
 	IdempotencyKey string        `json:"idempotencyKey" jsonschema:"unique key for this sync"`
+	ExpectedTip    string        `json:"expectedTip,omitempty" jsonschema:"the target tip your resolutions were written against (from get_change_conflicts); a different tip answers target_moved"`
 	Resolutions    []changeOpArg `json:"resolutions,omitempty" jsonschema:"when the merge conflicts: a put or delete for every conflicting path"`
 }
 
@@ -190,10 +192,22 @@ func (s *Server) addChangeMCPTools(srv *mcp.Server) {
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_change_tree",
-		Description: "List a directory of a change at its head, at its base, or on the target branch now.",
+		Description: "List a directory of a change (or, with recursive, every file below it) at its head, at its base, or on the target branch now.",
 		Annotations: ro,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in changeTreeArgs) (*mcp.CallToolResult, any, error) {
-		return s.changeTool(ctx, http.MethodGet, s.getChangeTree, in.Repo, in.Change, url.Values{"path": {in.Path}, "at": {in.At}}, nil)
+		q := url.Values{"path": {in.Path}, "at": {in.At}}
+		if in.Recursive {
+			q.Set("recursive", "true")
+		}
+		return s.changeTool(ctx, http.MethodGet, s.getChangeTree, in.Repo, in.Change, q, nil)
+	})
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "get_change_conflicts",
+		Description: "For each path where the change conflicts with the target branch's tip: the base, change and target versions (mode and blob ID), " +
+			"and the merge Git produced, with conflict markers labelled target and change when it could merge the text (up to 1 MiB each, 8 MiB in all).",
+		Annotations: ro,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in changeArgs) (*mcp.CallToolResult, any, error) {
+		return s.changeTool(ctx, http.MethodGet, s.getChangeConflicts, in.Repo, in.Change, nil, nil)
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "read_change_files",

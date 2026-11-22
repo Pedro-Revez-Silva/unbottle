@@ -419,6 +419,7 @@ func (s *Server) changesCapabilities(w http.ResponseWriter, r *http.Request) err
 		"maxTreeEntries": maxTreeEntries, "maxChangedPaths": changeMaxAltered, "maxConflicts": changeMaxConflicts,
 		"maxOverlaps": changeMaxOverlaps, "maxSharedPaths": changeMaxSharedPaths, "maxTitle": labMaxTitle,
 		"maxDescription": labMaxDescription, "maxMessage": labMaxMessage, "listLimit": changeListLimit,
+		"maxListingEntries": changeMaxListing, "maxExportPaths": changeMaxExportPaths, "maxExportFileBytes": changeMaxExportFile,
 	}})
 }
 
@@ -579,6 +580,14 @@ func (s *Server) getChangeTree(w http.ResponseWriter, r *http.Request) error {
 	if !e.IsTree() {
 		return errReason(409, "not_a_tree", nil, "%s is not a directory", p)
 	}
+	if r.URL.Query().Get("recursive") == "true" {
+		walk := newTreeWalk(ctx, st)
+		truncated, err := walk.walk(e.OID, p)
+		if err != nil {
+			return err
+		}
+		return ok(w, map[string]any{"revision": rev, "path": p, "recursive": true, "entries": walk.out, "truncated": truncated, "status": cr.status})
+	}
 	entries, err := st.ReadTree(ctx, e.OID)
 	if err != nil {
 		return err
@@ -738,6 +747,8 @@ func (s *Server) changeRoutes(h func(string, func(http.ResponseWriter, *http.Req
 	c("GET "+p+"/{change}/changed", s.getChangeChanged)
 	c("GET "+p+"/{change}/diff", s.getChangeDiff)
 	c("GET "+p+"/{change}/hunks", s.getChangeHunks)
+	c("POST "+p+"/{change}/export", s.exportChange)
+	c("GET "+p+"/{change}/conflicts", s.getChangeConflicts)
 	c("POST "+p+"/{change}/saves", s.saveChange)
 	c("POST "+p+"/{change}/sync", s.syncChange)
 	c("POST "+p+"/{change}/land", s.landChange)
