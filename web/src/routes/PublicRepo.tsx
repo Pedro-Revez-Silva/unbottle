@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ApiError, type RepoInfo } from "../lib/api";
@@ -8,11 +8,13 @@ import "./repo.css";
 
 const missing = new ApiError(404, "repository not found", { reason: "repo_not_found" });
 const isGone = (e: unknown) => e instanceof ApiError && e.status === 404 && e.data.reason === "repo_not_found";
+const isUnpublished = (e: unknown) => e instanceof ApiError && e.status === 404 && e.data.reason === "revision_not_found";
 
-function publicSource(id: string, gone: () => void): RepoSource {
+function publicSource(id: string, gone: () => void, unpublished: () => void): RepoSource {
   const watch = <T,>(read: Promise<T>) =>
     read.catch((e: unknown) => {
       if (isGone(e)) gone();
+      if (isUnpublished(e)) unpublished();
       throw e;
     });
   return {
@@ -93,7 +95,16 @@ function PublicTabs({ id, tab }: { id: string; tab: PublicTab }) {
 function PublicShell({ tab, children }: { tab: PublicTab; children: (r: RepoInfo) => ReactNode }) {
   const { id } = useParams({ strict: false }) as { id: string };
   const [goneId, setGoneId] = useState<string>();
-  const source = useMemo(() => publicSource(id, () => setGoneId(id)), [id]);
+  const qc = useQueryClient();
+  const source = useMemo(
+    () =>
+      publicSource(
+        id,
+        () => setGoneId(id),
+        () => void qc.cancelQueries({ queryKey: ["public", id, "refs"] }).then(() => qc.invalidateQueries({ queryKey: ["public", id, "refs"] })),
+      ),
+    [id, qc],
+  );
   const repo = useQuery({ queryKey: ["public", id, "info"], queryFn: () => publicApi.repo(id), retry: false, staleTime: 0, gcTime: 0 });
   const [cloneOpen, setCloneOpen] = useState(false);
   const cloneId = useId();

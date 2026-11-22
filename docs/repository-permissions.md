@@ -474,8 +474,9 @@ Per-address rate limiting is the reverse proxy's job; see [security](security.md
   public page's address under "Who can read it" with Copy, and the repository header
   links to it ("Public page ↗"). Neither appears while the repository is private,
   workspace-readable, or recorded as public with `UNBOTTLE_PUBLIC_REPOS` off, nor for a
-  member who has only the published view. An open page reads the repository again when
-  its live event stream reconnects, so a restart that turns the setting off removes both.
+  member who has only the published view. Both are read when the page loads: after a
+  deployment turns public repositories off they stay shown until a reload, and the
+  address then leads to the not-found page.
 - **Public pages (anyone, signed in or not):** `/public/repos/{id}` (Code) and
   `/public/repos/{id}/history` (History) show a public repository's name, description
   and published branches; the tree and files at a published branch or a commit reachable
@@ -493,7 +494,10 @@ Per-address rate limiting is the reverse proxy's job; see [security](security.md
   not-found page, as does any other address under `/public/`. Once any read answers that
   the repository isn't there, the whole page becomes that not-found page. Nothing a
   public page reads is kept for later: going back, forward or to an earlier permalink
-  asks the server again. A `503` shows "Temporarily unavailable" with Try again: "Unbottle is
+  asks the server again, the published branches are read again on every navigation, and
+  a read that finds the branch on screen no longer published reads them again at once.
+  Only the lower-case addresses are public pages; `/Public/...` in any other case is an
+  unknown address like any other. A `503` shows "Temporarily unavailable" with Try again: "Unbottle is
   busy right now" when every public slot is taken, and the published-view wording when
   the published store can't be served. Public pages don't update live: a withdrawal or a
   switch away from `public` takes effect on the visitor's next request, such as opening

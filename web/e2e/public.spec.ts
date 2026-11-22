@@ -313,6 +313,12 @@ test("a withdrawal and a switch to workspace-readable take effect on the visitor
     await w.publish("survey", survey);
     const page = await S.visitor(browser);
     const outside = watch(page, S.url);
+    const other = await S.visitor(browser);
+    const otherOutside = watch(other, S.url);
+    const listed = (p: Page) => p.getByLabel("Branch or tag").locator('optgroup[label="Branches"] option');
+    await other.goto(`${S.url}/public/repos/${w.id}`);
+    await expect(other.getByRole("link", { name: /^maps/ })).toBeVisible();
+    await expect.poll(async () => (await listed(other).allTextContents()).sort()).toEqual(["main (default)", "survey"]);
     await page.goto(`${S.url}/public/repos/${w.id}?rev=${survey}&file=survey/a.md`);
     await expect(page.locator("main")).toContainText("alpha notes");
     await page.getByRole("navigation", { name: "Location" }).getByRole("link", { name: "survey", exact: true }).click();
@@ -324,6 +330,11 @@ test("a withdrawal and a switch to workspace-readable take effect on the visitor
     await page.goForward();
     await expect(page.getByRole("alert")).toContainText("Not found");
     await expect(page.getByRole("link", { name: /^b\.md/ })).toHaveCount(0);
+    await expect(listed(page), "a read that finds the shown branch unpublished re-reads the list").toHaveText(["main (default)"]);
+    await other.getByRole("link", { name: /^maps/ }).click();
+    await expect(other.getByRole("link", { name: /^coast\.txt/ })).toBeVisible();
+    await expect(listed(other), "the next navigation re-reads the published branches").toHaveText(["main (default)"]);
+    expect(otherOutside).toEqual([]);
     await page.goto(`${S.url}/public/repos/${w.id}`);
     await expect(page.getByRole("link", { name: "README.md" })).toBeVisible();
     await S.session(w.alice, "PUT", "/api/repos/atlas/access/visibility", { visibility: "workspace", confirm: "atlas" });
@@ -337,6 +348,87 @@ test("a withdrawal and a switch to workspace-readable take effect on the visitor
     await page.goto(`${S.url}/public/repos/999999`);
     await expect(page.getByRole("alert")).toContainText("Not found");
     expect(await page.locator("body").innerText(), "the same page as a repository that doesn't exist").toBe(shown);
+    expect(outside).toEqual([]);
+    expect(S.errors).toEqual([]);
+  } finally {
+    await S.close();
+  }
+});
+
+test("only the lower-case /public/ addresses are public pages; other cases behave as unknown member addresses, and public pages never ask for a session", async ({ browser }, info) => {
+  test.setTimeout(150_000);
+  const S = await server(info);
+  try {
+    const w = await world(S, browser);
+    await w.makePublic();
+    const visitor = await S.visitor(browser);
+    const member = await (await browser.newContext({ storageState: await w.alice.context().storageState() })).newPage();
+    for (const page of [visitor, member]) {
+      const sessionRequests: string[] = [];
+      page.on("request", (r) => {
+        const path = new URL(r.url()).pathname;
+        if (path === "/api/me" || path === "/api/events") sessionRequests.push(path);
+      });
+      await page.goto(`${S.url}/no/such/page`);
+      await expect(page.getByText(/Sign in to Unbottle|Not Found/).first()).toBeVisible();
+      const unknown = await page.locator("#root").innerText();
+      for (const path of [`/Public/repos/${w.id}`, `/PUBLIC/repos/${w.id}/history`, `/pubLic/repos/${w.id}`]) {
+        await page.goto(`${S.url}${path}`);
+        await expect(page.getByText(/Sign in to Unbottle|Not Found/).first()).toBeVisible();
+        await expect(page.getByRole("note").filter({ hasText: "This is the public view" })).toHaveCount(0);
+        expect(await page.locator("#root").innerText(), `${path} renders as an unknown member address`).toBe(unknown);
+      }
+      sessionRequests.length = 0;
+      for (const path of [`/public/repos/${w.id}`, `/public/repos/${w.id}/history`, `/public/Repos/${w.id}`, `/public/repos/${w.id}/extra`, "/public/repos/%C3", "/public/", `/%70ublic/repos/${w.id}`]) {
+        await page.goto(`${S.url}${path}`);
+        await expect(page.getByRole("heading", { name: "atlas", level: 1 }).or(page.getByRole("alert"))).toBeVisible();
+      }
+      await page.waitForTimeout(500);
+      expect(sessionRequests, "public pages never ask for the session or the event stream").toEqual([]);
+    }
+    expect(S.errors).toEqual([]);
+  } finally {
+    await S.close();
+  }
+});
+
+test("a branch list read before a withdrawal is not shown once a read finds the branch unpublished", async ({ browser }, info) => {
+  test.setTimeout(150_000);
+  const S = await server(info);
+  try {
+    const w = await world(S, browser);
+    w.checkout("survey");
+    const survey = w.commit({ "survey/a.md": "alpha notes\n" }, "Survey");
+    w.push("survey");
+    await w.makePublic();
+    await w.publish("survey", survey);
+    const page = await S.visitor(browser);
+    const outside = watch(page, S.url);
+    let refsRead = false;
+    let releaseRefs = () => {};
+    const refsHeld = new Promise<void>((done) => (releaseRefs = done));
+    let withdrawn = () => {};
+    const afterWithdrawal = new Promise<void>((done) => (withdrawn = done));
+    await page.route(/\/api\/public\/repos\/\d+\/refs/, async (route) => {
+      const answer = await route.fetch();
+      refsRead = true;
+      await refsHeld;
+      await route.fulfill({ response: answer });
+    }, { times: 1 });
+    await page.route(/\/api\/public\/repos\/\d+\/tree/, async (route) => {
+      await afterWithdrawal;
+      await route.continue();
+    });
+    await page.goto(`${S.url}/public/repos/${w.id}?rev=survey&path=survey`);
+    await expect.poll(() => refsRead, { message: "the branch list was read while survey was published" }).toBe(true);
+    await S.session(w.bob, "DELETE", "/api/repos/atlas/published-branches/survey");
+    withdrawn();
+    await expect(page.getByRole("alert")).toContainText("Not found");
+    releaseRefs();
+    const listed = page.getByLabel("Branch or tag").locator('optgroup[label="Branches"] option');
+    await expect(listed).toHaveText(["main (default)"]);
+    await page.waitForTimeout(1000);
+    await expect(listed).toHaveText(["main (default)"]);
     expect(outside).toEqual([]);
     expect(S.errors).toEqual([]);
   } finally {
@@ -479,16 +571,7 @@ test("members with the full view see the public address only while the public le
     await expect(w.erin.locator(".repo-head")).toContainText("published view");
     await expect(w.erin.getByRole("link", { name: "Public page ↗" })).toHaveCount(0);
 
-    await page.goto(`${S.url}/repos/atlas/access`);
-    await expect(page.getByRole("textbox", { name: "Public address" })).toBeVisible();
-    const header = await page.context().newPage();
-    await header.goto(`${S.url}/repos/atlas`);
-    await expect(header.getByRole("link", { name: "Public page ↗" })).toBeVisible();
-    for (const p of [page, header]) await p.evaluate(() => ((window as unknown as { kept: boolean }).kept = true));
     await S.restart({ UNBOTTLE_PUBLIC_REPOS: "off" });
-    await expect(page.getByRole("textbox", { name: "Public address" }), "an open Access page drops the address once the setting is off").toHaveCount(0, { timeout: 20_000 });
-    await expect(header.getByRole("link", { name: "Public page ↗" }), "an open header drops the link once the setting is off").toHaveCount(0, { timeout: 20_000 });
-    for (const p of [page, header]) expect(await p.evaluate(() => (window as unknown as { kept?: boolean }).kept), "without a reload").toBe(true);
     expect(await linkShown("workspace"), "recorded as public, not in effect").toEqual([0, 0]);
     expect(S.errors).toEqual([]);
   } finally {

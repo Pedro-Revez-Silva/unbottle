@@ -144,6 +144,8 @@ public surface is the app's structure, not the document:
 
 - Every address under `/public/` is outside the signed-in application, including ones
   no route matches or whose ID can't be decoded (those show the public not-found page),
+  and so is any address the public routes match; the routes match case-sensitively and
+  the layout uses the same test, so `/Public/...` is an ordinary unknown address,
   so the layout that asks `/api/me`, opens the live event stream and watches the
   sign-in never mounts on them.
 - Their data source can only build `/api/public/repos/{id}` URLs, for the five public

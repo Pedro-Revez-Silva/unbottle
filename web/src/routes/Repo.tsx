@@ -83,9 +83,9 @@ function At({ page = "code", search, children, ...rest }: { page?: "code" | "his
 const unkept = { staleTime: 0, gcTime: 0 };
 const caching = (source: RepoSource, rev?: string) => (source.fresh ? unkept : rev === undefined ? {} : { staleTime: staleFor(rev) });
 
-function useSourceRefs(enabled = true) {
+function useSourceRefs(place: readonly string[], enabled = true) {
   const source = useSource();
-  return useQuery({ queryKey: [...source.key, "refs"], queryFn: source.refs, enabled, ...caching(source) });
+  return useQuery({ queryKey: source.fresh ? [...source.key, "refs", ...place] : [...source.key, "refs"], queryFn: source.refs, enabled, ...caching(source) });
 }
 
 export function useRepo(name: string) {
@@ -487,7 +487,7 @@ function EmptyRepo({ r }: { r: RepoInfo }) {
 
 function CodeToolbar({ r, rev, path, file }: { r: RepoInfo; rev: string; path: string; file: boolean }) {
   const go = useGo();
-  const refs = useSourceRefs();
+  const refs = useSourceRefs([rev, file ? "file" : "path", path]);
   const parts = path ? path.split("/") : [];
   return (
     <div className="code-toolbar">
@@ -837,7 +837,7 @@ export function HistoryBrowser({ r }: { r: RepoInfo }) {
   const rev = search.rev || defaultRev(r);
   const path = search.path ?? "";
   const published = r.view === "published";
-  const refs = useSourceRefs(!r.empty);
+  const refs = useSourceRefs([rev, "history", path], !r.empty);
   const history = useInfiniteQuery({
     queryKey: [...source.key, "history", rev, path],
     queryFn: ({ pageParam }) => source.history(rev, path, pageParam || undefined),

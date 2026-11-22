@@ -118,16 +118,18 @@ function PageFallback() {
 }
 
 const PublicMissing = lazy(() => import("./routes/PublicRepo").then((m) => ({ default: m.PublicMissing })));
-const isPublicPath = (pathname: string) => pathname.startsWith("/public/");
+function useInPublicView() {
+  return useRouterState({
+    select: (s) => s.location.pathname.startsWith("/public/") || s.matches.some((m) => m.routeId === publicRepoRoute.id || m.routeId === publicHistoryRoute.id),
+  });
+}
 
 function Shell() {
-  const inPublic = useRouterState({ select: (s) => isPublicPath(s.location.pathname) });
-  return inPublic ? <Outlet /> : <Root />;
+  return useInPublicView() ? <Outlet /> : <Root />;
 }
 
 function NotFound() {
-  const inPublic = useRouterState({ select: (s) => isPublicPath(s.location.pathname) });
-  if (!inPublic) return <DefaultGlobalNotFound />;
+  if (!useInPublicView()) return <DefaultGlobalNotFound />;
   return (
     <Suspense fallback={<PageFallback />}>
       <PublicMissing />
@@ -252,6 +254,7 @@ const loadPublic = (page: "PublicCodePage" | "PublicHistoryPage") => lazyRouteCo
 const publicRepoRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/public/repos/$id",
+  caseSensitive: true,
   validateSearch: (s: Record<string, unknown>): { rev?: string; path?: string; file?: string } => {
     const file = text(s.file);
     return { rev: text(s.rev), ...(file ? { file } : { path: text(s.path) }) };
@@ -261,6 +264,7 @@ const publicRepoRoute = createRoute({
 const publicHistoryRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/public/repos/$id/history",
+  caseSensitive: true,
   validateSearch: (s: Record<string, unknown>): { rev?: string; path?: string } => ({ rev: text(s.rev), path: text(s.path) }),
   component: loadPublic("PublicHistoryPage"),
 });

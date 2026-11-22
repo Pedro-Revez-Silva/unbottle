@@ -310,16 +310,19 @@ workspace-readable and a missing repository, a non-numeric or undecodable ID, an
 path segment, another `/public/` address, public repositories switched off by a
 restart, and unpublished and missing branches, commits and paths in Code and History; a
 withdrawal taking effect on the visitor's next navigation and on Back and Forward to a
-permalink read before it, and a switch to workspace-readable turning the whole open page
+permalink read before it, the withdrawn branch leaving the branch list of an open page on
+its next navigation and at once when a read finds the shown branch unpublished, also when
+the list was read before the withdrawal and arrives after that read, and a switch to workspace-readable turning the whole open page
 into the same not-found page as a missing repository; the busy state produced by filling all 16
 public read slots with downloads that never read their answer, and the unavailable
 state by removing the published store, each with Try again that recovers; HTML,
 Markdown and SVG files shown as text and a file named with markup never executed; the
 public address on the Access page and the header link only for full-view members while
 `public` is in effect (not while private, workspace-readable, or recorded as public
-with the setting off, and not for a member with the published view), and open Access
-and Code pages dropping both without a reload when a restart turns the setting off; and
-390 px phones
+with the setting off, and not for a member with the published view); `/public/`
+addresses in other cases rendering exactly as an unknown member address for a visitor
+and a member, and public addresses (also percent-encoded, unmatched and undecodable
+ones) never requesting `/api/me` or `/api/events`; and 390 px phones
 with a long path, a long line and a long commit subject.
 
 `public_repos_test.go` covers public repositories against a server holding one

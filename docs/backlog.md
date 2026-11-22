@@ -340,6 +340,11 @@ Public pages: a refs answer that still fails after its retry (for example `503` 
 the tree loads) leaves the branch selector with only the default revision and no Try
 again, and a `file` or `path` search value made only of digits reaches the toolbar as a
 number and breaks Code; both behave the same on members' Code and History pages on `main`.
+Accepted limit: the public address on a member's page (Access and the header link) is
+read when the page loads, so after a deployment turns public repositories off, or while
+the live event stream is lost, it stays shown until the page is reloaded; the address
+then leads to the not-found page and exposes nothing. Recovering a lost stream is a separate
+design, not part of public pages.
 
 Not built yet: a listing, search or other discovery of public
 repositories (a reader needs the ID); following a public repository or its
