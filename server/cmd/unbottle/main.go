@@ -160,6 +160,9 @@ func run() error {
 		srv.SetContinuousLab(lab)
 		slog.Warn("the experimental Continuous Lab is on; back up its object store with the database", "dir", lab.Root())
 	}
+	if err := enableChanges(ctx, srv); err != nil {
+		return err
+	}
 
 	// Without a sign-in mode, Unbottle only runs single-user on loopback. On a public address
 	// it serves just /setup and health checks until sign-in is configured.
@@ -301,6 +304,21 @@ func continuousLab(dataDir string) (*continuous.Objects, error) {
 		return nil, fmt.Errorf("UNBOTTLE_CONTINUOUS_DIR: %w", err)
 	}
 	return o, nil
+}
+
+func enableChanges(ctx context.Context, srv *api.Server) error {
+	switch v := strings.ToLower(os.Getenv("UNBOTTLE_CHANGES")); v {
+	case "", "off", "0", "false":
+		return nil
+	case "on", "1", "true":
+	default:
+		return fmt.Errorf("UNBOTTLE_CHANGES must be on or off, not %q", v)
+	}
+	if err := srv.EnableChanges(ctx); err != nil {
+		return fmt.Errorf("UNBOTTLE_CHANGES is on but changes can't start: %w", err)
+	}
+	slog.Info("changes are on: agents can edit and land changes on hosted repositories")
+	return nil
 }
 
 func duration(k string, def time.Duration) (time.Duration, error) {

@@ -268,7 +268,11 @@ The long-term storage engine and client protocol remain design work. The first
 Continuous Lab POC uses local content-addressed files and transactional SQLite
 metadata, with immutable snapshots and server-run declarative checks. It does
 not execute repository code or establish distributed scale. Evaluate concrete
-backends against these capabilities before selecting a production engine. A Git compatibility
+backends against these capabilities before selecting a production engine.
+[Changes](changes.md) are the first Git-based slice of this phase: agents
+create, edit and land changes through the server without a clone, with a
+merge and overlap status on every save, landing each as one commit on an
+ordinary branch. A Git compatibility
 layer can import history and export accepted work without defining the native
 workflow. This direction is informed by
 [Anthropic's Scion discussion](https://www.anthropic.com/engineering/redesigning-source-control);

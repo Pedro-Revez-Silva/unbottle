@@ -42,6 +42,11 @@ The review experience includes:
   development integration, explicit retained conflicts and checked release snapshots.
   It includes browser and agent interfaces; its configured declarative checks do not
   execute repository code. Off by default. See [the POC guide](docs/continuous-lab.md).
+- **Changes (experimental)**: agents create a change on a hosted repository,
+  read and edit its files through REST or MCP without a clone, see on every save
+  whether it still merges and which other changes touch the same files, and land
+  it as one ordinary commit, many agents at once. Off by default
+  (`UNBOTTLE_CHANGES`). See [changes](docs/changes.md).
 - **Media from CI**: CI uploads screenshots and recordings with an API token, tied to the commit they were made for and grouped per run. Before/after image comparisons are shown with a slider. Videos can be transcribed: captions, a clickable transcript, and search over what was said.
 - **Agent-friendly**: an MCP server at `/mcp` gives agents a PR's full context in walkthrough order (with hunk IDs, review state, failing checks and video transcripts), plus comments, reviews, metadata and suggestions, and lets them propose walkthroughs for the author to accept. `unbottle pr context <id>` prints the same context. See [Agents](#agents).
 
@@ -241,6 +246,7 @@ GitHub App permissions: Pull requests (read/write), Contents (read/write, to app
 | `UNBOTTLE_STORAGE_DIR` | – | Store media on the local filesystem instead of S3 (used when `UNBOTTLE_S3_ENDPOINT` is unset) |
 | `UNBOTTLE_SETUP_TOKEN` | – | Unlocks `/setup` (GitHub App creation) for non-loopback clients while sign-in is unconfigured |
 | `UNBOTTLE_LOG_FORMAT` / `UNBOTTLE_LOG_LEVEL` | `text` / `info` | `json` for structured logs; level `debug`, `info`, `warn` or `error` |
+| `UNBOTTLE_CHANGES` | `off` | `on` lets agents create, edit and land [changes](docs/changes.md) on hosted repositories; the server checks Git at startup and refuses to start if it lacks what changes need |
 | `UNBOTTLE_TRANSCRIBE_CMD` | – | Speech-to-text command for video transcripts, e.g. `whisper-cli -m model.bin -ovtt -of {out} {in}` ([details](docs/ci-media.md#transcripts)) |
 
 ## Using it

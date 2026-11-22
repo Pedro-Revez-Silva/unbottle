@@ -148,6 +148,7 @@ func (s *Server) mcpPR(ctx context.Context, id int64, write bool) (PR, Repo, err
 func (s *Server) addMCPTools(srv *mcp.Server) {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	s.addRepoMCPTools(srv)
+	s.addChangeMCPTools(srv)
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_prs",

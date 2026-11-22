@@ -77,6 +77,9 @@ type Server struct {
 	// SetContinuousLab). labHook is a test hook run at named points of lab writes.
 	lab     atomic.Pointer[continuous.Objects]
 	labHook atomic.Pointer[func(ctx context.Context, stage string) error]
+
+	changes    atomic.Pointer[changeEngine]
+	changeHook atomic.Pointer[func(ctx context.Context, stage string) error]
 }
 
 // Routes returns the full HTTP surface. Everything under /api, /media and /mcp requires a
@@ -202,6 +205,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /media/{mid}/{variant}", s.serveMedia)
 
 	s.labRoutes(h)
+	s.changeRoutes(h)
 
 	h("GET /api/prs/{id}/agent-context", s.agentContext)
 	mux.Handle("/mcp", s.mcpHandler())

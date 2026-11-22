@@ -37,6 +37,9 @@ var migration16 string
 //go:embed migrations/017_lab_integration.sql
 var migration17 string
 
+//go:embed migrations/018_changes.sql
+var migration18 string
+
 // migrations run in order after the baseline schema; user_version records how many
 // have been applied. Append only, never edit an applied entry.
 var migrations = []string{
@@ -232,6 +235,7 @@ var migrations = []string{
 	// 17: the Continuous Lab's development integration head; see
 	// migrations/017_lab_integration.sql.
 	migration17,
+	migration18,
 }
 
 func Open(path string) (*sql.DB, error) {

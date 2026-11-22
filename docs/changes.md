@@ -1,0 +1,368 @@
+# Changes
+
+A **change** is a unit of work that an agent creates, reads and edits through the
+server, with no clone. Every save tells the agent at once whether the change still
+merges onto the shared branch and which other open changes touch the same files.
+Changes that don't touch each other land independently, each as one ordinary Git
+commit on an ordinary branch. This is the first server slice of phase three
+([architecture](architecture.md#phase-three-continuous-centralized-versioning)).
+
+Changes are off by default. They are separate from the experimental
+[Continuous Lab](continuous-lab.md), which has its own non-Git store.
+
+## Turning it on
+
+Set `UNBOTTLE_CHANGES=on` (or `1`, `true`) and restart. `off`, `0`, `false` or
+unset leave it off; any other value stops the server. At startup the server
+checks that the installed Git can do what changes need (`cat-file
+--batch-command`, `merge-tree --write-tree --stdin` with an explicit merge base,
+transactional `update-ref --stdin`; Git 2.45 or later) and refuses to start with
+a message naming them if not.
+
+While it is off, every change route answers `404` with reason
+`changes_disabled`, every change MCP tool answers the same error, and
+`GET /api/changes` answers `{"enabled": false}`.
+
+## The model
+
+A change belongs to one repository hosted by Unbottle (local authority) and
+targets one branch. It has an owner, a title, a description, a state (`open`,
+`landed` or `abandoned`), a `base` (the target-branch commit it is based on) and
+a `head` (a commit whose tree is the change's content). When a change is created,
+`base` and `head` are both the target's tip.
+
+- A **save** applies an atomic batch of file operations to the head and makes a
+  new head commit whose parent is the previous head.
+- A **sync** brings the change onto the target's current tip: the new head is
+  the merge, with parents the previous head and the tip, and `base` moves to the
+  tip.
+- A **land** puts the change on the target as exactly one commit whose only
+  parent is the target's tip.
+
+**Where objects live.** Each repository gets a third bare Git store, the changes
+store, created on first use at a path the server generates under
+`<data>/mirrors/change-stores/`. It holds the objects saves and syncs create and
+reads everything else from the repository's own store through
+`objects/info/alternates` (relative, so the data directory can move). The
+repository's store never refers to the changes store, and no Git transport
+serves it. A change's `base` and `head` are database columns, not Git refs, so a
+save's head move, its idempotency record and its touched paths commit in one
+SQLite transaction. Objects are written before that transaction; one left
+behind by a failed transaction is never referenced and is harmless.
+
+Saves write blobs, trees and commits in the server process and read through
+long-lived `git cat-file` processes; status and sync use a long-lived
+`git merge-tree --stdin`; landing moves the branch through a long-lived
+`git update-ref --stdin`. No Git process is forked per save.
+
+**Status** is computed on every answer that returns an open change (create, get,
+save, sync), never stored, so it reflects the target as it is now:
+
+- `mergeable`: whether a three-way merge of `base`, the target's tip and `head`
+  is clean; `conflicts` lists the conflicting paths when not (at most 500,
+  `conflictsTruncated` beyond).
+- `overlaps`: other open changes on the same target that touched any of the
+  same paths, each with its ID, title, owner and the shared paths (at most 50
+  changes and 20 paths each, `overlapsTruncated` / `pathsTruncated` beyond).
+  Touched paths are every path a save operation or sync resolution named; they
+  are indexed per change and dropped when the change lands or is abandoned.
+  Pairs of changes are never merged against each other.
+- `landable` and `blockers`: `conflict`, `protected_branch`,
+  `target_not_found` or `no_edits` (the head is still the base).
+
+`GET` lists of changes carry no status; get a change for it.
+
+## Access
+
+| | read | create | save, sync | land | abandon |
+|---|---|---|---|---|---|
+| no grant, other workspace | 404 | 404 | 404 | 404 | 404 |
+| read | yes | 403 | 403 | 403 | 403 |
+| write | yes | yes | owner only (403 `not_owner`) | yes | owner only |
+| admin | yes | yes | owner only | yes | yes |
+
+A caller who can't read the repository gets the same
+`404 repo_not_found` as everywhere else. Every write re-checks the credential,
+the user, the membership (verified within the identity recheck interval or
+lease) and the grant inside its write transaction, so a revocation committed
+meanwhile wins. Create, land and abandon also authenticate the credential again
+just before that transaction. A repository that mirrors GitHub answers
+`409 read_only_mirror`.
+
+## Durability
+
+A save, sync or land is acknowledged after its objects are written and its
+transaction commits with the database's normal settings (WAL,
+`synchronous=NORMAL`). That survives a crash of the Unbottle process. It is not
+guaranteed against power loss or an operating-system crash: the last
+transactions and unsynced object files can be lost. The stricter alternative,
+SQLite at `synchronous=FULL`, measured about 160 small transactions per second
+on the development machine against 4,000 to 7,000 with the normal settings (and
+fsync of every object file would add to that), so it is not offered. The changes store lives under the
+data directory and must be backed up with the database, like the repositories
+it borrows from.
+
+## What landing guarantees
+
+Lands are processed by one serial queue per repository and target branch; a
+client never retries. For each queued land the server:
+
+1. checks again that the change is open and its head is the expected one, and
+   that no protection rule matching the target requires a pull request or
+   approvals (`409 protected_branch`: changes can't be reviewed yet);
+2. merges `base`, the tip and `head` (`409 conflict` with the paths, leaving the
+   change open and the branch untouched; `409 no_edits` when the result equals
+   the tip);
+3. writes one commit: tree = the merge result, only parent = the tip, author =
+   the change's owner, committer = the caller (both with their
+   `user-<id>@users.noreply.unbottle` address), message = title, description and
+   a `Unbottle-Change: <id>` trailer;
+4. copies every object that commit needs into the repository's store, children
+   before parents, and checks the store has each of them before anything moves.
+   A copy that fails halfway leaves only unreferenced objects; the branch does
+   not move and a later land succeeds;
+5. records a landing intent on the change, then, under the repository's ref
+   lock and inside one transaction that re-checks the caller's grant and the
+   protection, moves the branch by compare-and-swap from the tip and marks the
+   change `landed` with its commit. The lock is held only for that.
+
+A push or merge that moves the branch meanwhile makes the queue redo that one
+land against the new tip, at most 5 times (`409 target_moving` after). If the
+process stops after the branch moved but before the change was recorded, the
+intent is resolved on the next start (or the next land of that change): landed
+when the branch contains the commit, cleared otherwise.
+
+Landing does not refresh open pull requests while holding the ref lock. Lands
+schedule one coalesced background refresh per branch: while one runs, any number
+of further lands cause exactly one more. Pushes and PR merges keep refreshing as
+before. Each land and each state change (create, land, abandon) publishes one
+`changes` event to the workspace's live stream, with no repository or change
+detail; saves publish nothing.
+
+Audit events: `change.created`, `change.synced`, `change.landed` (plus
+`repo.refs_updated` with `source: change`, like every other ref write) and
+`change.abandoned`.
+
+## Limits
+
+| | |
+|---|---|
+| file content per put | 8 MiB |
+| operations per save or sync | 1000 |
+| request body | 32 MiB (read with a limit; larger answers `413 too_large` while reading) |
+| path | 4096 bytes, segments 255 bytes |
+| files per read request | 100, 1 MiB each, 8 MiB together |
+| directory listing | 5000 entries |
+| changed-paths listing | 5000 entries |
+| conflicts reported | 500 |
+| overlaps reported | 50 changes, 20 paths each |
+| title / description / save message | 200 / 10000 / 2000 bytes |
+| lands waiting per branch | 10000 (`503 busy` beyond) |
+
+Paths are repository-relative, UTF-8, without control characters or
+backslashes, and without empty, `.` or `..` segments or a `.git` component (in
+any case, with trailing dots or spaces, or as `git~1`). Operations create only
+regular (`file`) and `executable` files; an omitted mode keeps an existing
+executable bit. Deletes apply before puts, so one save can replace a file with
+a directory or the reverse. Deleting a directory's last file removes the
+directory; deleting a directory itself is refused (`not_a_file`). Every tree
+entry a save doesn't name, including symlinks and submodules, is kept byte for
+byte. `GET /api/changes` returns the limits.
+
+## REST
+
+Under `/api/repos/{repo}/changes`, with an API token or a session. Errors carry
+`error` and a machine-readable `reason`.
+
+**Create** `POST /api/repos/notes/changes`
+
+```json
+{"target": "main", "title": "Add notes", "description": "optional"}
+```
+
+`201` (the target defaults to the default branch):
+
+```json
+{"id": "ch_3k…", "repo": "notes", "target": "main", "owner": {"id": 2, "name": "Dan"}, "isOwner": true,
+ "title": "Add notes", "description": "", "state": "open", "base": "9f1c…", "head": "9f1c…", "saves": 0,
+ "createdAt": "2026-11-22T10:00:00.000Z", "updatedAt": "2026-11-22T10:00:00.000Z",
+ "status": {"tip": "9f1c…", "targetExists": true, "upToDate": true, "mergeable": true, "conflicts": [],
+            "conflictsTruncated": false, "overlaps": [], "overlapsTruncated": false,
+            "landable": false, "blockers": ["no_edits"]}}
+```
+
+**Save** `POST /api/repos/notes/changes/{id}/saves`
+
+```json
+{"expectedHead": "9f1c…", "idempotencyKey": "agent-7-save-1", "message": "Draft notes",
+ "operations": [
+   {"op": "put", "path": "docs/notes.md", "content": "hello\n"},
+   {"op": "put", "path": "bin/run", "contentBase64": "IyEvYmluL3NoCg==", "mode": "executable"},
+   {"op": "delete", "path": "old.txt"}]}
+```
+
+`201`:
+
+```json
+{"change": {"id": "ch_3k…", "head": "4b0e…", "base": "9f1c…", "saves": 1, "status": {"mergeable": true, "overlaps": [
+   {"change": "ch_9q…", "title": "Also notes", "owner": {"id": 3, "name": "Carol"}, "paths": ["docs/notes.md"], "pathsTruncated": false}], "…": "…"}},
+ "previousHead": "9f1c…", "replayed": false}
+```
+
+A head other than `expectedHead` answers `409 stale_head` with `currentHead`.
+The same `idempotencyKey` (per repository and caller) with the same body returns
+the first answer with `"replayed": true`; with a different body it answers
+`409 idempotency_mismatch`. A refused batch changes nothing. Edit errors:
+`invalid_path`, `invalid_input`, `not_found` (delete of a missing path),
+`path_collision`, `not_a_file`, `unsupported_mode`, `too_large` (413).
+
+**Sync** `POST /api/repos/notes/changes/{id}/sync`
+
+```json
+{"expectedHead": "4b0e…", "idempotencyKey": "agent-7-sync-1",
+ "resolutions": [{"op": "put", "path": "README.md", "content": "# merged\n"}]}
+```
+
+`201` with `"synced": true` and the new head and base; `200` with
+`"synced": false` when the base already is the tip. A conflicting merge without
+a resolution for every conflicting path answers `409 conflict` with `conflicts`
+and `unresolved` and changes nothing. A resolution for a path that doesn't
+conflict is refused (`400`).
+
+**Land** `POST /api/repos/notes/changes/{id}/land` `{"expectedHead": "4b0e…"}`
+
+`200` `{"change": {… "state": "landed", "landedCommit": "c7d2…"}, "commit": "c7d2…", "replayed": false}`.
+Landing a change that already landed at that head returns the same with
+`"replayed": true`. Refusals: `stale_head`, `change_closed`, `conflict`,
+`no_edits`, `protected_branch`, `target_not_found`, `target_moving`, `busy`.
+
+**Abandon** `POST /api/repos/notes/changes/{id}/abandon` (no body): `200` with the
+abandoned change. Repeating it answers the same; a landed change answers
+`409 change_closed`, one being landed `409 landing`.
+
+**Get** `GET /api/repos/notes/changes/{id}`: the change with its status.
+
+**List** `GET /api/repos/notes/changes?state=open&target=main&owner=me&limit=50&before=<id>`:
+`{"changes": [...], "nextBefore": "ch_…"}`, newest first, without status. `state`
+is `open` (default), `landed`, `abandoned` or `all`; `limit` 1 to 200.
+
+**Directory** `GET /api/repos/notes/changes/{id}/tree?path=src&at=head`:
+`{"revision": "4b0e…", "path": "src", "entries": [{"name": "app.go", "path": "src/app.go", "type": "blob", "mode": "100644", "oid": "…"}], "truncated": false}`.
+`at` is `head` (default), `base` or `target` (the target's tip now).
+
+**Files** `GET /api/repos/notes/changes/{id}/files?path=README.md&path=bin/logo.png&at=head`:
+
+```json
+{"revision": "4b0e…", "files": [
+  {"path": "README.md", "kind": "text", "mode": "100644", "oid": "…", "size": 9, "text": "# notes\n", "truncated": false},
+  {"path": "bin/logo.png", "kind": "binary", "mode": "100644", "oid": "…", "size": 120, "contentBase64": "iVBOR…", "truncated": false},
+  {"path": "missing.txt", "truncated": false, "error": "path_not_found"}]}
+```
+
+Symlinks return `target`, submodules only their metadata, and files over 1 MiB
+(or beyond the 8 MiB budget) return metadata with `"truncated": true`.
+
+**Changed paths** `GET /api/repos/notes/changes/{id}/changed`:
+`{"base": "9f1c…", "head": "4b0e…", "paths": [{"path": "docs/notes.md", "status": "added", "newMode": "100644", "newOid": "…"}], "truncated": false}`,
+with `status` `added`, `modified` or `deleted`.
+
+**Capabilities** `GET /api/changes`: `{"enabled": true, "limits": {…}}`.
+
+## MCP tools
+
+The `/mcp` endpoint has one tool per operation, each running the REST handler
+with the caller's identity, so access, limits and errors are identical:
+`create_change`, `get_change`, `list_changes`, `list_change_tree`,
+`read_change_files`, `list_changed_paths`, `save_change`, `sync_change`,
+`land_change` and `abandon_change`. Arguments use the REST field names, plus
+`repo` and `change`; `read_change_files` takes `paths` as a list. For example:
+
+```json
+{"name": "save_change", "arguments": {"repo": "notes", "change": "ch_3k…", "expectedHead": "9f1c…",
+ "idempotencyKey": "agent-7-save-1", "operations": [{"op": "put", "path": "docs/notes.md", "content": "hello\n"}]}}
+```
+
+returns the same JSON as the REST save. A typical agent loop: `create_change`,
+`read_change_files`, `save_change` repeatedly (watching `status`),
+`sync_change` when the status says it no longer merges, then `land_change`.
+
+## Load measurements
+
+`unbottle-changes-load` (in `server/cmd/unbottle-changes-load`) drives a running
+server over HTTP with one API token. N agents start at once; each creates a
+change, makes K saves to its own file, reads the change's status and lands it.
+A share of the agents (`-shared`, default 5%) also writes one of four shared
+files in its first save, so all but the first lander of each shared file get a
+conflict. `-think` adds a randomised pause (±50%) before every save, the status
+read and the land. `-setup N` first creates the repository and pushes N files.
+It prints throughput over each operation's active window and the median, 95th
+and 99th percentile latency for creates, saves, status reads and lands, with
+conflict, replay, retry and error counts.
+
+Machine: AMD Ryzen 9 5900X (12 cores, 24 threads), 32 GiB RAM, NVMe SSD, btrfs,
+Linux 7.2, Go 1.26.6, Git 2.56.1. One `unbottle` process in WorkOS mode
+(against `unbottle-fakeworkos` on loopback) with `UNBOTTLE_CHANGES=on` and
+default settings; the load tool on the same machine; a hosted repository of
+5,002 files in 500 directories.
+
+```sh
+unbottle-changes-load -url http://127.0.0.1:7521 -token "$TOKEN" -repo load -setup 5000 -agents 1 -saves 1
+unbottle-changes-load -url http://127.0.0.1:7521 -token "$TOKEN" -repo load -agents 100 -saves 5
+unbottle-changes-load -url http://127.0.0.1:7521 -token "$TOKEN" -repo load -agents 1000 -saves 5
+unbottle-changes-load -url http://127.0.0.1:7521 -token "$TOKEN" -repo load -agents 1000 -saves 5 -think 1500ms
+```
+
+| run | op | count | per second | p50 ms | p95 ms | p99 ms |
+|---|---|---|---|---|---|---|
+| 100 agents, no pause | save | 500 | 1161 | 60 | 93 | 113 |
+| | status | 100 | 524 | 34 | 61 | 72 |
+| | land | 100 | 228 | 180 | 285 | 290 |
+| 1,000 agents, no pause | save | 5000 | 953 | 745 | 1156 | 1366 |
+| | status | 1000 | 349 | 445 | 829 | 1026 |
+| | land | 1000 | 167 | 2093 | 3839 | 3996 |
+| 1,000 agents, 1.5 s pause | save | 5000 | 469 | 9 | 20 | 32 |
+| | status | 1000 | 132 | 4 | 13 | 25 |
+| | land | 1000 | 122 | 633 | 1271 | 1300 |
+
+Every run had 0 errors; the only refused lands were the expected shared-file
+conflicts (1 at 100 agents, 46 at 1,000). All lands of a run target the same
+branch.
+
+Reading them:
+
+- Saves saturate at about 950 per second. With 1,000 agents saving back to
+  back, the 95th percentile is about 1.2 s: that is queueing (1,000 requests in
+  flight at 950 per second wait about a second), not the work of one save.
+  At the expected rate of about 500 saves per second (the 1.5 s pause) the
+  95th percentile is 20 ms.
+- Where a save's time goes: the server uses about 6 of the 24 cores. Requests
+  wait for the database's 8 SQLite connections; in a block profile at
+  saturation 99% of waiting is for a connection, about a third of it in
+  authenticating the API token (looked up, its `last_used_at` written, the
+  membership checked) on every request, which is shared with every other API
+  route. The rest is the change row, the status (merge, overlap query, branch
+  protection) and the write transaction. Writing objects in-process cost 22% of
+  CPU until the zlib compressors were pooled; saves and syncs no longer
+  authenticate the credential a second time, since the in-transaction check
+  enforces the same freshness bound.
+- Lands run one at a time per branch, about 6 ms each at saturation (167 per
+  second): merge, commit, the copy into the repository's store, the intent
+  transaction and the final transaction under the ref lock, the last two
+  queueing for SQLite's single writer behind the saves. Land latency is the
+  time waiting in the branch's queue: in these runs every agent lands at about
+  the same moment.
+
+## Not built yet
+
+- No review of a change: a target whose protection requires a pull request or
+  approvals refuses lands.
+- No CLI and no managed checkout; agents use REST or MCP.
+- No web UI.
+- No parallelism across lands of one branch: about 170 lands per second per
+  branch on the machine above. Different branches have separate queues.
+- No clean-up of old change objects: saves of abandoned and landed changes stay
+  in the changes store. Do not prune the repository's own store either: change
+  bases are borrowed from it.
+- No private changes: everyone who can read the repository sees every change.
+- No secret files.
+- SHA-1 repositories only.

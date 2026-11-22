@@ -36,6 +36,15 @@ See [the POC guide](continuous-lab.md) for exact limits, operations and backup
 requirements. Serious multi-agent trial acceptance remains separate from
 automated synthetic tests.
 
+### Phase-three first Git slice: changes
+
+[Changes](changes.md), behind `UNBOTTLE_CHANGES`, let agents create, read,
+edit and land changes on hosted repositories through REST and MCP without a
+clone, with a merge and overlap status on every save and one serial land queue
+per branch. Next: review of a change (so protected branches can take lands),
+a CLI and managed checkout, a web UI, clean-up of old change objects, private
+changes and secret files.
+
 ### Phase-two first milestone: repository work without GitHub
 
 Implemented with synthetic integration and browser coverage; live deployment

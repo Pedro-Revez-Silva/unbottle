@@ -14,6 +14,14 @@ rebase, frozen candidates, server validation and release promotion. Fault tests
 check object/metadata boundaries, missing content, transaction rollback and restart.
 The configured validator runs declarative rules, not arbitrary build commands.
 
+[Changes](changes.md) are covered by `server/internal/api/changes*_test.go` and
+`server/internal/db/migrate18_test.go`: trees built by random saves compared
+with real Git's, save semantics and limits, merge and overlap status, sync with
+and without resolutions, landing and its recovery, a failed object copy, an
+authorization matrix over every route and MCP tool, hundreds of concurrent
+agents (run with `-race`) including a racing `git push`, and coalesced PR
+refreshes. `server/cmd/unbottle-changes-load` measures a running server.
+
 Managed-directory tests exercise checkout, add/edit/delete/mode sync, ignored
 files, pending requests after a lost response, pull/restart, symlink refusal,
 historical restore and watch. Browser tests in `web/e2e/lab*.spec.ts` cover editing,

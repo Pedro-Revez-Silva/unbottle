@@ -110,6 +110,12 @@ The optional [Continuous Lab POC](continuous-lab.md) is off by default. Enable
 object directory is inside `/data`; include it with SQLite in every consistent
 backup. A custom `UNBOTTLE_CONTINUOUS_DIR` needs its own persistent mount and backup.
 
+[Changes](changes.md) are off by default. `UNBOTTLE_CHANGES=on` turns them on;
+the server checks the installed Git at startup and refuses to start if it lacks
+what they need. Their objects live under `/data/mirrors/change-stores/`, inside
+the normal data volume, and must be backed up with SQLite like the
+repositories.
+
 ## 3. Connect GitHub
 
 Basic mode uses a GitHub **OAuth App**: developers authorize once, and Unbottle
