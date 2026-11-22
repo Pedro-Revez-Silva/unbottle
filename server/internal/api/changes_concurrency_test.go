@@ -222,15 +222,11 @@ func TestChangeLandsRaceGitPush(t *testing.T) {
 	if commits := f.linearHistory(t, start); len(commits) != 2*rounds {
 		t.Fatalf("%d commits on main, want %d", len(commits), 2*rounds)
 	}
-	var want, got []string
+	var want []string
 	for i := 0; i < rounds; i++ {
 		want = append(want, fmt.Sprintf("landed/r%02d.txt", i), fmt.Sprintf("pushed/p%02d.txt", i))
 	}
-	for _, name := range strings.Split(gitIn(t, f.mainDir(), "ls-tree", "-r", "--name-only", "main"), "\n") {
-		if strings.HasPrefix(name, "landed/") || strings.HasPrefix(name, "pushed/") {
-			got = append(got, name)
-		}
-	}
+	got := strings.Split(gitIn(t, f.mainDir(), "ls-tree", "-r", "--name-only", "main", "--", "landed/", "pushed/"), "\n")
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("final tree has %q, want %q", got, want)
