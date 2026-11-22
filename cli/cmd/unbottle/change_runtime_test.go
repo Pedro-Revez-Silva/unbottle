@@ -82,6 +82,10 @@ func newCtEnv(t *testing.T, files map[string]string) *ctEnv {
 	}
 	srvBin, cliBin := ctBinaries(t)
 	e := &ctEnv{t: t, scratch: t.TempDir(), cli: cliBin, repo: "work"}
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(github.Close)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -93,10 +97,6 @@ func newCtEnv(t *testing.T, files map[string]string) *ctEnv {
 		os.MkdirAll(filepath.Join(e.scratch, d), 0o700)
 	}
 	os.WriteFile(filepath.Join(e.scratch, "web", "index.html"), []byte("<!doctype html>"), 0o600)
-	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
-	t.Cleanup(github.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	srv := exec.CommandContext(ctx, srvBin)
 	srv.Env = []string{
