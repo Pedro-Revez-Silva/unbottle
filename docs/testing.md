@@ -62,7 +62,7 @@ names. `web/unit/changes-live.test.ts` checks the refresh spacing and how live
 updates are coalesced and paused.
 
 [Checks](checks.md) are covered by `server/internal/api/checks_test.go` and
-`server/internal/db/migrate20_test.go`: reporting and reading over REST and
+`server/internal/db/migrate21_test.go`: reporting and reading over REST and
 MCP, `running` then `passed`, a second report replacing the first with both in
 the history, every limit and the history kept per name; a hosted PR's status
 carrying the checks of the revision shown and not another's, with a range, a
@@ -79,7 +79,14 @@ under `-race`.
 below it, keeps every field in `-json`, and says when the directory is behind
 its change. `web/unit/annotations.test.ts` places findings on
 diff lines (an added line, a range, the old side, a renamed file, a path not in
-the diff), and `web/e2e/checks.spec.ts` checks the review page's checks pill,
+the diff), and `server/internal/api/comment_head_test.go` refuses a line comment written on
+an earlier head. `TestCheckOnAChangeUnderReview` covers a PR that reviews a
+change: checks on its captured revisions and on the change's heads, and both
+marked earlier after the review and the change move. `web/e2e/checks.spec.ts`
+holds the page's own PR request while a new head is pushed: findings for that
+head are not drawn on the diff still on screen, a comment written there is
+refused, and after the page catches up the finding and a new comment sit on the
+new head's line. It also checks the review page's checks pill,
 list and inline findings arriving live, a new revision marking them earlier and
 a passing report; the change page's Checks section and findings in its diff;
 and the GitHub and Unbottle labels on a GitHub-linked PR.

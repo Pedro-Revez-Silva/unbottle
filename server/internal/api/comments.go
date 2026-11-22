@@ -171,6 +171,8 @@ type commentIn struct {
 	Side     string `json:"side"`
 	HunkID   string `json:"hunkId"`
 	Pending  bool   `json:"pending"`
+
+	ExpectedHeadSHA string `json:"expectedHeadSha"`
 }
 
 // createComment adds a comment, a reply (parentId), or a pending review comment (pending=true).
@@ -219,6 +221,10 @@ func (s *Server) addComment(ctx context.Context, p PR, repo Repo, in commentIn) 
 	}
 	if in.Pending && (in.FilePath == "" || in.Line == 0) {
 		return Comment{}, errf(400, "only line comments can be pending")
+	}
+	if in.ParentID == 0 && in.ExpectedHeadSHA != "" && in.ExpectedHeadSHA != p.HeadSHA {
+		return Comment{}, errReason(409, "head_changed", map[string]any{"expected": in.ExpectedHeadSHA, "actual": p.HeadSHA},
+			"the PR moved to %.12s after the version you commented on; reload it to comment on the current version", p.HeadSHA)
 	}
 	user := userOf(ctx)
 	tx, err := s.DB.BeginTx(ctx, nil)

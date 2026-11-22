@@ -590,7 +590,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             onViewed={setViewed}
             comments={comments.data ?? []}
             onComment={async (c) => {
-              await addComment.mutateAsync(c);
+              await addComment.mutateAsync(c.line && shownHead ? { ...c, expectedHeadSha: shownHead } : c);
             }}
             onReply={async (parentId, body) => {
               await reply.mutateAsync({ parentId, body });

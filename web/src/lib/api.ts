@@ -629,7 +629,7 @@ export const api = {
   comments: (id: number) => req<Comment[]>("GET", `/api/prs/${id}/comments`),
   addComment: (
     id: number,
-    body: { body: string; filePath?: string; line?: number; side?: string; hunkId?: string; parentId?: number; pending?: boolean },
+    body: { body: string; filePath?: string; line?: number; side?: string; hunkId?: string; parentId?: number; pending?: boolean; expectedHeadSha?: string },
   ) => req<Comment>("POST", `/api/prs/${id}/comments`, body),
   resolveComment: (cid: number, resolved: boolean) => req<void>("PATCH", `/api/comments/${cid}`, { resolved }),
   editComment: (cid: number, body: string) => req<void>("PATCH", `/api/comments/${cid}`, { body }),

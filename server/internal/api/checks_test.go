@@ -507,3 +507,47 @@ func TestCheckStoredOnlyUnderTheAuthorityItWasAdmittedUnder(t *testing.T) {
 		t.Fatalf("a report admitted under another authority than the repository now has: %v", err)
 	}
 }
+
+func TestCheckOnAChangeUnderReview(t *testing.T) {
+	f := newChangeFixture(t)
+	ch := f.create(f.dan, "Reviewed")
+	ch = f.mustSave(f.dan, ch.ID, ch.Head, put("a.txt", "a\n"))
+	first := f.mustReview(f.dan, ch.ID, ch.Head, 201)
+	revision := f.pr(f.erin, first.PR).HeadSHA
+	if revision == "" || revision == ch.Head || first.Revision == nil || first.Revision.ID != revision {
+		t.Fatalf("the review shows its own captured revision: %s %+v (change head %s)", revision, first.Revision, ch.Head)
+	}
+	f.mustReport(f.dan, checkBody(revision, "review/tests", "failed"))
+	f.mustReport(f.dan, checkBody(ch.Head, "change/tests", "passed"))
+
+	st := prStatus(t, f.erin, first.PR)
+	if c := hostedCheck(st, "review/tests"); c == nil || c.RevisionsAgo != 0 || c.CommitSHA != revision {
+		t.Fatalf("a check on the captured revision shows on the review page for that revision: %+v", st.Checks)
+	}
+	if hostedCheck(st, "change/tests") != nil {
+		t.Fatalf("a check on the change's own head is not a check on the review's revision: %+v", st.Checks)
+	}
+	var onChange struct {
+		Head string     `json:"head"`
+		View []gh.Check `json:"view"`
+	}
+	f.erin.do("GET", f.base+"/"+ch.ID+"/checks", nil, &onChange)
+	if len(onChange.View) != 1 || onChange.View[0].Name != "change/tests" || onChange.View[0].RevisionsAgo != 0 {
+		t.Fatalf("the change page shows the checks on the change's heads: %+v", onChange)
+	}
+
+	later := f.mustSave(f.dan, ch.ID, ch.Head, put("a.txt", "b\n"))
+	second := f.mustReview(f.dan, ch.ID, later.Head, 200)
+	next := f.pr(f.erin, second.PR).HeadSHA
+	if second.PR != first.PR || next == revision {
+		t.Fatalf("updating the review captures a new revision on the same PR: %+v %s", second, next)
+	}
+	st = prStatus(t, f.erin, first.PR)
+	if c := hostedCheck(st, "review/tests"); c == nil || c.RevisionsAgo != 1 || c.CommitSHA != revision || st.Summary.Total != 0 {
+		t.Fatalf("after the review moves, the result is for an earlier revision: %+v %+v", c, st.Summary)
+	}
+	f.erin.do("GET", f.base+"/"+ch.ID+"/checks", nil, &onChange)
+	if onChange.Head != later.Head || len(onChange.View) != 1 || onChange.View[0].RevisionsAgo != 1 {
+		t.Fatalf("after a save, the change's result is for an earlier head: %+v", onChange)
+	}
+}

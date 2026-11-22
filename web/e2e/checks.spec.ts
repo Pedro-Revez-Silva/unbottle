@@ -179,7 +179,7 @@ plain("review page of a hosted repository: checks arrive live, findings sit at t
   }
 });
 
-plain("a head that moves while the review page loads: lines, findings and a new comment follow the diff on screen", async ({ browser }, info) => {
+plain("a head that moves while the review page loads: lines, findings and comments stay with the diff on screen", async ({ browser }, info) => {
   plain.setTimeout(120_000);
   const H = await hosted(info, browser);
   try {
@@ -189,23 +189,30 @@ plain("a head that moves while the review page loads: lines, findings and a new 
     H.git("checkout", "-qb", "feature/moving");
     const atA = [...base];
     atA[19] = "export const line20 = 'changed';";
-    H.push({ "src/long.ts": atA.join("\n") + "\n" }, "Change line 20", "feature/moving");
+    const headA = H.push({ "src/long.ts": atA.join("\n") + "\n" }, "Change line 20", "feature/moving");
     const pr = await H.session("POST", "/api/prs", { repo: "atlas", title: "Moves under the page", headRef: "feature/moving", baseRef: "main" }) as { id: number };
+    const comments = async () => (await H.call("GET", `/api/prs/${pr.id}/comments`)).body as { body: string; line: number; side: string; commitSha: string; filePath: string }[];
 
     let details = 0;
+    let holding = true;
     const heldDetails: Route[] = [];
-    await page.route(`**/api/prs/${pr.id}`, (route) => (details++ === 0 ? route.continue() : void heldDetails.push(route)));
+    await page.route(`**/api/prs/${pr.id}`, (route) => (details++ === 0 || !holding ? route.continue() : void heldDetails.push(route)));
     let releaseDiff = () => {};
     const diffReleased = new Promise<void>((done) => (releaseDiff = done));
     let diffRequested = () => {};
     const diffSeen = new Promise<void>((done) => (diffRequested = done));
     for (const held of ["diff", "walkthrough"]) {
-      await page.route(`**/api/prs/${pr.id}/${held}`, async (route) => {
+      await page.route(`**/api/prs/${pr.id}/${held}*`, async (route) => {
         if (held === "diff") diffRequested();
         await diffReleased;
         await route.continue();
       });
     }
+    const release = async () => {
+      holding = false;
+      releaseDiff();
+      for (const route of heldDetails.splice(0)) await route.continue().catch(() => {});
+    };
     try {
       await page.goto(`${H.url}/prs/${pr.id}`);
       await diffSeen;
@@ -216,25 +223,38 @@ plain("a head that moves while the review page loads: lines, findings and a new 
         annotations: [{ path: "src/long.ts", startLine: 21, level: "failure", message: "The changed line at the new head" }] })).status).toBe(201);
       releaseDiff();
 
-      await expect(page.locator(".line.add").filter({ hasText: "export const inserted = true;" }), "the new head's own hunk has its lines").toBeVisible();
       const changed = page.locator(".line.add").filter({ hasText: "export const line20 = 'changed';" });
-      await expect(changed.locator(".ln").last(), "the changed line shows its number at the head on screen").toHaveText(/^21\D*$/);
+      await expect(changed.locator(".ln").last(), "the page still shows the head it has, with that head's line numbers").toHaveText(/^20\D*$/);
+      await expect(page.locator(".line.add").filter({ hasText: "export const inserted = true;" })).toHaveCount(0);
+      await expect.poll(() => details, "the page asked for the PR again and is still waiting").toBeGreaterThan(1);
+      await expect(page.locator(".annotation"), "a finding for another head is not drawn on this one").toHaveCount(0);
+      await expect(page.locator(".checks-pill"), "nor counted in its review bar").toHaveCount(0);
+
+      await changed.locator(".ln").last().click();
+      const composer = page.locator(".diff-scroll .composer");
+      await composer.getByRole("textbox", { name: "Comment" }).fill("Written on the old version");
+      await composer.getByRole("button", { name: "Comment now" }).click();
+      await expect(composer, "the comment is refused, with the reason").toContainText("after the version you commented on");
+      expect((await comments()).some((c) => c.body === "Written on the old version"), "nothing is saved against another head").toBe(false);
+      await composer.getByRole("button", { name: "Cancel" }).click();
+
+      await release();
+      await expect(changed.locator(".ln").last(), "once the page has the new head, its numbers are the new head's").toHaveText(/^21\D*$/, { timeout: 15_000 });
+      await expect(page.locator(".line.add").filter({ hasText: "export const inserted = true;" })).toBeVisible();
       const finding = page.locator(".annotation.level-failure");
       await expect(finding).toContainText("The changed line at the new head");
       expect(await lineAbove(finding), "the finding sits under the line it was reported on").toContain("export const line20 = 'changed';");
-      expect(details, "the page's own PR details were still the old head's").toBeGreaterThan(1);
 
       await changed.locator(".ln").last().click();
-      await page.locator(".diff-scroll .composer").getByRole("textbox", { name: "Comment" }).fill("Why a string here?");
-      await page.locator(".diff-scroll .composer").getByRole("button", { name: "Comment now" }).click();
+      await composer.getByRole("textbox", { name: "Comment" }).fill("Why a string here?");
+      await composer.getByRole("button", { name: "Comment now" }).click();
       await expect.poll(async () => {
-        const comments = (await H.call("GET", `/api/prs/${pr.id}/comments`)).body as { body: string; line: number; side: string; commitSha: string; filePath: string }[];
-        const c = comments.find((x) => x.body === "Why a string here?");
+        const c = (await comments()).find((x) => x.body === "Why a string here?");
         return c && [c.filePath, c.line, c.side, c.commitSha];
       }, { message: "the comment is saved on the line it was written under, at the head on screen" }).toEqual(["src/long.ts", 21, "RIGHT", headB]);
+      expect(headA).not.toBe(headB);
     } finally {
-      releaseDiff();
-      for (const route of heldDetails) await route.continue().catch(() => {});
+      await release();
     }
     expect(H.errors).toEqual([]);
   } finally {

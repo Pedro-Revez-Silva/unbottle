@@ -70,6 +70,22 @@ A report is accepted for a commit the repository's store has, a commit of one
 of its changes, or a head one of its PRs has had. Anything else answers `404`
 with reason `commit_not_found`.
 
+### A change under review
+
+A [change under review](changes.md#review-of-a-change) has two kinds of commit:
+- the change's own heads, one per save or sync, which the change page shows;
+- the revisions its review captured, which the review page shows. A revision has
+  the head's tree on the change's base, but it is a different commit.
+
+An agent that tests a change under review reports against the review's
+revision, so reviewers see the result on the review page for the revision they
+are reading. The revision is the pull request's `headSha`, which is also
+`review.revision.id` in the change's answer. When the agent tests a head that no
+review has captured yet, it reports against the change's head, which the change
+page shows. A result on one is not copied to the other: report on both when both
+should show it. Updating the review captures a new revision, and results on the
+earlier one show as earlier, as after any push.
+
 ## Access
 
 - Reporting needs `write` on the repository (`403 forbidden` below that). For a
@@ -217,7 +233,11 @@ so when the directory reflects an older head than the change's current one
   old path of a renamed file for `left`. A finding on a path the diff does not
   contain stays in the list and is not drawn.
   In a comparison since an earlier push the findings are listed, not drawn, as
-  GitHub's are.
+  GitHub's are. The pill and the findings follow the head of the diff on screen:
+  while the page still shows an earlier head than the server's, results for the
+  newer head are not drawn on it. A line comment sends `expectedHeadSha`, the
+  head of the diff it was written on, and a PR that has moved since answers
+  `409 head_changed` instead of saving it against lines it was not written on.
 - **Change page.** A Checks section with the same list, for heads, and the
   current head's findings in the change's diff.
 - Both update live when a check is reported.
