@@ -522,8 +522,9 @@ Reading them:
   membership are still checked on every request. The write is best-effort: if
   the process stops before it commits, or it fails, the token keeps its
   previous value (empty for a token's first use) until its next use a minute
-  later. If the server's clock steps back, a value recorded ahead of it stays,
-  shown as "just now", until the clock passes it. The figures below were
+  later. If the server's clock steps back, a value recorded ahead of it stays
+  until the server's clock passes it; the screen measures it against the
+  browser's clock. The figures below were
   measured on `c2af540`, which wrote once a minute keyed by the token's row;
   the later changes key the write by the token's hash and stop redundant
   attempts within the minute, so they can only remove writes. The same
