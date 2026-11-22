@@ -1,4 +1,4 @@
-import { test as plain, expect, type Browser, type Page, type TestInfo } from "@playwright/test";
+import { test as plain, expect, type Browser, type Locator, type Page, type Route, type TestInfo } from "@playwright/test";
 import { execFileSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -94,6 +94,11 @@ async function hosted(info: TestInfo, browser: Browser) {
   }
 }
 
+const lineAbove = async (ann: Locator) => ann.evaluate((el) => {
+  const index = Number(el.closest("[data-index]")?.getAttribute("data-index"));
+  return el.closest(".vrow")?.parentElement?.querySelector(`[data-index="${index - 1}"]`)?.textContent ?? "";
+});
+
 const marker = (page: Page) => page.evaluate(() => ((window as any).__noReload = "kept"));
 const kept = (page: Page) => page.evaluate(() => (window as any).__noReload);
 
@@ -129,10 +134,6 @@ plain("review page of a hosted repository: checks arrive live, findings sit at t
     await expect(version).toContainText("Version: The bumped version has no test");
     const limits = page.locator(".annotation.level-warning");
     await expect(limits).toContainText("Limits: These limits are never checked");
-    const lineAbove = async (ann: typeof version) => ann.evaluate((el) => {
-      const index = Number(el.closest("[data-index]")?.getAttribute("data-index"));
-      return el.closest(".vrow")?.parentElement?.querySelector(`[data-index="${index - 1}"]`)?.textContent ?? "";
-    });
     expect(await lineAbove(version), "the failure is drawn under line 1").toContain("export const version = 2;");
     expect(await lineAbove(limits), "a range is drawn under its last line").toContain("export const maxLayers = 5;");
     expect(await kept(page), "the report arrived without a reload").toBe("kept");
@@ -172,6 +173,69 @@ plain("review page of a hosted repository: checks arrive live, findings sit at t
 
     const perRevision = await H.call("GET", `/api/prs/${pr.id}/checks`);
     expect(perRevision.body.revisions.map((r: any) => [r.commit, r.current, r.ago, r.checks.map((c: any) => c.status)])).toEqual([[next, true, 0, ["neutral", "passed"]], [head, false, 1, ["failed"]]]);
+    expect(H.errors).toEqual([]);
+  } finally {
+    await H.close();
+  }
+});
+
+plain("a head that moves while the review page loads: lines, findings and a new comment follow the diff on screen", async ({ browser }, info) => {
+  plain.setTimeout(120_000);
+  const H = await hosted(info, browser);
+  try {
+    const { page } = H;
+    const base = Array.from({ length: 40 }, (_, i) => `export const line${i + 1} = ${i + 1};`);
+    H.push({ "src/long.ts": base.join("\n") + "\n" }, "Add the long file");
+    H.git("checkout", "-qb", "feature/moving");
+    const atA = [...base];
+    atA[19] = "export const line20 = 'changed';";
+    H.push({ "src/long.ts": atA.join("\n") + "\n" }, "Change line 20", "feature/moving");
+    const pr = await H.session("POST", "/api/prs", { repo: "atlas", title: "Moves under the page", headRef: "feature/moving", baseRef: "main" }) as { id: number };
+
+    let details = 0;
+    const heldDetails: Route[] = [];
+    await page.route(`**/api/prs/${pr.id}`, (route) => (details++ === 0 ? route.continue() : void heldDetails.push(route)));
+    let releaseDiff = () => {};
+    const diffReleased = new Promise<void>((done) => (releaseDiff = done));
+    let diffRequested = () => {};
+    const diffSeen = new Promise<void>((done) => (diffRequested = done));
+    for (const held of ["diff", "walkthrough"]) {
+      await page.route(`**/api/prs/${pr.id}/${held}`, async (route) => {
+        if (held === "diff") diffRequested();
+        await diffReleased;
+        await route.continue();
+      });
+    }
+    try {
+      await page.goto(`${H.url}/prs/${pr.id}`);
+      await diffSeen;
+      const atB = [atA[0], "export const inserted = true;", ...atA.slice(1)];
+      const headB = H.push({ "src/long.ts": atB.join("\n") + "\n" }, "Insert a line near the top", "feature/moving");
+      await expect.poll(async () => (await H.call("GET", `/api/prs/${pr.id}`)).body.headSha, { timeout: 15_000 }).toBe(headB);
+      expect((await H.report({ commit: headB, name: "tests", status: "failed",
+        annotations: [{ path: "src/long.ts", startLine: 21, level: "failure", message: "The changed line at the new head" }] })).status).toBe(201);
+      releaseDiff();
+
+      await expect(page.locator(".line.add").filter({ hasText: "export const inserted = true;" }), "the new head's own hunk has its lines").toBeVisible();
+      const changed = page.locator(".line.add").filter({ hasText: "export const line20 = 'changed';" });
+      await expect(changed.locator(".ln").last(), "the changed line shows its number at the head on screen").toHaveText(/^21\D*$/);
+      const finding = page.locator(".annotation.level-failure");
+      await expect(finding).toContainText("The changed line at the new head");
+      expect(await lineAbove(finding), "the finding sits under the line it was reported on").toContain("export const line20 = 'changed';");
+      expect(details, "the page's own PR details were still the old head's").toBeGreaterThan(1);
+
+      await changed.locator(".ln").last().click();
+      await page.locator(".diff-scroll .composer").getByRole("textbox", { name: "Comment" }).fill("Why a string here?");
+      await page.locator(".diff-scroll .composer").getByRole("button", { name: "Comment now" }).click();
+      await expect.poll(async () => {
+        const comments = (await H.call("GET", `/api/prs/${pr.id}/comments`)).body as { body: string; line: number; side: string; commitSha: string; filePath: string }[];
+        const c = comments.find((x) => x.body === "Why a string here?");
+        return c && [c.filePath, c.line, c.side, c.commitSha];
+      }, { message: "the comment is saved on the line it was written under, at the head on screen" }).toEqual(["src/long.ts", 21, "RIGHT", headB]);
+    } finally {
+      releaseDiff();
+      for (const route of heldDetails) await route.continue().catch(() => {});
+    }
     expect(H.errors).toEqual([]);
   } finally {
     await H.close();
