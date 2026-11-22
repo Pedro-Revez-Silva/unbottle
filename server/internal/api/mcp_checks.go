@@ -13,17 +13,27 @@ import (
 )
 
 type reportCheckArgs struct {
-	Repo        string            `json:"repo" jsonschema:"Unbottle repository name"`
-	Commit      string            `json:"commit" jsonschema:"the full 40-character commit ID that was examined"`
-	Name        string            `json:"name" jsonschema:"stable key for this check, e.g. tests, gate, review/gpt, qa/login-flow"`
-	Status      string            `json:"status" jsonschema:"running, passed, failed, neutral or skipped"`
-	Summary     string            `json:"summary,omitempty" jsonschema:"one line"`
-	Details     string            `json:"details,omitempty" jsonschema:"Markdown, up to 64 KiB"`
-	URL         string            `json:"url,omitempty" jsonschema:"http(s) link to the full result"`
-	StartedAt   string            `json:"startedAt,omitempty" jsonschema:"RFC 3339; defaults to now for running"`
-	FinishedAt  string            `json:"finishedAt,omitempty" jsonschema:"RFC 3339; defaults to now for a finished status"`
-	Agent       string            `json:"agent,omitempty" jsonschema:"free-text label for the agent or tool that produced it, e.g. a model's name"`
-	Annotations []checkAnnotation `json:"annotations,omitempty" jsonschema:"findings at places in the code: path, startLine, endLine, side (left or right), level (notice, warning, failure), title, message"`
+	Repo        string               `json:"repo" jsonschema:"Unbottle repository name"`
+	Commit      string               `json:"commit" jsonschema:"the full 40-character commit ID that was examined"`
+	Name        string               `json:"name" jsonschema:"stable key for this check, e.g. tests, gate, review/gpt, qa/login-flow"`
+	Status      string               `json:"status" jsonschema:"running, passed, failed, neutral or skipped"`
+	Summary     string               `json:"summary,omitempty" jsonschema:"one line"`
+	Details     string               `json:"details,omitempty" jsonschema:"Markdown, up to 16 KiB"`
+	URL         string               `json:"url,omitempty" jsonschema:"http(s) link to the full result"`
+	StartedAt   string               `json:"startedAt,omitempty" jsonschema:"RFC 3339; defaults to now for running"`
+	FinishedAt  string               `json:"finishedAt,omitempty" jsonschema:"RFC 3339; defaults to now for a finished status"`
+	Agent       string               `json:"agent,omitempty" jsonschema:"free-text label for the agent or tool that produced it, e.g. a model's name"`
+	Annotations []mcpCheckAnnotation `json:"annotations,omitempty" jsonschema:"findings at places in the code"`
+}
+
+type mcpCheckAnnotation struct {
+	Path      string `json:"path" jsonschema:"repository-relative path"`
+	StartLine int    `json:"startLine" jsonschema:"first line, from 1"`
+	EndLine   int    `json:"endLine,omitempty" jsonschema:"last line; defaults to startLine"`
+	Side      string `json:"side,omitempty" jsonschema:"right (the new version, the default) or left (the old version)"`
+	Level     string `json:"level" jsonschema:"notice, warning or failure"`
+	Title     string `json:"title,omitempty" jsonschema:"one line"`
+	Message   string `json:"message" jsonschema:"the finding"`
 }
 
 type commitChecksArgs struct {
@@ -79,8 +89,12 @@ func (s *Server) addCheckMCPTools(srv *mcp.Server) {
 			"and findings at specific lines. Reporting the same name on the same commit again replaces the current result and keeps the earlier one in its history; " +
 			"report running when you start and the result when you finish. Needs write access.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in reportCheckArgs) (*mcp.CallToolResult, any, error) {
+		anns := make([]checkAnnotation, len(in.Annotations))
+		for i, a := range in.Annotations {
+			anns[i] = checkAnnotation(a)
+		}
 		body := checkIn{Commit: in.Commit, Name: in.Name, Status: in.Status, Summary: in.Summary, Details: in.Details, URL: in.URL,
-			StartedAt: in.StartedAt, FinishedAt: in.FinishedAt, Agent: in.Agent, Annotations: in.Annotations}
+			StartedAt: in.StartedAt, FinishedAt: in.FinishedAt, Agent: in.Agent, Annotations: anns}
 		return s.restTool(ctx, http.MethodPost, s.reportCheck, map[string]string{"repo": in.Repo}, nil, body)
 	})
 	mcp.AddTool(srv, &mcp.Tool{

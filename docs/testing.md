@@ -67,12 +67,17 @@ MCP, `running` then `passed`, a second report replacing the first with both in
 the history, every limit and the history kept per name; a hosted PR's status
 carrying the checks of the revision shown and not another's, with a range, a
 deleted line's side and a path outside the diff, a failing one not blocking the
-merge, and the earlier results marked after a new revision; a change's checks for its current head and the earlier
-one after a save; an authorization matrix over every route and tool (no grant,
+merge, and the earlier results marked after a new revision, and the agent context naming them earlier; a change's
+checks for its current head and the earlier one after a save, and its heads
+after a sync stopping at the commit it was created on; the annotations allowed
+per commit; an authorization matrix over every route and tool (no grant,
 read-only, writer, administrator, another workspace, a published-view member
 and an anonymous caller). `TestGitHubReviewFlow` checks that a GitHub-linked
-repository's status has both sources, each labelled.
-`cli/cmd/unbottle/check_test.go` reports from a change directory and lists. `web/unit/annotations.test.ts` places findings on
+repository's status has both sources, each labelled, with concurrent views
+under `-race`.
+`cli/cmd/unbottle/check_test.go` reports from a change directory and a folder
+below it, keeps every field in `-json`, and says when the directory is behind
+its change. `web/unit/annotations.test.ts` places findings on
 diff lines (an added line, a range, the old side, a renamed file, a path not in
 the diff), and `web/e2e/checks.spec.ts` checks the review page's checks pill,
 list and inline findings arriving live, a new revision marking them earlier and

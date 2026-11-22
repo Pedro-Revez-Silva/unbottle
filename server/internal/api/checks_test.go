@@ -149,6 +149,26 @@ func TestCheckReportReplaceHistoryAndLimits(t *testing.T) {
 	if code, body := f.report(f.dan, backwards); code != 400 || body["reason"] != "invalid_input" {
 		t.Errorf("end before start: %d %v", code, body)
 	}
+	if code, body := f.erin.raw("GET", "/api/repos/notes/checks/history?commit="+head+"&name="+long(checkMaxName+1), nil); code != 400 || body["reason"] != "invalid_input" {
+		t.Errorf("history of an invalid name: %d %v", code, body)
+	}
+	findings := func(name string, n int) map[string]any {
+		anns := make([]any, n)
+		for i := range anns {
+			anns[i] = map[string]any{"path": "src/app.go", "startLine": i + 1, "level": "notice", "message": "m"}
+		}
+		return map[string]any{"commit": head, "name": name, "status": "failed", "annotations": anns}
+	}
+	room := checkMaxCommitAnns - len(failed.Annotations)
+	for i := 0; room > 0; i++ {
+		n := min(room, checkMaxAnnotations)
+		f.mustReport(f.dan, findings(fmt.Sprintf("cap-%d", i), n))
+		room -= n
+	}
+	if code, body := f.report(f.dan, findings("cap-over", 1)); code != 409 || body["reason"] != "too_many_annotations" {
+		t.Fatalf("annotations per commit: %d %v", code, body)
+	}
+	f.mustReport(f.dan, findings("cap-0", checkMaxAnnotations))
 	for i := 0; i < checkMaxNames; i++ {
 		f.e.srv.DB.Exec(`INSERT INTO check_reports(repo_id, commit_sha, name, status) SELECT id, ?, ?, 'passed' FROM repos WHERE name='notes'`, head, fmt.Sprintf("bulk-%03d", i))
 	}
@@ -235,6 +255,10 @@ func TestChecksOnTheReviewPageFollowTheRevisionShown(t *testing.T) {
 	if st.Summary.Total != 0 {
 		t.Fatalf("earlier results counted as current: %+v", st.Summary)
 	}
+	if code, _, text := f.erin.get(fmt.Sprintf("/api/prs/%d/agent-context?format=markdown", id)); code != 200 || strings.Contains(text, "FAILED tests") ||
+		!strings.Contains(text, "earlier revision "+short(first)+" (1 revision(s) ago), not this one: failed tests") {
+		t.Fatalf("agent context must say the failure was on an earlier revision: %d\n%s", code, text)
+	}
 	f.mustReport(f.dan, checkBody(second, "tests", "passed"))
 	st = prStatus(t, f.erin, id)
 	if tests = hostedCheck(st, "tests"); tests == nil || tests.RevisionsAgo != 0 || tests.Conclusion != "success" || st.Summary.Passed != 1 {
@@ -281,6 +305,47 @@ func TestChangeChecksFollowTheHead(t *testing.T) {
 	if got.Head != ch.Head || len(got.Heads) != 2 || got.Heads[0].Commit != ch.Head || len(got.Heads[0].Checks) != 0 ||
 		got.Heads[1].Commit != first || got.Heads[1].Ago != 2 || got.Heads[1].Checks[0].Name != "tests" {
 		t.Fatalf("after saves the result is for an earlier head: %+v", got)
+	}
+}
+
+func TestCheckChangeHeadsStopAtTheChangesOwnBase(t *testing.T) {
+	f := newChangeFixture(t)
+	before := f.pushMain("before.txt", "1\n")
+	created := f.pushMain("created.txt", "2\n")
+	f.mustReport(f.dan, checkBody(before, "old", "failed"))
+	f.mustReport(f.dan, checkBody(created, "at-create", "passed"))
+	ch := f.create(f.dan, "Synced")
+	saved := f.mustSave(f.dan, ch.ID, ch.Head, put("a.txt", "a\n"))
+	f.mustReport(f.dan, checkBody(saved.Head, "tests", "failed"))
+	f.pushMain("later.txt", "3\n")
+	if code, body := f.sync(f.dan, ch.ID, saved.Head); code != 201 {
+		t.Fatalf("sync: %d %v", code, body)
+	}
+	synced := f.get(f.dan, ch.ID)
+	var got struct {
+		Head  string `json:"head"`
+		Heads []struct {
+			Commit string   `json:"commit"`
+			Ago    int      `json:"ago"`
+			Checks []checkT `json:"checks"`
+		} `json:"heads"`
+		View []gh.Check `json:"view"`
+	}
+	if code := f.erin.do("GET", f.base+"/"+ch.ID+"/checks", nil, &got); code != 200 {
+		t.Fatalf("change checks: %d", code)
+	}
+	var seen []string
+	for _, h := range got.Heads {
+		seen = append(seen, fmt.Sprintf("%.7s@%d", h.Commit, h.Ago))
+	}
+	want := []string{fmt.Sprintf("%.7s@0", synced.Head), fmt.Sprintf("%.7s@1", saved.Head), fmt.Sprintf("%.7s@2", created)}
+	if strings.Join(seen, " ") != strings.Join(want, " ") {
+		t.Fatalf("heads after a sync: %v, want %v (the target's history is not the change's)", seen, want)
+	}
+	for _, c := range got.View {
+		if c.Name == "old" {
+			t.Fatalf("a check on a commit before the change was created shows as one of its heads: %+v", c)
+		}
 	}
 }
 
@@ -344,6 +409,11 @@ func TestCheckAuthorizationMatrix(t *testing.T) {
 				t.Errorf("%s as %s: error=%v %s, want %q", tool.name, role.name, res.IsError, text, want)
 			}
 		}
+	}
+	res0 := callTool(t, mustSession(t, f.e.ts.URL, gina.token), "report_check", map[string]any{"repo": "notes", "commit": head, "name": "mcp/findings", "status": "failed",
+		"annotations": []map[string]any{{"path": "src/app.go", "startLine": 2, "level": "warning", "message": "only the required fields"}}})
+	if res0.IsError || !strings.Contains(resultText(res0), `"side":"right"`) || !strings.Contains(resultText(res0), `"endLine":2`) {
+		t.Fatalf("report_check with only the required annotation fields: %s", resultText(res0))
 	}
 	var mcpList map[string]any
 	res := callTool(t, mustSession(t, f.e.ts.URL, f.erin.token), "list_checks", map[string]any{"repo": "notes", "commit": head})

@@ -617,7 +617,7 @@ function ChangeDetail({ r, id }: { r: RepoInfo; id: string }) {
     queryFn: () => changesApi.change(r.name, id),
     retry: (n, e) => !(e instanceof ApiError && e.status < 500) && n < 1,
   });
-  const checks = useQuery({ queryKey: ["checks", "change", r.name, id], queryFn: () => changesApi.checks(r.name, id) });
+  const checks = useQuery({ queryKey: ["checks", "change", r.name, id, change.data?.head], queryFn: () => changesApi.checks(r.name, id), enabled: !!change.data });
   useLiveRefetch(
     () => Promise.all([change.refetch({ cancelRefetch: false }), checks.refetch({ cancelRefetch: false })]),
     { poll: CHANGE_POLL, gap: CHANGE_GAP },
@@ -691,7 +691,7 @@ function ChangeDetail({ r, id }: { r: RepoInfo; id: string }) {
       {open && ch.status && <Overlaps r={r} ch={ch} />}
       <section className="ch-section" aria-labelledby="ch-checks">
         <h3 id="ch-checks">Checks</h3>
-        {checks.data ? <ChecksList checks={checks.data.view} unit="head" /> : checks.error ? <p className="warn small">Checks couldn't be loaded.</p> : <span className="spinner" aria-label="Loading checks" />}
+        {checks.data && checks.data.head === ch.head ? <ChecksList checks={checks.data.view} unit="head" /> : checks.error ? <p className="warn small">Checks couldn't be loaded.</p> : <span className="spinner" aria-label="Loading checks" />}
       </section>
       <ChangeDiff
         r={r}

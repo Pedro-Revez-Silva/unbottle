@@ -30,9 +30,9 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const wt = useQuery({ queryKey: ["walkthrough", id, head, rangeKey], queryFn: () => api.walkthrough(id, range), enabled: !!head });
   const comments = useQuery({ queryKey: ["comments", id], queryFn: () => api.comments(id) });
   const media = useQuery({ queryKey: ["media", id], queryFn: () => api.media(id) });
-  const status = useQuery({ queryKey: ["status", id], queryFn: () => api.status(id), enabled: !!head });
+  const status = useQuery({ queryKey: ["status", id, head], queryFn: () => api.status(id), enabled: !!head });
   const proposals = useQuery({ queryKey: ["proposals", id], queryFn: () => api.proposals(id) });
-  const annotations = useMemo(() => (status.data?.checks ?? []).flatMap((c) => c.annotations ?? []), [status.data]);
+  const annotations = useMemo(() => (status.data && status.data.headSha === head ? status.data.checks.flatMap((c) => c.annotations ?? []) : []), [status.data, head]);
   const { lines, request } = useHunkLines(id, range, `${head}:${rangeKey}`);
 
   const [focus, setFocus] = useState<Focus | null>(null);

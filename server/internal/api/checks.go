@@ -19,12 +19,13 @@ import (
 const (
 	checkMaxName        = 100
 	checkMaxSummary     = 300
-	checkMaxDetails     = 64 << 10
+	checkMaxDetails     = 16 << 10
 	checkMaxURL         = 2048
 	checkMaxAgent       = 100
 	checkMaxAnnotations = 100
 	checkMaxTitle       = 200
 	checkMaxMessage     = 4096
+	checkMaxCommitAnns  = 1000
 	checkKeep           = 20
 	checkMaxNames       = 200
 	checkMaxBody        = 1 << 20
@@ -53,19 +54,20 @@ type checkReporter struct {
 }
 
 type checkReport struct {
-	ID          int64             `json:"id"`
-	Commit      string            `json:"commit"`
-	Name        string            `json:"name"`
-	Status      string            `json:"status"`
-	Summary     string            `json:"summary"`
-	Details     string            `json:"details"`
-	URL         string            `json:"url"`
-	StartedAt   string            `json:"startedAt"`
-	FinishedAt  string            `json:"finishedAt"`
-	Reporter    checkReporter     `json:"reporter"`
-	Agent       string            `json:"agent"`
-	Annotations []checkAnnotation `json:"annotations"`
-	ReportedAt  string            `json:"reportedAt"`
+	ID              int64             `json:"id"`
+	Commit          string            `json:"commit"`
+	Name            string            `json:"name"`
+	Status          string            `json:"status"`
+	Summary         string            `json:"summary"`
+	Details         string            `json:"details"`
+	URL             string            `json:"url"`
+	StartedAt       string            `json:"startedAt"`
+	FinishedAt      string            `json:"finishedAt"`
+	Reporter        checkReporter     `json:"reporter"`
+	Agent           string            `json:"agent"`
+	Annotations     []checkAnnotation `json:"annotations"`
+	AnnotationCount int               `json:"annotationCount"`
+	ReportedAt      string            `json:"reportedAt"`
 }
 
 type checkIn struct {
@@ -245,6 +247,11 @@ func (s *Server) reportCheck(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer tx.Rollback()
+	if repo.Native && repo.Authority == "local" {
+		if _, err := s.stillWriter(ctx, tx, repo, permWrite); err != nil {
+			return withReason(err)
+		}
+	}
 	var names, existing int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT name), COUNT(*) FILTER (WHERE name=?) FROM check_reports WHERE repo_id=? AND commit_sha=?`,
 		in.Name, repo.ID, in.Commit).Scan(&names, &existing); err != nil {
@@ -252,6 +259,16 @@ func (s *Server) reportCheck(w http.ResponseWriter, r *http.Request) error {
 	}
 	if existing == 0 && names >= checkMaxNames {
 		return errReason(409, "too_many_checks", map[string]any{"limit": checkMaxNames}, "%s already has %d check names", in.Commit, checkMaxNames)
+	}
+	var others int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(json_array_length(c.annotations)), 0) FROM check_reports c WHERE c.repo_id=? AND c.commit_sha=? AND c.name<>?
+		AND c.id=(SELECT MAX(id) FROM check_reports x WHERE x.repo_id=c.repo_id AND x.commit_sha=c.commit_sha AND x.name=c.name)`,
+		repo.ID, in.Commit, in.Name).Scan(&others); err != nil {
+		return err
+	}
+	if others+len(in.Annotations) > checkMaxCommitAnns {
+		return errReason(409, "too_many_annotations", map[string]any{"limit": checkMaxCommitAnns},
+			"the current checks on %.12s would have more than %d annotations together", in.Commit, checkMaxCommitAnns)
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO check_reports(repo_id, commit_sha, name, status, summary, details, url, started_at, finished_at, reporter_id, agent, annotations)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, repo.ID, in.Commit, in.Name, in.Status, in.Summary, in.Details, in.URL, in.StartedAt, in.FinishedAt,
@@ -265,25 +282,27 @@ func (s *Server) reportCheck(w http.ResponseWriter, r *http.Request) error {
 		repo.ID, in.Commit, in.Name, repo.ID, in.Commit, in.Name, checkKeep); err != nil {
 		return err
 	}
+	out, err := checkByID(ctx, tx, id)
+	if err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	s.Events.Publish(Event{Type: "checks", Tenant: repo.TenantID, Repo: repo.ID})
-	out, err := s.checkByID(ctx, id)
-	if err != nil {
-		return err
-	}
 	return writeJSON(w, http.StatusCreated, out)
 }
 
 const checkColumns = `c.id, c.commit_sha, c.name, c.status, c.summary, c.details, c.url, c.started_at, c.finished_at, c.reporter_id,
-	COALESCE(NULLIF(u.name,''), u.login, ''), c.agent, c.annotations, c.created_at`
+	COALESCE(NULLIF(u.name,''), u.login, ''), c.agent, c.annotations, c.created_at, json_array_length(c.annotations)`
+
+var checkColumnsLight = strings.Replace(checkColumns, "c.annotations,", "'[]',", 1)
 
 func scanCheck(sc interface{ Scan(...any) error }) (checkReport, error) {
 	var c checkReport
 	var anns string
 	err := sc.Scan(&c.ID, &c.Commit, &c.Name, &c.Status, &c.Summary, &c.Details, &c.URL, &c.StartedAt, &c.FinishedAt, &c.Reporter.ID,
-		&c.Reporter.Name, &c.Agent, &anns, &c.ReportedAt)
+		&c.Reporter.Name, &c.Agent, &anns, &c.ReportedAt, &c.AnnotationCount)
 	if err != nil {
 		return c, err
 	}
@@ -297,12 +316,16 @@ func scanCheck(sc interface{ Scan(...any) error }) (checkReport, error) {
 	return c, nil
 }
 
-func (s *Server) checkByID(ctx context.Context, id int64) (checkReport, error) {
-	return scanCheck(s.DB.QueryRowContext(ctx, `SELECT `+checkColumns+` FROM check_reports c LEFT JOIN users u ON u.id=c.reporter_id WHERE c.id=?`, id))
+func checkByID(ctx context.Context, q execer, id int64) (checkReport, error) {
+	return scanCheck(q.QueryRowContext(ctx, `SELECT `+checkColumns+` FROM check_reports c LEFT JOIN users u ON u.id=c.reporter_id WHERE c.id=?`, id))
 }
 
-func (s *Server) latestChecks(ctx context.Context, repoID int64, commit string) ([]checkReport, bool, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+checkColumns+` FROM check_reports c LEFT JOIN users u ON u.id=c.reporter_id
+func (s *Server) latestChecks(ctx context.Context, repoID int64, commit string, full bool) ([]checkReport, bool, error) {
+	cols := checkColumnsLight
+	if full {
+		cols = checkColumns
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+cols+` FROM check_reports c LEFT JOIN users u ON u.id=c.reporter_id
 		WHERE c.repo_id=? AND c.commit_sha=? AND c.id=(SELECT MAX(id) FROM check_reports x WHERE x.repo_id=c.repo_id AND x.commit_sha=c.commit_sha AND x.name=c.name)
 		ORDER BY c.name LIMIT ?`, repoID, commit, checkMaxNames+1)
 	if err != nil {
@@ -341,7 +364,7 @@ func (s *Server) listCommitChecks(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
-	checks, truncated, err := s.latestChecks(r.Context(), repo.ID, commit)
+	checks, truncated, err := s.latestChecks(r.Context(), repo.ID, commit, true)
 	if err != nil {
 		return err
 	}
@@ -358,6 +381,9 @@ func (s *Server) getCheckHistory(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	name := r.URL.Query().Get("name")
+	if len(name) == 0 || len(name) > checkMaxName || !checkNameRE.MatchString(name) {
+		return checkInvalid("name", "name must be 1 to %d characters of letters, digits and . _ : / -, starting with a letter or digit", checkMaxName)
+	}
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT `+checkColumns+` FROM check_reports c LEFT JOIN users u ON u.id=c.reporter_id
 		WHERE c.repo_id=? AND c.commit_sha=? AND c.name=? ORDER BY c.id DESC LIMIT ?`, repo.ID, commit, name, checkKeep)
 	if err != nil {
@@ -391,7 +417,7 @@ type checkSet struct {
 func (s *Server) checkSets(ctx context.Context, repoID int64, commits []string) ([]checkSet, error) {
 	out := []checkSet{}
 	for i, c := range commits {
-		checks, _, err := s.latestChecks(ctx, repoID, c)
+		checks, _, err := s.latestChecks(ctx, repoID, c, i == 0)
 		if err != nil {
 			return nil, err
 		}
@@ -413,7 +439,7 @@ func (s *Server) prRevisionsNewestFirst(ctx context.Context, p PR) ([]string, er
 	if p.HeadSHA != "" {
 		out = append(out, p.HeadSHA)
 	}
-	for rows.Next() {
+	for len(out) < checkMaxHeads && rows.Next() {
 		var sha string
 		if err := rows.Scan(&sha); err != nil {
 			return nil, err
@@ -442,17 +468,23 @@ func (s *Server) listPRChecks(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) changeHeadsNewestFirst(ctx context.Context, st *changes.Store, ch changeRow) ([]string, error) {
-	out := []string{ch.Head}
-	cur := ch.Head
-	for len(out) < checkMaxHeads && cur != ch.Base {
+	out := []string{}
+	for cur := ch.Head; cur != "" && len(out) < checkMaxHeads; {
+		out = append(out, cur)
+		shared, err := st.MainHas(ctx, cur)
+		if err != nil {
+			return nil, err
+		}
+		if shared {
+			break
+		}
 		parent, err := st.FirstParent(ctx, cur)
-		if errors.Is(err, changes.ErrNotFound) || parent == "" || parent == ch.Base {
+		if errors.Is(err, changes.ErrNotFound) {
 			break
 		}
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, parent)
 		cur = parent
 	}
 	return out, nil
@@ -488,7 +520,7 @@ func checkToGH(c checkReport, ago int) gh.Check {
 		g.Status, g.Conclusion = "completed", c.Status
 	}
 	if ago > 0 {
-		g.AnnotationCount = len(c.Annotations)
+		g.AnnotationCount = c.AnnotationCount
 		return g
 	}
 	for _, a := range c.Annotations {
@@ -522,4 +554,16 @@ func (s *Server) prHostedChecks(ctx context.Context, p PR, repo Repo) ([]gh.Chec
 		return nil, err
 	}
 	return checksForView(sets), nil
+}
+
+func checkWord(c gh.Check) string {
+	switch {
+	case c.Status != "completed":
+		return "running"
+	case c.Conclusion == "success":
+		return "passed"
+	case c.Conclusion == "failure":
+		return "failed"
+	}
+	return c.Conclusion
 }

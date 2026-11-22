@@ -18,7 +18,6 @@ export function annotationsAt(index: AnnotationIndex, file: { path: string; oldP
   if (l.n && l.k !== "-") found.push(...(index.get(key("right", file.path, l.n)) ?? []));
   if (l.o && l.k !== "+") {
     found.push(...(index.get(key("left", file.oldPath ?? file.path, l.o)) ?? []));
-    if (file.oldPath && file.oldPath !== file.path) found.push(...(index.get(key("left", file.path, l.o)) ?? []));
   }
   return found.length ? found : undefined;
 }

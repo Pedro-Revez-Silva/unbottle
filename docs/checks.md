@@ -57,10 +57,13 @@ it was reported on.
   not drawn in the diff, since the lines may have moved; the list says how many
   there were.
 - **Change page.** The same, for the change's current head and its earlier
-  heads (each save is a head).
+  heads: each save and each sync is a head, back to the target commit the
+  change was created on. The target branch's own history is not.
 - When a name has a result on the current revision or head, the earlier results
   of that name are not repeated on the page; they stay available from the
   per-revision and per-head routes.
+- A PR's revisions are counted by when each head was first seen. A head pushed
+  again later keeps its first place.
 - A check for any other commit is stored and can be read by commit.
 
 A report is accepted for a commit the repository's store has, a commit of one
@@ -86,18 +89,20 @@ who can see the repository; open review and change pages refetch their checks.
 |---|---|
 | `name` | 1 to 100 characters of letters, digits and `. _ : / -`, starting with a letter or digit |
 | `summary`, `agent` | one line, at most 300 and 100 bytes |
-| `details` | at most 64 KiB of UTF-8 |
+| `details` | at most 16 KiB of UTF-8 |
 | `url` | at most 2048 bytes |
 | annotations per report | 100 |
+| annotations per commit | 1,000 across the current report of every name; a report past that answers `409 too_many_annotations` |
 | annotation `title` | one line, at most 200 bytes |
 | annotation `message` | 1 to 4096 bytes |
 | request body | 1 MiB; unknown fields are refused |
 | reports kept per commit and name | the newest 20; older ones are deleted |
 | names per commit | 200; a report of a new name past that answers `409 too_many_checks` |
-| heads walked back for a change | 100 |
+| revisions or heads listed for a PR or a change | 100 |
 
 An invalid field answers `400 invalid_input` with the field in `field` (for
-example `annotations[1].endLine`). Reads apply the same bounds.
+example `annotations[1].endLine`). Reads apply the same bounds, including the
+name rules for a history read.
 
 ## REST
 
@@ -135,9 +140,10 @@ answers `201` with the report as stored (defaults filled in).
 
 A set is `{"commit", "current", "ago", "checks"}`: the current revision or head
 first (`current: true`, `ago: 0`, present even with no checks), then earlier
-ones that have checks, newest first, `ago` counting revisions or heads back. A
-change's `view` is what its page shows: one check per name, the newest across
-the sets, in the shape below.
+ones that have checks, newest first, `ago` counting revisions or heads back.
+Every report has `annotationCount`; reports in an earlier set carry an empty
+`annotations` list (read them by commit). A change's `view` is what its page
+shows: one check per name, the newest across the sets, in the shape below.
 
 ### On the review page
 
@@ -147,8 +153,12 @@ there is one code path for both. Each entry has `source` (`github` or
 `unbottle`). Unbottle entries also have `commitSha`, `reporter`, `agent` and
 `details`, and an earlier one has `revisionsAgo` and `annotationCount` instead
 of `annotations`. The status's `checkSummary` counts only current checks, and
-only GitHub's failing checks block a merge. For a GitHub-linked repository the
-page shows both sources together and labels each row GitHub or Unbottle.
+only GitHub's failing checks block a merge. For a PR on GitHub the page shows
+both sources together and labels each row GitHub or Unbottle.
+
+The PR's agent context (`get_pr_context`, `unbottle pr context`) lists results
+for earlier revisions as earlier, with their revision, never as failures of the
+current one.
 
 ## MCP tools
 
@@ -177,17 +187,20 @@ unbottle check list -pr 12
 `-details` takes the Markdown inline instead of `-details-file`. Add `-json` for
 the server's answer.
 
-Inside a [change directory](changes.md#working-from-a-directory) (or with
-`-dir D`), the server, repository and commit default to that directory's change
-and the head it reflects, so an agent working there reports with just a name
-and a status:
+Inside a [change directory](changes.md#working-from-a-directory) or any folder
+below it (or with `-dir D`), the server, repository and commit default to that
+directory's change and the head it reflects, so an agent working there reports
+with just a name and a status. A `-repo` naming another repository ignores the
+directory.
 
 ```sh
 unbottle check report -name tests -status passed -summary "14 tests passed"
 unbottle check list
 ```
 
-`check list` in a change directory lists the change's checks per head.
+`check list` in a change directory lists the change's checks per head, and says
+so when the directory reflects an older head than the change's current one
+(`-json` adds `directoryHead`). `-json` prints the server's answer unchanged.
 
 ## Web
 
@@ -199,6 +212,8 @@ unbottle check list
   diff at their lines: the last line of a range, the old side for `left`, the
   old path of a renamed file for `left`. A finding on a path the diff does not
   contain stays in the list and is not drawn.
+  In a comparison since an earlier push the findings are listed, not drawn, as
+  GitHub's are.
 - **Change page.** A Checks section with the same list, for heads, and the
   current head's findings in the change's diff.
 - Both update live when a check is reported.

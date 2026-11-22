@@ -164,8 +164,14 @@ plain("review page of a hosted repository: checks arrive live, findings sit at t
     await expect(pill).not.toContainText("earlier");
     expect(await kept(page)).toBe("kept");
 
+    expect((await H.report({ commit: next, name: "review", status: "neutral", summary: "One note on a removed line",
+      annotations: [{ path: "src/app.ts", startLine: 1, side: "left", level: "notice", title: "Removed", message: "The old version constant is gone" }] })).status).toBe(201);
+    const removed = page.locator(".annotation.level-notice");
+    await expect(removed).toContainText("Removed: The old version constant is gone");
+    expect(await lineAbove(removed), "a left-side finding sits under the deleted line").toContain("export const version = 1;");
+
     const perRevision = await H.call("GET", `/api/prs/${pr.id}/checks`);
-    expect(perRevision.body.revisions.map((r: any) => [r.commit, r.current, r.ago, r.checks.map((c: any) => c.status)])).toEqual([[next, true, 0, ["passed"]], [head, false, 1, ["failed"]]]);
+    expect(perRevision.body.revisions.map((r: any) => [r.commit, r.current, r.ago, r.checks.map((c: any) => c.status)])).toEqual([[next, true, 0, ["neutral", "passed"]], [head, false, 1, ["failed"]]]);
     expect(H.errors).toEqual([]);
   } finally {
     await H.close();

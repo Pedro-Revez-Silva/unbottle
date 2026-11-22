@@ -11,6 +11,7 @@ describe("annotations in the diff", () => {
     ann({ path: "a.go", startLine: 2, endLine: 2, side: "left", message: "deleted line" }),
     ann({ path: "new.go", startLine: 1, endLine: 1, message: "renamed, new side" }),
     ann({ path: "old.go", startLine: 5, endLine: 5, side: "left", message: "renamed, old side" }),
+    ann({ path: "new.go", startLine: 7, endLine: 7, side: "left", message: "old side under the new name" }),
     ann({ path: "elsewhere.go", startLine: 1, endLine: 1, message: "not in the diff" }),
   ];
   const index = indexAnnotations(anns);
@@ -32,6 +33,7 @@ describe("annotations in the diff", () => {
     const f = { path: "new.go", oldPath: "old.go" };
     expect(at(f, "+", undefined, 1)).toEqual(["renamed, new side"]);
     expect(at(f, "-", 5, undefined)).toEqual(["renamed, old side"]);
+    expect(at(f, "-", 7, undefined), "the old side of a renamed file only had the old path").toBeUndefined();
   });
   test("a path the diff doesn't contain is never drawn", () => {
     for (const k of [" ", "+", "-"] as const) expect(at({ path: "a.go" }, k, 1, 1)).toBeUndefined();

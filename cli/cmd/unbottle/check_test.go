@@ -52,6 +52,35 @@ func TestCheckCLIReportsFromAChangeDirectoryAndLists(t *testing.T) {
 		len(perHead.Heads[0].Checks[0].Annotations) != 1 {
 		t.Fatalf("check list in a change directory: %s", raw)
 	}
+	sub := e.cmd(e.server)
+	sub.Args = []string{e.cli, "check", "report", "-repo", e.repo, "-name", "lint", "-status", "failed", "-annotations", anns, "-json"}
+	sub.Dir = filepath.Join(dir, "src")
+	out.Reset()
+	sub.Stdout, sub.Stderr = &out, &out
+	if err := sub.Run(); err != nil {
+		t.Fatalf("report from a subdirectory with the matching -repo: %v\n%s", err, out.String())
+	}
+	var lint map[string]any
+	json.Unmarshal(out.Bytes(), &lint)
+	first, _ := lint["annotations"].([]any)
+	if lint["commit"] != head || len(first) != 1 || first[0].(map[string]any)["side"] != "right" || lint["finishedAt"] == "" || lint["annotationCount"] == nil {
+		t.Fatalf("a subdirectory finds its change directory, and -json keeps every field the server answers: %s", out.String())
+	}
+
+	other := filepath.Join(e.scratch, "other")
+	e.must("checkout", e.repo, id, other)
+	writeTestFile(t, filepath.Join(other, "src/more.go"), "package app\n")
+	e.must("save", other)
+	moved := e.change(id).Head
+	behind := e.cmd(e.server)
+	behind.Args = []string{e.cli, "check", "list"}
+	behind.Dir = dir
+	out.Reset()
+	behind.Stdout, behind.Stderr = &out, &out
+	if err := behind.Run(); err != nil || !strings.Contains(out.String(), "this directory reflects "+short(head)+"; the change is now at "+short(moved)) {
+		t.Fatalf("check list in a directory behind its change says which head it reflects: %v\n%s", err, out.String())
+	}
+
 	human := e.runCheck("list", "-repo", e.repo, "-commit", head)
 	if !strings.Contains(human, "failed") || !strings.Contains(human, "tests") || !strings.Contains(human, "1 failing") {
 		t.Fatalf("check list by commit:\n%s", human)

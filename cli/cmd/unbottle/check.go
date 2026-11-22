@@ -25,10 +25,11 @@ that directory's change and the head it reflects.
 `
 
 type checkTarget struct {
-	api    *chAPI
-	repo   string
-	commit string
-	change string
+	api     *chAPI
+	repo    string
+	commit  string
+	change  string
+	dirHead string
 }
 
 func checkMain(args []string) error {
@@ -48,14 +49,28 @@ func checkMain(args []string) error {
 	return fmt.Errorf("unknown command %q", args[0])
 }
 
+func enclosingChangeDir() string {
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	for dir := wd; ; {
+		if fi, err := os.Lstat(filepath.Join(dir, chMetaDir)); err == nil && fi.IsDir() {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
 func resolveCheckTarget(dir, repo, commit string) (*checkTarget, error) {
 	t := &checkTarget{repo: repo, commit: commit}
-	if dir == "" && repo == "" {
-		if wd, err := os.Getwd(); err == nil {
-			if _, err := os.Lstat(filepath.Join(wd, chMetaDir)); err == nil {
-				dir = wd
-			}
-		}
+	explicit := dir != ""
+	if !explicit {
+		dir = enclosingChangeDir()
 	}
 	if dir != "" {
 		d, err := openDir(dir)
@@ -63,15 +78,16 @@ func resolveCheckTarget(dir, repo, commit string) (*checkTarget, error) {
 			return nil, err
 		}
 		defer d.Close()
-		t.api = newAPI(d.St.Server)
-		if t.repo == "" {
+		if explicit || t.repo == "" || t.repo == d.St.Repo {
+			t.api = newAPI(d.St.Server)
 			t.repo = d.St.Repo
+			if t.commit == "" {
+				t.commit = d.St.Head
+			}
+			t.dirHead = d.St.Head
+			t.change = d.St.Change
+			return t, nil
 		}
-		if t.commit == "" {
-			t.commit = d.St.Head
-		}
-		t.change = d.St.Change
-		return t, nil
 	}
 	if t.repo == "" {
 		return nil, chFail("usage", nil, "name the repository with -repo (or run inside a change directory)")
@@ -162,11 +178,15 @@ func checkReportCmd(ctx context.Context, args []string) error {
 		}
 		body["annotations"] = anns
 	}
-	var out checkOut
-	if err := t.api.call(ctx, "POST", t.path(""), body, &out); err != nil {
+	var raw json.RawMessage
+	if err := t.api.call(ctx, "POST", t.path(""), body, &raw); err != nil {
 		return err
 	}
-	return emit(out, func(w io.Writer) {
+	var out checkOut
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return err
+	}
+	return emit(raw, func(w io.Writer) {
 		fmt.Fprintf(w, "reported %s on %s: %s\n", out.Name, short(out.Commit), out.Status)
 		for _, a := range out.Annotations {
 			fmt.Fprintf(w, "  %s %s:%d %s\n", a.Level, a.Path, a.StartLine, firstOf(a.Title, a.Message))
@@ -208,41 +228,63 @@ func checkListCmd(ctx context.Context, args []string) error {
 	}
 	if *pr > 0 {
 		api := newAPI(base)
+		var raw json.RawMessage
+		if err := api.call(ctx, "GET", fmt.Sprintf("/api/prs/%d/checks", *pr), nil, &raw); err != nil {
+			return err
+		}
 		var out struct {
 			HeadSHA   string        `json:"headSha"`
 			Revisions []checkSetOut `json:"revisions"`
 		}
-		if err := api.call(ctx, "GET", fmt.Sprintf("/api/prs/%d/checks", *pr), nil, &out); err != nil {
+		if err := json.Unmarshal(raw, &out); err != nil {
 			return err
 		}
-		return emit(out, func(w io.Writer) { printSets(w, out.Revisions, "revision") })
+		return emit(raw, func(w io.Writer) { printSets(w, out.Revisions, "revision") })
 	}
 	t, err := resolveCheckTarget(*dir, *repo, *commit)
 	if err != nil {
 		return err
 	}
 	if *commit == "" && t.change != "" {
+		var raw json.RawMessage
+		if err := t.api.call(ctx, "GET", "/api/repos/"+url.PathEscape(t.repo)+"/changes/"+url.PathEscape(t.change)+"/checks", nil, &raw); err != nil {
+			return err
+		}
 		var out struct {
 			Head  string        `json:"head"`
 			Heads []checkSetOut `json:"heads"`
 		}
-		if err := t.api.call(ctx, "GET", "/api/repos/"+url.PathEscape(t.repo)+"/changes/"+url.PathEscape(t.change)+"/checks", nil, &out); err != nil {
+		if err := json.Unmarshal(raw, &out); err != nil {
 			return err
 		}
-		return emit(out, func(w io.Writer) { printSets(w, out.Heads, "head") })
+		var withDir map[string]any
+		if err := json.Unmarshal(raw, &withDir); err != nil {
+			return err
+		}
+		withDir["directoryHead"] = t.dirHead
+		return emit(withDir, func(w io.Writer) {
+			if out.Head != t.dirHead {
+				fmt.Fprintf(w, "this directory reflects %s; the change is now at %s (run unbottle change sync to bring it up to date)\n", short(t.dirHead), short(out.Head))
+			}
+			printSets(w, out.Heads, "head")
+		})
 	}
 	if t.commit == "" {
 		return chFail("usage", nil, "name the commit with -commit, a PR with -pr, or run inside a change directory")
+	}
+	var raw json.RawMessage
+	if err := t.api.call(ctx, "GET", t.path("?commit="+url.QueryEscape(t.commit)), nil, &raw); err != nil {
+		return err
 	}
 	var out struct {
 		Commit    string     `json:"commit"`
 		Checks    []checkOut `json:"checks"`
 		Truncated bool       `json:"truncated"`
 	}
-	if err := t.api.call(ctx, "GET", t.path("?commit="+url.QueryEscape(t.commit)), nil, &out); err != nil {
+	if err := json.Unmarshal(raw, &out); err != nil {
 		return err
 	}
-	return emit(out, func(w io.Writer) {
+	return emit(raw, func(w io.Writer) {
 		printSets(w, []checkSetOut{{Commit: out.Commit, Current: true, Checks: out.Checks}}, "commit")
 	})
 }

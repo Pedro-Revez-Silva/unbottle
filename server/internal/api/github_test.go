@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -211,6 +212,16 @@ func TestGitHubReviewFlow(t *testing.T) {
 		"annotations": []map[string]any{{"path": "a.go", "startLine": 3, "level": "warning", "message": "x is unused"}}}, nil); code != 201 {
 		t.Fatalf("report a hosted check on a GitHub-linked repository: %d", code)
 	}
+	var views sync.WaitGroup
+	for range 4 {
+		views.Add(1)
+		go func() {
+			defer views.Done()
+			var each Status
+			author.do("GET", base+"/status", nil, &each)
+		}()
+	}
+	views.Wait()
 	author.do("GET", base+"/status", nil, &st)
 	sources := map[string][]string{}
 	for _, c := range st.Checks {

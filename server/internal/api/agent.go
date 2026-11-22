@@ -112,6 +112,10 @@ func (s *Server) agentMarkdown(ctx context.Context, p PR, repo Repo, from, to st
 		fmt.Fprintf(&b, "- Checks: %d passed, %d failed, %d pending\n", st.Summary.Passed, st.Summary.Failed, st.Summary.Pending)
 	}
 	for _, c := range st.Checks {
+		if c.RevisionsAgo > 0 {
+			fmt.Fprintf(&b, "  - earlier revision %s (%d revision(s) ago), not this one: %s %s: %s\n", short(c.CommitSHA), c.RevisionsAgo, checkWord(c), c.Name, c.Summary)
+			continue
+		}
 		if c.Status == "completed" && c.Conclusion != "success" && c.Conclusion != "neutral" && c.Conclusion != "skipped" {
 			fmt.Fprintf(&b, "  - FAILED %s: %s %s\n", c.Name, c.Summary, c.URL)
 			for _, a := range c.Annotations {

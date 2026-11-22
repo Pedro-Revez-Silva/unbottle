@@ -76,10 +76,10 @@ function CheckRow({ c, mixed, unit }: { c: Check; mixed: boolean; unit: string }
   );
 }
 
-export function ChecksList({ checks, unit }: { checks: Check[]; unit: "revision" | "head" }) {
+export function ChecksList({ checks, unit, labelled = false }: { checks: Check[]; unit: "revision" | "head"; labelled?: boolean }) {
   const current = checks.filter((c) => !c.revisionsAgo).sort((a, b) => rank(a) - rank(b));
   const earlier = checks.filter((c) => !!c.revisionsAgo);
-  const mixed = new Set(checks.map((c) => c.source ?? "github")).size > 1;
+  const mixed = labelled || new Set(checks.map((c) => c.source ?? "github")).size > 1;
   return (
     <div className="checks-list">
       {current.map((c, i) => (

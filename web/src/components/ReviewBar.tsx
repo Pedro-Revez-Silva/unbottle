@@ -27,7 +27,7 @@ export function ReviewBar({ pr, me, comments, canMerge, shown }: ReviewBarProps)
     verdictRevision.start();
   };
   const pending = comments.filter((c) => c.pending && owns(me, c.authorId)).length;
-  const st = status.data;
+  const st = status.data?.headSha === pr.headSha ? status.data : undefined;
   const ref = useRef<HTMLDivElement>(null);
   const triggers = useRef<Partial<Record<Pop, HTMLButtonElement | null>>>({});
   // Escape and finishing close the popover and return focus to the button that opened it;
@@ -71,7 +71,7 @@ export function ReviewBar({ pr, me, comments, canMerge, shown }: ReviewBarProps)
             {st.checkSummary.pending > 0 && ` · ${st.checkSummary.pending} running`}
             {earlierCount(st) > 0 && ` · ${earlierCount(st)} earlier`}
           </button>
-          {open === "checks" && <ChecksPopover checks={st.checks} error={st.checksError} />}
+          {open === "checks" && <ChecksPopover checks={st.checks} error={st.checksError} labelled={pr.githubNumber > 0 || !!pr.githubUrl} />}
         </span>
       )}
       {st && st.unresolved > 0 && <span className="muted small">{st.unresolved} unresolved</span>}
@@ -154,13 +154,13 @@ function checkIcon(st: Status) {
   return st.checkSummary.failed ? "✕" : st.checkSummary.pending ? "◌" : st.checkSummary.total ? "✓" : "○";
 }
 
-function ChecksPopover({ checks, error }: { checks: Check[]; error?: string }) {
+function ChecksPopover({ checks, error, labelled }: { checks: Check[]; error?: string; labelled: boolean }) {
   const pop = useRef<HTMLDivElement>(null);
   useKeepOnScreen(pop);
   return (
     <div ref={pop} className="popover checks-pop" id="checks-popover" role="dialog" aria-label="Checks">
       {error && <p className="warn small">{error}</p>}
-      <ChecksList checks={checks} unit="revision" />
+      <ChecksList checks={checks} unit="revision" labelled={labelled} />
     </div>
   );
 }

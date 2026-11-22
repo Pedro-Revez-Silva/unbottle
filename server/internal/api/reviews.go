@@ -376,7 +376,7 @@ func (s *Server) status(ctx context.Context, p PR, repo Repo) (Status, error) {
 					s.ghFailed(err)
 				}
 			} else if cs != nil {
-				st.Checks = cs
+				st.Checks = append([]gh.Check(nil), cs...)
 			}
 			if p.GitHubNumber > 0 && p.State == "open" {
 				if mi, err := s.ghc(gctx, repo).MergeInfo(gctx, repo.GitHubOwner, repo.GitHubRepo, p.GitHubNumber); err == nil {
