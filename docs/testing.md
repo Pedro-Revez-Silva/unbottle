@@ -28,6 +28,25 @@ paging shared paths through ties and long names, the path lookups) and the
 change diff (added, modified, deleted and renamed files, limits, the head pin).
 `server/cmd/unbottle-changes-load` measures a running server.
 
+`web/e2e/changes.spec.ts` drives the Changes tab against the real server with
+`UNBOTTLE_CHANGES=on`, creating changes through the API: each state in words,
+overlaps on both rows and by file, the target picker and filters; By file
+reaching every shared path past its first page, through ties and long names; a
+create, save, land and abandon appearing without a reload, refreshes spaced
+even under a burst of events, and no request while the tab is hidden, including
+after a refresh that started visible and finished hidden (list, By file, exact
+path); the
+change page's sentence for each state, Markdown description, diff of added,
+modified and deleted files, overlaps, landed commit and its place in the diff
+kept across saves; Land moving the branch (checked with `git ls-remote`), a
+refused land leaving it alone, a newer save refusing a land of the version on
+screen, a version whose diff can't be shown landing only after acknowledgement,
+Abandon; readers, members without a grant and the feature turned off; 1,000
+open changes (`UNBOTTLE_CHANGES_SCALE` changes the number) within a time budget
+and with a bounded DOM; and phone width with long paths, titles and branch
+names. `web/unit/changes-live.test.ts` checks the refresh spacing and how live
+updates are coalesced and paused.
+
 Managed-directory tests exercise checkout, add/edit/delete/mode sync, ignored
 files, pending requests after a lost response, pull/restart, symlink refusal,
 historical restore and watch. Browser tests in `web/e2e/lab*.spec.ts` cover editing,

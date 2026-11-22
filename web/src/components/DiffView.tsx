@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { forwardRef, memo, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
+import { forwardRef, memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, owns, type Annotation, type Comment, type DiffManifest, type FileDiff, type Hunk, type Line, type MoveRef, type Section } from "../lib/api";
 import { useHighlight, type Token } from "../lib/highlight";
 import { ago, useEvent, useMediaQuery, useStoredFlag } from "../lib/util";
@@ -49,6 +49,7 @@ type Props = {
   onActiveSection: (key: string, filePath?: string) => void;
   editing?: { sectionOptions: { key: string; title: string }[]; assign: (hunkId: string, sectionKey: string) => void };
   canComment: boolean;
+  readOnly?: boolean;
   toolbarStart?: ReactNode;
   toolbarEnd?: ReactNode;
 };
@@ -138,7 +139,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     const out: Row[] = [];
     p.sections.forEach((s, si) => {
       const ids = s.hunks.map((h) => h.hunkId);
-      out.push({ t: "section", key: `s:${s.key}`, section: s, index: si, total: p.sections.length, viewed: ids.filter((id) => p.viewed.has(id)).length });
+      if (!p.readOnly) out.push({ t: "section", key: `s:${s.key}`, section: s, index: si, total: p.sections.length, viewed: ids.filter((id) => p.viewed.has(id)).length });
       const parts = new Map<string, number>();
       let i = 0;
       while (i < s.hunks.length) {
@@ -195,7 +196,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       }
     });
     return out;
-  }, [p.sections, p.viewed, p.lines, files, hunks, threads, annsByLine, composer, collapsedFiles, expandedGenerated, extraCtx, showViewed]);
+  }, [p.sections, p.viewed, p.lines, p.readOnly, files, hunks, threads, annsByLine, composer, collapsedFiles, expandedGenerated, extraCtx, showViewed]);
 
   const lineH = useMediaQuery("(pointer: coarse)") ? LINE_H_COARSE : LINE_H;
   const v = useVirtualizer({
@@ -261,6 +262,23 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     return { activeSection: section, fileIndex };
   }, [topIndex, rows]);
   const fileRow = fileIndex >= 0 ? (rows[fileIndex] as FileRowT) : undefined;
+
+  const anchor = useRef<{ keys: string[]; deltas: number[] } | null>(null);
+  const anchoredManifest = useRef(p.manifest);
+  useLayoutEffect(() => {
+    if (!p.readOnly || anchoredManifest.current === p.manifest) return;
+    anchoredManifest.current = p.manifest;
+    const a = anchor.current;
+    const k = a ? a.keys.findIndex((key) => rows.some((r) => r.key === key)) : -1;
+    const start = k >= 0 ? v.measurementsCache[rows.findIndex((r) => r.key === a!.keys[k])]?.start : undefined;
+    if (start !== undefined) v.scrollToOffset(start + a!.deltas[k]);
+  }, [rows, p.readOnly, p.manifest, v]);
+  useEffect(() => {
+    const top = items.find((it) => it.end > offset + 1);
+    const file = fileIndex >= 0 ? v.measurementsCache[fileIndex] : undefined;
+    anchor.current =
+      top && rows[top.index] ? { keys: [rows[top.index].key, ...(file ? [rows[fileIndex].key] : [])], deltas: [offset - top.start, ...(file ? [offset - file.start] : [])] } : null;
+  });
   useEffect(() => {
     if (activeSection) p.onActiveSection(activeSection, fileRow?.file.path);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -415,9 +433,11 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
         </span>
         <span className="spacer" />
         <span className="diff-toggles">
-          <label className="check">
-            <input type="checkbox" checked={showViewed} onChange={(e) => setShowViewed(e.target.checked)} /> Show viewed
-          </label>
+          {!p.readOnly && (
+            <label className="check">
+              <input type="checkbox" checked={showViewed} onChange={(e) => setShowViewed(e.target.checked)} /> Show viewed
+            </label>
+          )}
           <label className="check" title="De-emphasise code moved without changes, so real changes stand out">
             <input type="checkbox" checked={dimMoved} onChange={(e) => setDimMoved(e.target.checked)} /> Dim moved code
           </label>
@@ -430,7 +450,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       <div className="diff-viewport">
       {fileRow && fileIndex < topIndex && (
         <div className="sticky-file">
-          <FileRow r={fileRow} viewed={fileRow.hunkIds.length > 0 && fileRow.hunkIds.every((id) => p.viewed.has(id))} onToggle={toggleStickyFile} onViewed={onViewed} />
+          <FileRow r={fileRow} viewed={fileRow.hunkIds.length > 0 && fileRow.hunkIds.every((id) => p.viewed.has(id))} onToggle={toggleStickyFile} onViewed={onViewed} readOnly={p.readOnly} />
         </div>
       )}
       <div className={`diff-scroll ${dimMoved ? "dim-moved" : ""} ${wrap ? "wrap-lines" : ""}`} ref={parentRef}>
@@ -448,9 +468,9 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
             return (
               <div key={it.key} data-index={it.index} ref={variable(r) ? v.measureElement : undefined} className="vrow" style={{ transform: `translateY(${it.start}px)` }}>
                 {r.t === "section" && <SectionRow r={r} />}
-                {r.t === "file" && <FileRow r={r} viewed={r.hunkIds.length > 0 && r.hunkIds.every((id) => p.viewed.has(id))} onToggle={toggleFile} onViewed={onViewed} />}
+                {r.t === "file" && <FileRow r={r} viewed={r.hunkIds.length > 0 && r.hunkIds.every((id) => p.viewed.has(id))} onToggle={toggleFile} onViewed={onViewed} readOnly={p.readOnly} />}
                 {r.t === "binary" && <div className="binary">{r.file.binary ? "Binary file" : r.file.status === "renamed" ? "Renamed without changes" : "No textual changes"}</div>}
-                {r.t === "hunk" && <HunkRow r={r} onViewed={onViewed} onExpand={expandUp} editing={p.editing} />}
+                {r.t === "hunk" && <HunkRow r={r} onViewed={onViewed} onExpand={expandUp} editing={p.editing} readOnly={p.readOnly} />}
                 {r.t === "ctx" && <CtxLine r={r} />}
                 {r.t === "line" && (
                   <LineRow
@@ -515,11 +535,13 @@ const FileRow = memo(function FileRow({
   viewed,
   onToggle,
   onViewed,
+  readOnly,
 }: {
   r: FileRowT;
   viewed: boolean;
   onToggle: (r: FileRowT) => void;
   onViewed: (ids: string[], v: boolean) => void;
+  readOnly?: boolean;
 }) {
   const f = r.file;
   return (
@@ -546,9 +568,11 @@ const FileRow = memo(function FileRow({
       {f.generated && <span className="tag">generated</span>}
       <span className="add">+{f.adds}</span>
       <span className="del">−{f.dels}</span>
-      <label className="check" onClick={(e) => e.stopPropagation()}>
-        <input type="checkbox" checked={viewed} onChange={(e) => onViewed(r.hunkIds, e.target.checked)} /> Viewed
-      </label>
+      {!readOnly && (
+        <label className="check" onClick={(e) => e.stopPropagation()}>
+          <input type="checkbox" checked={viewed} onChange={(e) => onViewed(r.hunkIds, e.target.checked)} /> Viewed
+        </label>
+      )}
     </div>
   );
 });
@@ -558,18 +582,22 @@ const HunkRow = memo(function HunkRow({
   onViewed,
   onExpand,
   editing,
+  readOnly,
 }: {
   r: HunkRowT;
   onViewed: (ids: string[], v: boolean) => void;
   onExpand: (r: HunkRowT) => void;
   editing?: Props["editing"];
+  readOnly?: boolean;
 }) {
   const h = r.hunk;
   return (
     <div className={`hunk-row ${r.viewed ? "viewed" : ""}`}>
-      <button className="link" title="Show 20 more lines above" aria-label="Show 20 more lines above" onClick={() => onExpand(r)}>
-        ↥
-      </button>
+      {!readOnly && (
+        <button className="link" title="Show 20 more lines above" aria-label="Show 20 more lines above" onClick={() => onExpand(r)}>
+          ↥
+        </button>
+      )}
       <code>
         @@ −{h.oldStart},{h.oldLines} +{h.newStart},{h.newLines} @@
       </code>
@@ -583,9 +611,11 @@ const HunkRow = memo(function HunkRow({
           ))}
         </select>
       )}
-      <label className="check">
-        <input type="checkbox" checked={r.viewed} onChange={() => onViewed([h.id], !r.viewed)} /> {r.collapsed ? `Viewed · ${h.count} lines hidden` : "Viewed"}
-      </label>
+      {!readOnly && (
+        <label className="check">
+          <input type="checkbox" checked={r.viewed} onChange={() => onViewed([h.id], !r.viewed)} /> {r.collapsed ? `Viewed · ${h.count} lines hidden` : "Viewed"}
+        </label>
+      )}
     </div>
   );
 });

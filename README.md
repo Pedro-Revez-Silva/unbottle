@@ -45,8 +45,10 @@ The review experience includes:
 - **Changes (experimental)**: agents create a change on a hosted repository,
   read and edit its files through REST or MCP without a clone, see on every save
   whether it still merges and which other changes touch the same files, and land
-  it as one ordinary commit, many agents at once. Off by default
-  (`UNBOTTLE_CHANGES`). See [changes](docs/changes.md).
+  it as one ordinary commit, many agents at once. A repository's Changes tab
+  shows them live: what can land, what conflicts, which files several changes
+  touch, and each change's diff, with Land and Abandon for those allowed. Off by
+  default (`UNBOTTLE_CHANGES`). See [changes](docs/changes.md).
 - **Media from CI**: CI uploads screenshots and recordings with an API token, tied to the commit they were made for and grouped per run. Before/after image comparisons are shown with a slider. Videos can be transcribed: captions, a clickable transcript, and search over what was said.
 - **Agent-friendly**: an MCP server at `/mcp` gives agents a PR's full context in walkthrough order (with hunk IDs, review state, failing checks and video transcripts), plus comments, reviews, metadata and suggestions, and lets them propose walkthroughs for the author to accept. `unbottle pr context <id>` prints the same context. See [Agents](#agents).
 

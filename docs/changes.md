@@ -403,6 +403,60 @@ with each path's `status` `added`, `modified` or `deleted`.
 
 **Capabilities** `GET /api/changes`: `{"enabled": true, "limits": {"…": "…"}}`.
 
+## Web
+
+With changes on, every repository hosted by Unbottle with Unbottle's own access
+grants has a **Changes** tab beside Code, History and Branches. With changes
+off there is no tab, and its pages show the same not-found page as any unknown
+address; a member without a grant gets the repository's usual not-found.
+
+- **Changes** (`/repos/{repo}/changes`) lists the open changes on one target
+  branch (the default branch first; a picker lists the others with open
+  changes), most recently saved first. A summary line counts the open changes,
+  those that cannot land right now and the lands of the last hour. Each row
+  shows its state in words (Ready to land, Conflicts with main, Nothing to land
+  yet, Blocked by branch protection), title, owner, files touched, overlapping
+  changes and when it was last saved. Filters: all, mine, cannot land,
+  overlapping, and text over titles and touched paths (asking the server for
+  paths past the 50 a row lists). **By file** lists the paths more than one
+  open change touches, busiest first, loading further pages as the reader
+  scrolls; its search asks the server, so every shared path can be reached, and
+  **List all** shows exactly the changes that touched one path. Past 100,000
+  open changes the list shows the most recently created ones and says so.
+  Recently landed changes link to their commit in History.
+- **A change** (`/repos/{repo}/changes/{id}`) shows its state, owner, target,
+  one sentence on where it stands against the target (with the conflicting
+  paths), the description (Markdown, sanitised as on pull requests), the other
+  open changes it overlaps and their shared paths, and its diff in the pull
+  request diff viewer without comments, viewed marks or suggestions. A landed
+  change links to its commit; an abandoned one says when it was abandoned (not
+  by whom: the API doesn't say). Writers see **Land** (with a confirmation that
+  names the branch and the version; the outcome or the reason it could not land
+  appears in place) and, as the access table allows, **Abandon**.
+
+What Land lands: the version whose diff is on screen; until a diff is on screen
+(while it loads, or while it is being fetched again) Land is not offered. If an agent saved again
+meanwhile, the land is refused with `stale_head` and the page shows the newer
+version. If the current version's diff can't be shown (for example it is over
+the diff limits), the page says so above the diff that is still on screen and
+names both versions; Land then names the current version, says its diff isn't
+shown, and stays disabled until the reader ticks "Land … without seeing its
+diff here". A reader never lands a version they haven't seen without being told.
+
+Both pages follow the server without a reload. The list asks for the whole
+index (above) again on a `changes` event and on a poll, spaced by the index's
+size: every 5 seconds up to 1,000 open changes, 5 more seconds per further
+thousand, at most every 30 seconds, events included; a change page refreshes at
+most once a second and polls every 4 seconds (saves publish no event). No read
+from either page leaves while the tab is hidden, whatever asks for it (a
+scheduled refresh, an event, the network coming back, or a lookup that follows a
+refresh which finished after the tab was hidden); it goes when the tab is shown. The list
+renders only the rows on screen and keeps the reader's place in a change's diff
+when a save adds files above it or rewrites the hunk being read (then it stays
+at the same place in that file).
+
+The browser cannot create, edit or sync a change.
+
 ## MCP tools
 
 The `/mcp` endpoint has one tool per operation. Each runs the REST handler with
@@ -668,7 +722,9 @@ Reading them:
 - No review of a change: a target whose protection requires a pull request or
   approvals refuses lands.
 - No CLI and no managed checkout; agents use REST or MCP.
-- No web UI.
+- No editing, creating or syncing in the browser, and no review of a change
+  there either.
+- No incremental feed for views: the Changes tab refetches the whole index.
 - No parallelism across lands of one branch: about 170 lands per second per
   branch on the machine above. Different branches have separate queues.
 - No retry of a failed pull-request refresh after a land other than the next

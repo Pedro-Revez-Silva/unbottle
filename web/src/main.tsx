@@ -215,10 +215,25 @@ const labCandidateRoute = createRoute({
   validateSearch: (s: Record<string, unknown>): { file?: string } => ({ file: text(s.file) }),
   component: loadLab("LabCandidatePage"),
 });
+const loadChanges = (page: "ChangesPage" | "ChangePage") => lazyRouteComponent(() => import("./routes/Changes"), page);
+const changesFilter = (v: unknown) => (v === "mine" || v === "blocked" || v === "overlapping" ? v : undefined);
+const changesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/repos/$name/changes",
+  validateSearch: (s: Record<string, unknown>): { target?: string; show?: "mine" | "blocked" | "overlapping"; q?: string; by?: "file"; path?: string } => ({
+    target: text(s.target),
+    show: changesFilter(s.show),
+    q: text(s.q),
+    by: s.by === "file" ? "file" : undefined,
+    path: text(s.path),
+  }),
+  component: loadChanges("ChangesPage"),
+});
+const changeRoute = createRoute({ getParentRoute: () => rootRoute, path: "/repos/$name/changes/$change", component: loadChanges("ChangePage") });
 const router = createRouter({
   routeTree: rootRoute.addChildren([
     homeRoute, newRoute, prRoute, settingsRoute, reposRoute, repoRoute, repoHistoryRoute, repoBranchesRoute, repoSettingsRoute, repoAccessRoute,
-    labRoute, labChangeRoute, labCandidateRoute, labIntegrationRoute,
+    labRoute, labChangeRoute, labCandidateRoute, labIntegrationRoute, changesRoute, changeRoute,
   ]),
   defaultPreload: "intent",
   // React Query owns data freshness; let every preload reach the loader.

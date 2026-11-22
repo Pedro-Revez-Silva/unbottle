@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "rea
 import { AppBar } from "../components/AppBar";
 import { CodeView } from "../components/CodeView";
 import { ApiError, api, type RepoBlob, type RepoInfo, type Refs, type TreeEntry } from "../lib/api";
+import { changesApi } from "../lib/changes";
 import { labApi } from "../lib/lab";
 import { ago, bytes, short } from "../lib/util";
 import "./repo.css";
@@ -73,7 +74,7 @@ export function RepoDirectoryPage() {
   );
 }
 
-export type RepoTab = "code" | "history" | "branches" | "settings" | "access" | "lab";
+export type RepoTab = "code" | "history" | "branches" | "changes" | "settings" | "access" | "lab";
 
 // The frame shared by every page of one repository: name, origin, clone instructions and tabs.
 // Children render only once the repository has loaded.
@@ -132,9 +133,17 @@ function useLabTab(name: string) {
   return !!cap.data?.enabled && !!repo.data?.native && repo.data.authority === "local";
 }
 
+function useChangesTab(name: string, current: boolean) {
+  const cap = useQuery({ queryKey: ["changes", "capability"], queryFn: changesApi.capability, staleTime: Infinity, retry: false });
+  const repo = useQuery({ queryKey: ["repos", name, "info"], queryFn: () => api.repo(name), enabled: !!cap.data?.enabled });
+  if (!cap.data || !repo.data) return current;
+  return cap.data.enabled && repo.data.native && repo.data.authority === "local";
+}
+
 export function RepoTabs({ name, tab }: { name: string; tab: RepoTab }) {
   const nav = useRef<HTMLElement>(null);
   const lab = useLabTab(name) || tab === "lab";
+  const changes = useChangesTab(name, tab === "changes");
   // On phones the tabs scroll sideways; keep the current one in view (e.g. Access).
   useEffect(() => {
     const el = nav.current;
@@ -152,6 +161,11 @@ export function RepoTabs({ name, tab }: { name: string; tab: RepoTab }) {
       <TabLink name={name} tab="branches" current={tab}>
         Branches
       </TabLink>
+      {changes && (
+        <TabLink name={name} tab="changes" current={tab}>
+          Changes
+        </TabLink>
+      )}
       <TabLink name={name} tab="settings" current={tab}>
         Settings
       </TabLink>

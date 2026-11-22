@@ -1,4 +1,5 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { announceChanges } from "./changes";
 
 export type LiveEvent = { type: string; pr?: number };
 
@@ -43,6 +44,9 @@ export function applyLiveEvent(qc: QueryClient, ev: LiveEvent): Promise<void> {
       return qc.resetQueries();
     case "walkthrough":
       return refresh(qc, [["walkthrough", ev.pr], ["proposals", ev.pr]]);
+    case "changes":
+      announceChanges();
+      return Promise.resolve();
   }
   return Promise.resolve();
 }

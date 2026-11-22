@@ -4,6 +4,12 @@ import { api, type Line, type Range } from "./api";
 // Lazily loads hunk bodies for the rows currently on screen, batching requests so
 // scrolling through a 100k-line diff costs a handful of round trips.
 export function useHunkLines(prId: number, range: Range, rangeKey: string) {
+  return useLineLoader((ids) => api.hunks(prId, ids, range), rangeKey);
+}
+
+export function useLineLoader(load: (ids: string[]) => Promise<Record<string, Line[]>>, rangeKey: string) {
+  const loader = useRef(load);
+  loader.current = load;
   const [lines, setLines] = useState<Map<string, Line[]>>(() => new Map());
   const requested = useRef(new Set<string>());
   const queue = useRef(new Set<string>());
@@ -29,7 +35,7 @@ export function useHunkLines(prId: number, range: Range, rangeKey: string) {
     for (let i = 0; i < ids.length; i += 200) {
       const batch = ids.slice(i, i + 200);
       try {
-        const res = await api.hunks(prId, batch, range);
+        const res = await loader.current(batch);
         if (gen !== generation.current) return;
         setLines((prev) => {
           const next = new Map(prev);
@@ -42,7 +48,7 @@ export function useHunkLines(prId: number, range: Range, rangeKey: string) {
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prId, rangeKey]);
+  }, [rangeKey]);
 
   const request = useCallback(
     (ids: string[]) => {

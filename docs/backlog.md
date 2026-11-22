@@ -51,8 +51,7 @@ Next: an incremental feed for the changes index (a per-repository change
 sequence and status invalidation in the engine, so a view receives only the
 changes and states that moved instead of the whole index on every refresh),
 review of a change (so protected branches can take lands), a CLI and managed
-checkout, a web UI, clean-up of old change objects, private changes and secret
-files.
+checkout, clean-up of old change objects, private changes and secret files.
 
 ### Phase-two first milestone: repository work without GitHub
 
