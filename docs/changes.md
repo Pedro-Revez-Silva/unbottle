@@ -473,8 +473,10 @@ Reading them:
   expected rate of about 500 saves per second (the 1.5 s pause) the 95th
   percentile is 61 ms on a fresh database.
 - **Sustained load.** The 1.5 s-pause run repeated 12 times back to back on
-  one server (about 3 minutes, 60,000 saves and 12,000 lands), three times each
-  before and after the fix below, alternating; each cell is the range across the
+  one fresh server (about 3 minutes, 60,000 saves and 12,000 land attempts of
+  which 552 conflict and stay open), three times before and three times after
+  the fix below, alternating, without Litestream (runs `before-1..3` and
+  `after-2..4` of the measurement scripts). Each cell is the range across the
   three runs of the median of three consecutive intervals:
 
   | save, ms | intervals 1-3 | 4-6 | 7-9 | 10-12 |
@@ -482,37 +484,45 @@ Reading them:
   | before: p50 | 10-13 | 21-26 | 119-152 | 205-312 |
   | before: p95 | 45-218 | 116-200 | 276-488 | 379-786 |
   | before: p99 | 118-310 | 196-406 | 362-675 | 496-1031 |
-  | after: p50 | 5-7 | 6-7 | 6-11 | 6-7 |
-  | after: p95 | 21-26 | 23-52 | 28-404 | 27-217 |
-  | after: p99 | 43-58 | 49-201 | 64-623 | 83-373 |
+  | after: p50 | 6-7 | 6-7 | 7-11 | 6-8 |
+  | after: p95 | 24-39 | 22-52 | 23-404 | 98-217 |
+  | after: p99 | 47-392 | 49-201 | 53-623 | 273-373 |
 
-  Saves held 420 to 520 per second throughout; land latency (queue waiting)
-  stayed between 1.3 and 2.6 s at the 95th percentile in both. The cause was the
-  overlap query, which runs inside every save's write transaction: SQLite read
-  it from the (repository, branch) end of the touched-paths index, visiting
-  every path of every open change on the branch, so each save grew slower as
-  open changes accumulated (736 by the end; conflicting ones never land) and
+  Saves held 406 to 526 per second in every interval. Lands are dominated by
+  waiting in the branch's queue (every agent lands at about the same moment):
+  their 95th percentile was 1.5 to 2.6 s before and 1.8 to 4.1 s after, with no
+  trend in either. The worst single save was 2.4 s both before and after; such
+  pauses came in short spells in which lands also slowed, on a machine shared
+  with other builds, and did not grow over the run.
+
+  The cause was the overlap query, which runs inside every save's write
+  transaction: without statistics SQLite read it from the (repository, branch)
+  end of the touched-paths index, visiting every path of every open change on
+  the branch, so each save grew slower as conflicting changes accumulated and
   SQLite's single writer saturated. It now starts from the change's own paths
-  and looks each up in that index, a fixed cost per touched path. The
-  write-ahead log was not the cause: without Litestream it restarted every 3 to
-  4 seconds throughout, the checkpoint stayed within about 3,000 frames of the
-  log's end, and its file reached its high-water mark of about 115 MB in the
-  first interval; a truncating checkpoint or a process restart on degraded data
-  did not bring latency back. The worst single save was 1.8 to 2.4 s in every
-  run before and after, in the same short spells in which lands also slowed; they
-  did not grow over the run. The remaining spikes at the 95th percentile came in
-  such spells, on a machine shared with other builds.
+  and looks each one up in that index; the work is one indexed lookup per path
+  the change touched plus the changes that share that path, which a shared
+  file touched by many open changes still makes larger.
+
+  The write-ahead log was not the cause. Without Litestream it restarted 53 to
+  63 times in each three-minute run, before and after alike, the checkpoint
+  never fell more than about 2,100 frames behind the log's end, and the file's
+  high-water mark stayed between 93 and 117 MB. On a server degraded by the
+  old query, a truncating checkpoint (p95 901 ms afterwards) or a process
+  restart on the same data (1,009 ms) did not bring latency back.
 - **With Litestream 0.5.2, the version `deploy/compose.yml` runs, the
-  write-ahead log grows without bound under sustained writes.** In the same run
-  with Litestream replicating to a local file replica, the log restarted once in
-  three minutes and grew by about 550 MB a minute to 1.9 GB, before and after
-  the fix alike; replication itself stayed intact (the restored replica passed
-  `integrity_check` and matched the live row counts). Litestream holds a read
-  transaction so that only it checkpoints, and 0.5.2 checkpoints in PASSIVE mode
-  only, which can't restart a log that readers are using; a forced TRUNCATE
-  threshold (`truncate-page-n`) arrived in 0.5.3. Litestream 0.5.18 in the same
-  run kept the log under 31 MB but raised the 95th percentile of saves to
-  700-1,300 ms, so moving to it is a separate, measured change.
+  write-ahead log kept growing under this load.** In one run each before and
+  after the fix with Litestream replicating to a local file replica, the log
+  restarted once (at startup) and grew by about 550 MB a minute to 1.9 GB in
+  three minutes. Replication stayed intact: the restored replica passed
+  `integrity_check` and matched the live database's row counts. In 0.5.2 the
+  periodic checkpoint in Litestream's sync loop is commented out, and Litestream
+  holds a read transaction so that the application's own automatic checkpoint
+  can't restart the log. Saves in the Litestream run after the fix had a 95th
+  percentile of 21 to 28 ms; before the fix they reached 825 to 919 ms in the
+  last six intervals. Litestream 0.5.18, in one run, kept the log under 31 MB
+  but raised the save 95th percentile to 700-1,300 ms, so changing the
+  Litestream version or its checkpoint settings is a separate, measured change.
 - Where a save's time goes: the server uses one to six of the 24 cores.
   Requests wait for the database's 8 SQLite connections; in a block profile
   about 99% of waiting is for a connection, about half of it while

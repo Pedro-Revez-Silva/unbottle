@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"reflect"
 	"strings"
@@ -269,8 +270,16 @@ func TestChangeOverlapsReadOnlyTheChangesOwnPaths(t *testing.T) {
 		}
 		f.mustSave(f.dan, ch.ID, ch.Head, ops...)
 	}
-	f.e.srv.DB.Exec(`ANALYZE`)
-	rows, err := f.e.srv.DB.Query(`EXPLAIN QUERY PLAN `+overlapQuery, "ch_x", 1)
+	assertOverlapPlan(t, f.e.srv.DB)
+	if _, err := f.e.srv.DB.Exec(`ANALYZE`); err != nil {
+		t.Fatal(err)
+	}
+	assertOverlapPlan(t, f.e.srv.DB)
+}
+
+func assertOverlapPlan(t *testing.T, db *sql.DB) {
+	t.Helper()
+	rows, err := db.Query(`EXPLAIN QUERY PLAN `+overlapQuery, "ch_x", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
