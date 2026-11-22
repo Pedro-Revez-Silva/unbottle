@@ -226,6 +226,21 @@ the text says "the change is now <head>" whether or not that sync moved the
 head. Only the JSON's `replayedSync.synced` tells them apart. The text should
 say which it was.
 
+### Required checks
+
+A required check today proves only that someone with `write` access reported it
+passed on that commit: an author's own agent can satisfy it. To make it mean
+more:
+- restrict who may report a required check, per rule or per check name (for
+  example a named account or group, or anyone but the change's owner and the
+  PR's author);
+- token scopes, so a token can be issued that may report checks but not push,
+  or push but not report;
+- a link from a required check to what it ran (scenarios or recorded evidence).
+
+For a direct push, a check that passed on the pushed tip's parent is reported
+as `missing` rather than as passed on an earlier commit.
+
 ### Review submission: pending comments keep their old positions
 
 A reviewer writes a pending line comment on revision A (say `a.go`, line 20,

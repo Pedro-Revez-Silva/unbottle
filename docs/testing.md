@@ -141,6 +141,36 @@ list and inline findings arriving live, a new revision marking them earlier and
 a passing report; the change page's Checks section and findings in its diff;
 and the GitHub and Unbottle labels on a GitHub-linked PR.
 
+[Required checks](checks.md#required-checks) are covered by
+`server/internal/api/required_checks_test.go` and
+`server/internal/db/migrate23_test.go`. The rule is set, read (REST and the
+repository's detail), kept by an update that does not name it, cleared, bounded
+(21 names, an invalid or too long name, a name given twice) and audited, and
+only administrators change it. Every way a branch moves (a merge commit, a squash
+and a fast-forward of a PR, a land with and without a review, a Git push, a
+bundle import and creating a branch through the API) is refused while a required
+check is missing, `running`, `failed`, `neutral`, `skipped`, or `passed` and
+then replaced by a `failed`, and, for PRs and changes, `passed` only on an
+earlier revision or head; each refusal names every required check with its
+state and commit, the PR's status and the change's status (and the changes
+index) say the same before anyone tries, and the move is accepted once all have
+passed on the right commit. A failing report committed between the request and
+the branch moving (sent from a stage hook, for a push, a merge and a land)
+refuses the move. A change without a review lands on a rule that requires only
+checks and is refused on one that also requires approvals, with the message
+asking for a review. On a reviewed change a pass on the captured revision counts,
+a pass on the change's head counts, the newest of the two decides, and after a
+save neither counts until the review is updated and the check reported again.
+MCP's `get_change`, `land_change` and `get_status` carry the same states; the
+published view and anonymous callers see no rules; GitHub-linked repositories
+take no rule. `cli/cmd/unbottle/required_checks_test.go` runs the real server
+and CLI: `change status` lists each required check, `change land` is refused
+naming them, and lands once they pass. `web/e2e/checks.spec.ts` sets the rule in
+the branch protection settings, and shows the merge dialog, a reviewed change's
+land dialog and the change page naming the missing checks, then a report arriving
+live and the action becoming available; `web/unit/changes-live.test.ts` checks
+that a `checks` event refreshes change views.
+
 `changes_export_test.go` compares the recursive listing with `git ls-tree -r`
 and checks that every exported file hashes to its blob ID, and checks the
 conflicts route's three versions and relabelled markers and a sync refused for

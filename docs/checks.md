@@ -9,8 +9,9 @@ Checks are for anything that examines code: a test run, a gate, a reviewer
 model, an agent clicking through a feature. The model knows nothing about any
 particular process; the reporter picks the name and decides what it means.
 
-Checks record results. They do not run anything and they do not gate anything:
-see [what is not built](#not-built-yet).
+Checks record results; they do not run anything. A branch's protection rule
+can [require](#required-checks) some of them to have passed before the branch
+moves; nothing else gates on them. See [what is not built](#not-built-yet).
 
 ## The model
 
@@ -85,6 +86,82 @@ review has captured yet, it reports against the change's head, which the change
 page shows. A result on one is not copied to the other: report on both when both
 should show it. Updating the review captures a new revision, and results on the
 earlier one show as earlier, as after any push.
+
+For a [required check](#required-checks), either commit counts: the land
+verifies that the change's head and the captured revision have the same tree
+before it lands. Report against the revision, so reviewers see the result where
+they read the change; the change's head counts too, for an agent that has not
+asked for a review or does not know the revision.
+
+## Required checks
+
+A [branch protection rule](repository-hosting.md#branches-and-protection) of a
+repository hosted by Unbottle can list up to 20 check names
+(`requiredChecks`, each within the name limits below). An administrator sets
+them where the other rules are set (REST, or the branch protection settings in
+the web app); the change is audited as `repo.protection_updated`, as other rule
+changes are. A `PUT` of a rule without `requiredChecks` keeps the names it has;
+`[]` removes them. GitHub-linked repositories keep GitHub's own protection.
+
+A required check is satisfied when its newest report on the commit that carries
+exactly the content in question is `passed`. Nothing else counts: not `neutral`
+or `skipped`, not `running`, not a result for an earlier revision or head, and
+not a `passed` that a later report of the same name replaced. Where two commits
+carry the same content (a reviewed change's head and its captured revision), the
+newest report across both decides.
+
+| the branch moves by | the commit that must carry the passed check |
+|---|---|
+| merging a pull request (merge commit, squash or fast-forward) | the pull request's current head, where approvals are counted |
+| landing a change with an open review | the change's head or the review's captured revision |
+| landing a change without a review | the change's head |
+| a Git push, a bundle import, or creating a branch through the API | the new tip |
+
+A rule that requires checks but neither a pull request nor approvals lets a
+change land without a review once its checks have passed; a rule that also
+requires a pull request or approvals keeps requiring the review. Creating a
+branch that a rule with required checks matches needs them too, on the commit
+it is created at. A commit can carry checks before it is on the branch (pushed
+to another branch, or a change's head), so a push is satisfiable: report on the
+commit, then push it.
+
+As with approvals, checks are for the content that was examined, not for the
+merged result: a merge or land onto a target that moved since is that content
+merged onto the new tip.
+
+**Decided where the branch moves.** The decision is made inside the transaction
+that moves the branch, under the repository's ref lock: the one place every Git
+push, bundle import, branch creation and native merge passes, and the land's own
+transaction for a change (lands move the branch through the change queue). A
+failing report committed a moment before that transaction starts refuses the
+move. Merges and lands use the same evaluation as the status reads.
+
+**What people and agents are told.** Each required check comes with its state
+for the commit in question: `passed`, `missing` (no report there), `running`,
+`failed`, `neutral`, `skipped`, or `passed_earlier` with the earlier head or
+revision it passed on. The list is `requiredChecks`, each entry
+`{"name", "state", "commit"}`:
+- a land answers `409 checks_required` with `rule`, `commit` and `requiredChecks`;
+- a native merge answers `409 merge_blocked` with `blockers` and `requiredChecks`;
+- a bundle import or branch creation answers `409 checks_required` with
+  `requiredChecks` (and per branch under `refs`); a Git push reports the
+  checks and their states in the refused ref's message;
+- before anyone tries: `native.requiredChecks` and a blocker in
+  `GET /api/prs/{id}/status` (and the MCP tool `get_status`), `requiredChecks`
+  and the blocker `checks_required` in a change's status (`get_change`,
+  `unbottle change status`, the changes index), the merge and land dialogs and
+  the change page.
+
+For a push there is no earlier revision to compare with: a check that passed on
+another commit, the pushed tip's parent included, is `missing`.
+
+### Who may report a required check
+
+Unchanged by required checks: anyone with `write` on the repository can report
+any check on any of its commits, so an author's own agent can satisfy a required
+check. A required check today proves that someone with write access reported it
+passed on that commit, and no more. Restricting who may report a required check,
+and token scopes, are in the [backlog](backlog.md).
 
 ## Access
 
@@ -244,8 +321,9 @@ so when the directory reflects an older head than the change's current one
 
 ## Not built yet
 
-- No gating: no required checks, and checks have no effect on landing a change
-  or merging a PR.
+- No restriction on who reports a required check (see
+  [who may report](#who-may-report-a-required-check)), and no other gating than
+  required checks.
 - No runner: Unbottle runs nothing; agents and tools report what they ran.
 - No link from a check to scenarios or recorded evidence.
 - No deleting a check, other than the history limit and deleting the

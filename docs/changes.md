@@ -72,8 +72,15 @@ target as it is now:
   its paths, so of two concurrent saves of one path the later one names the
   other.
 - `landable` and `blockers`: `conflict`, `protected_branch`,
-  `target_not_found` or `nothing_to_land` (merging the change onto the tip
-  gives the tip's own tree, exactly when a land would refuse).
+  `target_not_found`, `nothing_to_land` (merging the change onto the tip
+  gives the tip's own tree, exactly when a land would refuse) or
+  `checks_required`.
+- `requiredChecks`, present when the target's protection rule
+  [requires checks](checks.md#required-checks): one entry per required name,
+  `{"name", "state", "commit"}`, with the state the land would find now
+  (`passed`, `missing`, `running`, `failed`, `neutral`, `skipped` or
+  `passed_earlier`, the last naming the earlier head or revision it passed on).
+  An agent reading it knows which check to run and report, and on which commit.
 
 Most status checks need no merge. When the paths the target changed since the
 change's base and the paths the change itself altered are disjoint (no path in
@@ -131,7 +138,12 @@ client never retries. For each queued land the server:
    protection rule matching the target that requires a pull request or
    approvals refuses with `409 protected_branch` (its message says to request a
    review); with one, the change's content must still be the content the review
-   shows and the review must satisfy the rule;
+   shows and the review must satisfy the rule. Then every check the rule
+   requires must have passed on the change's head (or, with a review, on its
+   captured revision): `409 checks_required` with `rule`, `commit` and
+   `requiredChecks` otherwise. A rule that requires checks but neither a pull
+   request nor approvals needs no review, so an agent's change lands once its
+   required checks have passed;
 2. merges `base`, the tip and `head` (`409 conflict` with the paths, leaving the
    change open and the branch untouched) and refuses a commit that would have
    the tip's own tree (`409 nothing_to_land`): a change without saves, one only
@@ -147,9 +159,10 @@ client never retries. For each queued land the server:
    not move and a later land succeeds;
 5. records a landing intent on the change (its commit and who landed it), then,
    under the repository's ref lock and inside one transaction that re-checks the
-   caller's grant and the protection, moves the branch by compare-and-swap from
-   the tip and marks the change `landed` with its commit. The lock is held only
-   for that.
+   caller's grant, the protection and its required checks, moves the branch by
+   compare-and-swap from the tip and marks the change `landed` with its commit.
+   A failing report committed before that transaction starts refuses the land.
+   The lock is held only for that.
 
 A push or merge that moves the branch meanwhile makes the queue redo that one
 land against the new tip, at most 5 times (`409 target_moving` after). While an
@@ -267,13 +280,20 @@ review lands through the queue as any change does, with the review gate:
   unresolved threads, as the rule asks, and a draft never lands:
   `409 review_not_ready` with `pr` and `blockers`. Without a matching rule the
   review needs nothing to land;
+- the checks the rule requires count when their newest report on the change's
+  head or on the captured revision is `passed`. The two commits have the same
+  tree (the gate above verifies it), so either one may carry the result; report
+  against the revision when reviewers should see it on the review page.
+  A check on an earlier head or revision never counts: after a save, the review
+  has to be updated and the check reported again on the new head or revision;
 - the gate is checked again, with the review, in the transaction that moves the
   branch; a review that changed meanwhile answers `409 review_changed`.
 
 The landed commit is built as for any change: one commit on the target's tip,
 the merge result. When the target moved since the review, what lands is the
-merge of the reviewed content onto the new tip. **Approvals are for the
-change's content at the reviewed revision, not for the merged result.** On
+merge of the reviewed content onto the new tip. **Approvals and required
+checks are for the change's content at the reviewed revision, not for the
+merged result.** On
 success the pull request is marked merged with the landed commit, the review ref
 is removed, and one `changes` and one `pr` event are published. A land whose
 recording is recovered while the server runs does the same; one recovered at
@@ -281,7 +301,8 @@ start marks the review merged and removes its ref, with nobody yet listening for
 events.
 
 The change's status carries the gate too: with an open review, `protected_branch`
-gives way to `review_outdated` or `review_not_ready` while they apply.
+gives way to `review_outdated` or `review_not_ready` while they apply, and
+`checks_required` stays while a required check has not passed.
 
 **The review page.** For a pull request that a change backs, the merge action
 lands the change through the same queue (there is one implementation of
@@ -809,7 +830,7 @@ tip is, as before.
 Landing a change that already landed at that head returns the same with
 `"replayed": true`. Refusals: `stale_head`, `change_closed`, `conflict`,
 `nothing_to_land`, `protected_branch`, `review_outdated`, `review_not_ready`,
-`review_changed`, `target_not_found`, `target_moving`, `busy`.
+`checks_required`, `review_changed`, `target_not_found`, `target_moving`, `busy`.
 
 **Request a review** `POST /api/repos/notes/changes/{id}/review`
 `{"expectedHead": "4b0e…"}`: see [review of a change](#review-of-a-change).
@@ -979,7 +1000,7 @@ address; a member without a grant gets the repository's usual not-found.
   changes), most recently saved first. A summary line counts the open changes,
   those that cannot land right now and the lands of the last hour. Each row
   shows its state in words (Ready to land, Conflicts with main, Nothing to land
-  yet, Blocked by branch protection), title, owner, files touched, overlapping
+  yet, Blocked by branch protection, Waiting for required checks), title, owner, files touched, overlapping
   changes and when it was last saved. Filters: all, mine, cannot land,
   overlapping, and text over titles and touched paths (asking the server for
   paths past the 50 a row lists). **By file** lists the paths more than one
@@ -994,7 +1015,10 @@ address; a member without a grant gets the repository's usual not-found.
   open changes it overlaps and their shared paths, and its diff in the pull
   request diff viewer without comments, viewed marks or suggestions. A landed
   change links to its commit; an abandoned one says when it was abandoned (not
-  by whom: the API doesn't say). Writers see **Land** (with a confirmation that
+  by whom: the API doesn't say). When the target's protection rule requires
+  checks, each one is listed under that sentence with its state on the
+  current version, and the Land confirmation lists the ones not passed yet.
+  Writers see **Land** (with a confirmation that
   names the branch and the version; the outcome or the reason it could not land
   appears in place) and, as the access table allows, **Abandon**.
 
@@ -1011,7 +1035,9 @@ Both pages follow the server without a reload. The list asks for the whole
 index (above) again on a `changes` event and on a poll, spaced by the index's
 size: every 5 seconds up to 1,000 open changes, 5 more seconds per further
 thousand, at most every 30 seconds, events included; a change page refreshes at
-most once a second and polls every 4 seconds (saves publish no event). No read
+most once a second and polls every 4 seconds (saves publish no event). A
+`checks` event refreshes both too, so a required check reported as passed
+makes the change ready to land on screen. No read
 from either page leaves while the tab is hidden, whatever asks for it (a
 scheduled refresh, an event, the network coming back, or a lookup that follows a
 refresh which finished after the tab was hidden); it goes when the tab is shown. The list

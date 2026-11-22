@@ -92,6 +92,8 @@ by ID applies. Available rules include:
   repository access;
 - block while a reviewer's latest verdict requests changes;
 - require submitted line-comment threads to be resolved;
+- require named [checks](checks.md#required-checks) (at most 20) to have passed
+  on exactly the content that moves the branch;
 - explicitly allow force pushes or deletion.
 
 There is no administrator bypass of the active rule. An administrator can
@@ -103,7 +105,15 @@ Every ref write checks the same policy: Git push, bundle upload, branch API,
 native merge and the land of a change. A change lands on a branch whose rule
 needs a pull request or approvals only through its review, with the same
 readiness rules as a native merge; see
-[review of a change](changes.md#review-of-a-change). Tags can be created by writers; moving or deleting one requires
+[review of a change](changes.md#review-of-a-change). Required checks are decided
+in the transaction that moves the branch, for every one of those writes,
+including the creation of a branch the rule matches; a push, bundle or branch
+that does not meet them is refused with `checks_required`, naming each check
+and its state. Approvals and required checks are for the content that was
+examined, not for the merged result: a merge or land onto a target that moved
+since is that content merged onto the new tip. A required check today proves
+only that someone with `write` access reported it as passed on that commit; see
+[who may report](checks.md#who-may-report-a-required-check). Tags can be created by writers; moving or deleting one requires
 admin. Internal namespaces such as `refs/unbottle/` cannot be written through
 Git. They are omitted from advertisements, but hidden refs are not an object
 confidentiality boundary: repository readers can read that repository's source
@@ -226,8 +236,10 @@ again reads the status again; when it is for a newer revision than the page
 shows, the dialog says so and points at the page's Refresh. These controls read
 only the status.
 
-The merge dialog identifies its head and base. The server rechecks permissions,
-current refs and target protection before moving the base. A changed head or
+The merge dialog identifies its head and base, and lists each check the
+target's rule requires with its state on the head. The server rechecks
+permissions, current refs and target protection, required checks included,
+before moving the base. A changed head or
 expected base requires a refresh. Approvals name the exact head they reviewed;
 a later push needs new approvals when the rule requires them. Native merges
 have a durable recovery intent for an interrupted ref/database update.
@@ -241,9 +253,9 @@ landed commit is that content merged onto the new tip.
 
 Agents and tools can report [checks](checks.md) on any commit of a hosted
 repository, and the review page shows them for the revision shown. They record
-results only. There is no native CI runner, no required checks (a check never
-blocks a merge), no native auto-merge, signed-commit policy, code-owner policy
-or merge queue yet. Approval and thread rules are not a claim that tests have
+results; a protection rule can require some of them to have passed (above).
+There is no native CI runner, no native auto-merge, signed-commit policy,
+code-owner policy or merge queue yet. Approval and thread rules are not a claim that tests have
 run. Approvals exclude the PR
 author, but do not exclude every contributor or the last person who pushed;
 stricter reviewer-independence policies remain future work. Existing GitHub-backed
@@ -275,6 +287,9 @@ tunnel's maximum successful push size has not been measured. Shallow pushes
 are not supported; partial-clone filtering and Git LFS are not implemented.
 Repository storage quotas and automatic source-object garbage collection remain
 future work; monitor disk space and keep writes limited to trusted members.
+
+Migration 023 adds each protection rule's required checks
+(`required_checks`, a JSON list); existing rules require none.
 
 Migration 020 links a pull request to the change it reviews (`change_id`,
 unique) and records the change head and save count its current revision was
