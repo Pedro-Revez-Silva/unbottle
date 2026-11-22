@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -300,5 +302,93 @@ func TestPRTextRevisionCountsAChangeReviewRewritingItsText(t *testing.T) {
 	stale := patchText(f.dan, fmt.Sprintf("/api/prs/%d", first.PR), map[string]any{"title": "Based on the retitled text", "expectedTextRevision": 2})
 	if stale.code != http.StatusConflict || stale.body["textRevision"].(float64) != 3 {
 		t.Fatalf("an edit from before the review was asked again: %d %v", stale.code, stale.body)
+	}
+}
+
+type bodyHeldOnFirstRead struct {
+	io.Reader
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *bodyHeldOnFirstRead) Read(p []byte) (int, error) {
+	g.once.Do(func() { close(g.entered) })
+	<-g.release
+	return g.Reader.Read(p)
+}
+
+func TestPRTitleEditMirrorsToGitHubWhenAnotherWritersSameEditWasDiscarded(t *testing.T) {
+	f := newSyncFixture(t)
+	title := "Both writers want this title"
+	reader := &bodyHeldOnFirstRead{
+		Reader:  strings.NewReader(fmt.Sprintf(`{"title":%q}`, title)),
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(reader.release) }) }
+	defer release()
+	target := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPatch, f.base, reader)
+	req.Header.Set("Authorization", "Bearer "+f.author.token)
+	done := make(chan struct{})
+	routes := f.srv.Routes()
+	go func() {
+		defer close(done)
+		routes.ServeHTTP(target, req)
+	}()
+	select {
+	case <-reader.entered:
+	case <-done:
+		t.Fatalf("first PATCH ended before decoding: %d %s", target.Code, target.Body)
+	case <-time.After(5 * time.Second):
+		t.Fatal("first PATCH did not reach the decoder")
+	}
+
+	f.fake.Fail("PATCH /repos/o/r/pulls/1", 403, 1)
+	if status := f.rev.do(http.MethodPatch, f.base, map[string]any{"title": title}, nil); status != http.StatusOK {
+		t.Fatalf("second PATCH status %d", status)
+	}
+	f.attempt()
+	jobID, jobState, _, _, _ := f.job(fmt.Sprintf("pr:%d", f.pr.ID))
+	if jobState != "blocked" {
+		t.Fatalf("second PATCH sync job is %q", jobState)
+	}
+	if status := f.rev.do(http.MethodPost, fmt.Sprintf("/api/sync/jobs/%d/discard", jobID), nil, nil); status != http.StatusNoContent {
+		t.Fatalf("discard status %d", status)
+	}
+	if got := f.fake.PR(1)["title"]; got != "Feat" {
+		t.Fatalf("second PATCH changed the GitHub title to %q", got)
+	}
+
+	release()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first PATCH did not finish")
+	}
+	if target.Code != http.StatusOK || !strings.Contains(target.Body.String(), title) {
+		t.Fatalf("first PATCH returned %d %s", target.Code, target.Body)
+	}
+	if err := f.srv.DB.QueryRow(`SELECT state FROM sync_jobs WHERE id=?`, jobID).Scan(&jobState); err != nil || jobState != "cancelled" {
+		t.Fatalf("second PATCH's job was not discarded: %s %v", jobState, err)
+	}
+	drainAll(t, f.srv)
+	var jobCount int
+	if err := f.srv.DB.QueryRow(`SELECT COUNT(*) FROM sync_jobs WHERE kind='pr.text' AND id>?`, jobID).Scan(&jobCount); err != nil {
+		t.Fatal(err)
+	}
+	remote := f.fake.PR(1)["title"]
+	if status := f.author.do(http.MethodPost, f.base+"/sync-comments", nil, nil); status != http.StatusOK {
+		t.Fatalf("GitHub pull status %d", status)
+	}
+	var local struct{ Title string }
+	if status := f.author.do(http.MethodGet, f.base, nil, &local); status != http.StatusOK {
+		t.Fatalf("GET status %d", status)
+	}
+	t.Logf("new text jobs: %d, GitHub title: %q, Unbottle title after pull: %q", jobCount, remote, local.Title)
+	if jobCount != 1 || remote != title || local.Title != title {
+		t.Fatal("the first request's acknowledged title was not mirrored and did not survive the pull")
 	}
 }
