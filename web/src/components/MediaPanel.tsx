@@ -621,6 +621,8 @@ function Recorder({ onDone, onProblem, disabled }: { onDone: (b: Blob) => void; 
 
 type CodeOnScreen = { filePath?: string; line?: number; sectionKey?: string };
 
+const wholeLink = ({ sectionKey, filePath, line }: CodeOnScreen): CodeOnScreen => ({ sectionKey, filePath, line });
+
 function useCodeLink(currentCode: Props["currentCode"], codeOnScreen: boolean) {
   const hintId = useId();
   const [missed, setMissed] = useState(false);
@@ -692,7 +694,7 @@ function ChapterEditor({
             onChange={(e) => update(i, { startSec: Number(e.target.value) })}
           />
           <input aria-label={`Chapter ${i + 1} title`} value={c.title} onChange={(e) => update(i, { title: e.target.value })} />
-          <select aria-label={`Chapter ${i + 1} section`} value={c.sectionKey ?? ""} onChange={(e) => update(i, { sectionKey: e.target.value || undefined })}>
+          <select aria-label={`Chapter ${i + 1} section`} value={c.sectionKey ?? ""} onChange={(e) => update(i, wholeLink({ sectionKey: e.target.value || undefined }))}>
             <option value="">No section</option>
             {sections.map((s) => (
               <option key={s.key} value={s.key}>
@@ -707,7 +709,7 @@ function ChapterEditor({
             className="link"
             disabled={!codeOnScreen}
             aria-describedby={codeLink.hintId}
-            onClick={() => codeLink.link((code) => update(i, code))}
+            onClick={() => codeLink.link((code) => update(i, wholeLink(code)))}
             title="Link to the code currently on screen"
             aria-label={`Link chapter ${i + 1} to the code on screen`}
           >
@@ -798,7 +800,7 @@ function DiagramEditor({
               elements animate in.
             </p>
             <div className="row">
-              <select aria-label="Section for this step" value={step.sectionKey ?? ""} onChange={(e) => update({ sectionKey: e.target.value || undefined })}>
+              <select aria-label="Section for this step" value={step.sectionKey ?? ""} onChange={(e) => update(wholeLink({ sectionKey: e.target.value || undefined }))}>
                 <option value="">Link to section…</option>
                 {sections.map((s) => (
                   <option key={s.key} value={s.key}>
@@ -806,7 +808,7 @@ function DiagramEditor({
                   </option>
                 ))}
               </select>
-              <button disabled={!codeOnScreen} aria-describedby={codeLink.hintId} onClick={() => codeLink.link(update)}>
+              <button disabled={!codeOnScreen} aria-describedby={codeLink.hintId} onClick={() => codeLink.link((code) => update(wholeLink(code)))}>
                 Link to code on screen
               </button>
               {codeLink.hint}

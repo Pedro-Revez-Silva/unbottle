@@ -386,7 +386,8 @@ write access closing the editor, and a comparison closing the open comment box.
 `media-polish.spec.ts` covers multiple uploads, rejection/retry, comparisons,
 diagrams (including invalid Mermaid), video chapters, walkthrough assignment by
 menu/drag, the phone drawer, and diagram steps that link only to code on screen at
-the click, never to a comment thread or a row that only grazes the edge. Evidence and demonstrations use synthetic data.
+the click, never to a comment thread or a row that only grazes the edge, with a
+relink or a chosen section replacing the whole link of a step or chapter. Evidence and demonstrations use synthetic data.
 
 `recording.spec.ts` uses a canvas screen and oscillator microphone with Chromium's
 real recorder: start/stop/upload/reload, ended share, leaving mid-recording, late

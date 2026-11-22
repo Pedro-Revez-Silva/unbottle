@@ -493,13 +493,6 @@ type Anchor = { sectionKey?: string; filePath?: string; line?: number };
 const anchorOf = ({ sectionKey, filePath, line }: Anchor) => ({ sectionKey, filePath, line });
 
 test("relinking a diagram step or a chapter, or choosing its section, replaces the whole code link", async ({ app, page }, info) => {
-  let ffmpeg = true;
-  try {
-    execFileSync("ffmpeg", ["-version"], { stdio: "ignore" });
-  } catch {
-    ffmpeg = false;
-  }
-  test.skip(!ffmpeg, "ffmpeg is needed to make and process the test video");
   const video = info.outputPath("walkthrough.mp4");
   execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:d=4:r=24", "-c:v", "libx264", "-pix_fmt", "yuv420p", video]);
   await app.signIn(page);
