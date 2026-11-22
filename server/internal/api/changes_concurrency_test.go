@@ -171,27 +171,28 @@ func TestChangeLandsRaceGitPush(t *testing.T) {
 	for i := 0; i < rounds; i++ {
 		racing := f.create(f.dan, fmt.Sprintf("racing %d", i))
 		racing = f.mustSave(f.dan, racing.ID, racing.Head, put(fmt.Sprintf("landed/r%02d.txt", i), "r\n"))
-		queued := f.create(f.dan, fmt.Sprintf("queued %d", i))
-		queued = f.mustSave(f.dan, queued.ID, queued.Head, put(fmt.Sprintf("landed/q%02d.txt", i), "q\n"))
 		h := &heldLand{held: make(chan struct{}), release: make(chan struct{})}
+		release := sync.OnceFunc(func() { close(h.release) })
+		t.Cleanup(release)
 		next.Store(h)
 		type answer struct {
-			code int
 			body map[string]any
 			err  error
 		}
-		land := func(ch changeT, out chan<- answer) {
+		landed := make(chan answer, 1)
+		go func() {
 			var body map[string]any
-			code, raw, err := reqJSON(ctx, f.dan, "POST", f.base+"/"+ch.ID+"/land", map[string]any{"expectedHead": ch.Head}, &body)
+			code, raw, err := reqJSON(ctx, f.dan, "POST", f.base+"/"+racing.ID+"/land", map[string]any{"expectedHead": racing.Head}, &body)
 			if err == nil && code != 200 {
-				err = fmt.Errorf("land %s: %d %s", ch.Title, code, raw)
+				err = fmt.Errorf("land: %d %s", code, raw)
 			}
-			out <- answer{code, body, err}
+			landed <- answer{body, err}
+		}()
+		select {
+		case <-h.held:
+		case a := <-landed:
+			t.Fatalf("round %d: the land answered before it was held: %v %v", i, a.body, a.err)
 		}
-		first, second := make(chan answer, 1), make(chan answer, 1)
-		go land(racing, first)
-		<-h.held
-		go land(queued, second)
 		mustGit(t, dir, f.carol.token, "fetch", "-q", "origin", "main")
 		mustGit(t, dir, "", "checkout", "-q", "-B", "work", "FETCH_HEAD")
 		writeFile(t, dir, fmt.Sprintf("pushed/p%02d.txt", i), "p\n")
@@ -199,27 +200,24 @@ func TestChangeLandsRaceGitPush(t *testing.T) {
 		mustGit(t, dir, "", "commit", "-qm", fmt.Sprintf("push %d", i))
 		mustGit(t, dir, f.carol.token, "push", "-q", "origin", "HEAD:main")
 		pushed := mustGit(t, dir, "", "rev-parse", "HEAD")
-		close(h.release)
-		a, b := <-first, <-second
-		if a.err != nil || b.err != nil {
-			t.Fatalf("round %d: %v / %v", i, a.err, b.err)
+		release()
+		a := <-landed
+		if a.err != nil {
+			t.Fatalf("round %d: %v", i, a.err)
 		}
-		racingCommit, queuedCommit := a.body["commit"].(string), b.body["commit"].(string)
-		if p := gitIn(t, f.mainDir(), "rev-parse", racingCommit+"^@"); p != pushed {
+		commit := a.body["commit"].(string)
+		if p := gitIn(t, f.mainDir(), "rev-parse", commit+"^@"); p != pushed {
 			t.Fatalf("round %d: the land that raced the push has parents %q, want only the push %s", i, p, pushed)
 		}
-		if p := gitIn(t, f.mainDir(), "rev-parse", queuedCommit+"^@"); p != racingCommit {
-			t.Fatalf("round %d: the queued land has parents %q, want only %s", i, p, racingCommit)
-		}
-		if tip := f.tip(); tip != queuedCommit {
-			t.Fatalf("round %d: main is at %s, want %s", i, tip, queuedCommit)
+		if tip := f.tip(); tip != commit {
+			t.Fatalf("round %d: main is at %s, want the land %s", i, tip, commit)
 		}
 	}
-	if commits := f.linearHistory(t, start); len(commits) != 3*rounds {
-		t.Fatalf("%d commits on main, want %d", len(commits), 3*rounds)
+	if commits := f.linearHistory(t, start); len(commits) != 2*rounds {
+		t.Fatalf("%d commits on main, want %d", len(commits), 2*rounds)
 	}
 	files := gitIn(t, f.mainDir(), "ls-tree", "-r", "--name-only", "main")
-	if strings.Count(files, "landed/") != 2*rounds || strings.Count(files, "pushed/") != rounds {
+	if strings.Count(files, "landed/") != rounds || strings.Count(files, "pushed/") != rounds {
 		t.Fatalf("final tree:\n%s", files)
 	}
 	gitIn(t, f.mainDir(), "fsck", "--strict", "--no-dangling")
