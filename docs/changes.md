@@ -474,10 +474,10 @@ Reading them:
   percentile is 61 ms on a fresh database.
 - **Sustained load.** The 1.5 s-pause run repeated 12 times back to back on
   one fresh server (about 3 minutes, 60,000 saves and 12,000 land attempts of
-  which 552 conflict and stay open), three times before and three times after
-  the fix below, alternating, without Litestream (runs `before-1..3` and
-  `after-2..4` of the measurement scripts). Each cell is the range across the
-  three runs of the median of three consecutive intervals:
+  which 552 conflict and stay open, leaving 11,448 landed), three times before
+  and three times after the fix below, without Litestream, in the order before,
+  before, after, before, after, after over about 45 minutes. Each cell is the
+  range across the three runs of the median of three consecutive intervals:
 
   | save, ms | intervals 1-3 | 4-6 | 7-9 | 10-12 |
   |---|---|---|---|---|
@@ -490,10 +490,13 @@ Reading them:
 
   Saves held 406 to 526 per second in every interval. Lands are dominated by
   waiting in the branch's queue (every agent lands at about the same moment):
-  their 95th percentile was 1.5 to 2.6 s before and 1.8 to 4.1 s after, with no
-  trend in either. The worst single save was 2.4 s both before and after; such
-  pauses came in short spells in which lands also slowed, on a machine shared
-  with other builds, and did not grow over the run.
+  the same three-interval medians of their 95th percentile were 1.5 to 2.6 s
+  before and 1.8 to 4.1 s after, single intervals peaking at 4.6 s before and
+  4.8 s after, and in every run higher in the last three intervals than in the
+  first three. The worst single save was 2.4 s both before and after; before
+  the fix the median of the worst save per interval also rose from 0.8-1.0 s in
+  the first three intervals to 1.5-2.1 s in the last three. The machine was
+  shared with other builds throughout.
 
   The cause was the overlap query, which runs inside every save's write
   transaction: without statistics SQLite read it from the (repository, branch)
@@ -504,25 +507,29 @@ Reading them:
   the change touched plus the changes that share that path, which a shared
   file touched by many open changes still makes larger.
 
-  The write-ahead log was not the cause. Without Litestream it restarted 53 to
-  63 times in each three-minute run, before and after alike, the checkpoint
-  never fell more than about 2,100 frames behind the log's end, and the file's
-  high-water mark stayed between 93 and 117 MB. On a server degraded by the
-  old query, a truncating checkpoint (p95 901 ms afterwards) or a process
-  restart on the same data (1,009 ms) did not bring latency back.
+  The write-ahead log was not the cause. Sampled once a second without
+  Litestream, it restarted 53 to 63 times in each three-minute run, before and
+  after alike, the checkpoint was never seen more than about 2,100 frames
+  behind the log's end, and the file's high-water mark stayed between 93 and
+  118 MB. On a server degraded by the old query, one more interval gave a p95
+  of 636 ms; after a truncating checkpoint it gave 901 ms, and after a process
+  restart on the same data 1,009 ms.
 - **With Litestream 0.5.2, the version `deploy/compose.yml` runs, the
   write-ahead log kept growing under this load.** In one run each before and
   after the fix with Litestream replicating to a local file replica, the log
-  restarted once (at startup) and grew by about 550 MB a minute to 1.9 GB in
-  three minutes. Replication stayed intact: the restored replica passed
+  restarted once (at startup) and grew by 542 and 621 MB a minute to about
+  1.87 GB in three minutes. Replication stayed intact: the restored replica passed
   `integrity_check` and matched the live database's row counts. In 0.5.2 the
   periodic checkpoint in Litestream's sync loop is commented out, and Litestream
   holds a read transaction so that the application's own automatic checkpoint
-  can't restart the log. Saves in the Litestream run after the fix had a 95th
-  percentile of 21 to 28 ms; before the fix they reached 825 to 919 ms in the
-  last six intervals. Litestream 0.5.18, in one run, kept the log under 31 MB
-  but raised the save 95th percentile to 700-1,300 ms, so changing the
-  Litestream version or its checkpoint settings is a separate, measured change.
+  can't restart the log. In the Litestream run after the fix the
+  three-interval medians of the save 95th percentile were 21 to 28 ms, with one
+  interval at 849 ms; before the fix those medians reached 825 and 919 ms in
+  the last six intervals, with one interval at 1,732 ms. Litestream 0.5.18, in
+  one run, kept the log at about 31 MB at most, but the save 95th percentile
+  rose from 82-123 ms in its first three intervals to 657-1,313 ms in most later
+  ones, so changing the Litestream version or its checkpoint settings is a
+  separate, measured change.
 - Where a save's time goes: the server uses one to six of the 24 cores.
   Requests wait for the database's 8 SQLite connections; in a block profile
   about 99% of waiting is for a connection, about half of it while
