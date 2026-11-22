@@ -57,6 +57,12 @@ The review experience includes:
   change page show the checks for the revision or head shown, with findings in
   the diff, and mark results for earlier revisions as earlier. They record
   results only: nothing runs them and they gate nothing. See [checks](docs/checks.md).
+- **Secret files (experimental)**: a hosted repository's writers push and pull
+  its `.env`-style files with the CLI, encrypted at rest, kept out of Git,
+  never sent to a browser or through MCP, and nonexistent to everyone without
+  `write` except workspace administrators reading the audit log. Off by default
+  (`UNBOTTLE_SECRET_FILES`). See
+  [secret files](docs/secret-files.md).
 - **Media from CI**: CI uploads screenshots and recordings with an API token, tied to the commit they were made for and grouped per run. Before/after image comparisons are shown with a slider. Videos can be transcribed: captions, a clickable transcript, and search over what was said.
 - **Agent-friendly**: an MCP server at `/mcp` gives agents a PR's full context in walkthrough order (with hunk IDs, review state, failing checks and video transcripts), plus comments, reviews, metadata and suggestions, and lets them propose walkthroughs for the author to accept. `unbottle pr context <id>` prints the same context. See [Agents](#agents).
 
@@ -262,6 +268,7 @@ GitHub App permissions: Pull requests (read/write), Contents (read/write, to app
 | `UNBOTTLE_SETUP_TOKEN` | – | Unlocks `/setup` (GitHub App creation) for non-loopback clients while sign-in is unconfigured |
 | `UNBOTTLE_LOG_FORMAT` / `UNBOTTLE_LOG_LEVEL` | `text` / `info` | `json` for structured logs; level `debug`, `info`, `warn` or `error` |
 | `UNBOTTLE_CHANGES` | `off` | `on` lets agents create, edit and land [changes](docs/changes.md) on hosted repositories; the server checks Git at startup and refuses to start if it lacks what changes need |
+| `UNBOTTLE_SECRET_FILES` | `off` | `on` lets writers of hosted repositories push and pull encrypted [secret files](docs/secret-files.md) with API tokens |
 | `UNBOTTLE_TRANSCRIBE_CMD` | – | Speech-to-text command for video transcripts, e.g. `whisper-cli -m model.bin -ovtt -of {out} {in}` ([details](docs/ci-media.md#transcripts)) |
 
 ## Using it
@@ -286,6 +293,8 @@ unbottle change watch work                   # saves edits as they settle; print
 unbottle change status work | save work | sync work | land work
 unbottle check report -repo app -commit $SHA -name tests -status failed -annotations findings.json   # docs/checks.md
 unbottle check list -pr 12                  # checks per revision; inside a change directory, per head
+unbottle secrets push notes -dir . config/.env   # with UNBOTTLE_SECRET_FILES=on (docs/secret-files.md)
+unbottle secrets pull notes ../notes-secrets     # files readable by you only; values are never printed
 ```
 
 ### Trying the GitHub flow without GitHub

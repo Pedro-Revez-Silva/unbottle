@@ -43,6 +43,10 @@ func (e *chNetErr) Unwrap() error { return e.err }
 
 var chHTTP = &http.Client{}
 
+var chSecretHTTP = &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	return fmt.Errorf("the server redirected to %s; secret files are never sent or fetched across a redirect", req.URL.Redacted())
+}}
+
 func newAPI(server string) *chAPI {
 	server = strings.TrimRight(server, "/")
 	token := cfg.tokenFor(server)
@@ -61,6 +65,10 @@ func (a *chAPI) repoPath(repo string, rest ...string) string {
 }
 
 func (a *chAPI) send(ctx context.Context, method, p string, body []byte) (*http.Response, error) {
+	return a.sendWith(ctx, chHTTP, method, p, body, "application/json")
+}
+
+func (a *chAPI) sendWith(ctx context.Context, client *http.Client, method, p string, body []byte, contentType string) (*http.Response, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -70,13 +78,13 @@ func (a *chAPI) send(ctx context.Context, method, p string, body []byte) (*http.
 		return nil, err
 	}
 	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Type", contentType)
 	}
 	if a.token != "" {
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
 	a.requests.Add(1)
-	resp, err := chHTTP.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, &chNetErr{fmt.Errorf("can't reach Unbottle at %s: %w", a.server, err)}
 	}
@@ -102,6 +110,10 @@ func (a *chAPI) send(ctx context.Context, method, p string, body []byte) (*http.
 }
 
 func (a *chAPI) call(ctx context.Context, method, p string, in, out any) error {
+	return a.callWith(ctx, chHTTP, method, p, in, out)
+}
+
+func (a *chAPI) callWith(ctx context.Context, client *http.Client, method, p string, in, out any) error {
 	var body []byte
 	switch b := in.(type) {
 	case nil:
@@ -115,7 +127,7 @@ func (a *chAPI) call(ctx context.Context, method, p string, in, out any) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	resp, err := a.send(ctx, method, p, body)
+	resp, err := a.sendWith(ctx, client, method, p, body, "application/json")
 	if err != nil {
 		return err
 	}

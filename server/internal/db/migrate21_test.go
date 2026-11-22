@@ -38,8 +38,8 @@ func TestChecksMigrationAddsReportsThatFollowTheirRepository(t *testing.T) {
 	defer m.Close()
 	var version int
 	m.QueryRow(`PRAGMA user_version`).Scan(&version)
-	if version != len(migrations) || version != 21 {
-		t.Fatalf("user_version %d, want 21", version)
+	if version != len(migrations) {
+		t.Fatalf("user_version %d, want %d", version, len(migrations))
 	}
 	sha := "0123456789abcdef0123456789abcdef01234567"
 	if _, err := m.Exec(`INSERT INTO check_reports(repo_id, commit_sha, name, status) VALUES(1, ?, 'tests', 'running')`, sha); err != nil {

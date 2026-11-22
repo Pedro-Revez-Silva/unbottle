@@ -43,7 +43,7 @@ The checksum detects truncation and accidental damage. It is not a signature: so
 `GET /api/audit/export` streams the caller's current workspace audit trail as an archive.
 
 - **Who can export:** workspace administrators only (WorkOS role `admin`). Members get 403, signed-out callers 401.
-- **Scope:** the caller's current workspace and nothing else. No parameter selects another workspace. `tenant`, `tenantId`, `all` and `scope` are refused with 400, as is any unknown parameter. System-wide entries (tenant 0) are not included; they are for operators.
+- **Scope:** the caller's current workspace and nothing else. No parameter selects another workspace. `tenant`, `tenantId`, `all` and `scope` are refused with 400, as is any unknown parameter. System-wide entries (tenant 0) are not included; they are for operators. Entries about [secret files](secret-files.md) (`secret_file.read`, `.written`, `.deleted`) are included like every other entry, whether or not the administrator has a grant on the repository: they name the repository, path, version, account and token, never the content.
 - **Response headers:**
   - `Content-Type: application/x-ndjson`
   - `Content-Disposition: attachment; filename="unbottle-audit-<workspace>-<after>-<through>.jsonl"`

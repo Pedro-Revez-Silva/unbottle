@@ -277,6 +277,24 @@ hosting milestone above; further repository policies remain phase-two work.
 
 ## P2: close scope and reliability gaps
 
+### Secret files inside a change directory
+
+[Secret files](secret-files.md) are pulled next to a change directory, never into
+it, because a change directory sends what it contains. Bringing them in needs
+every way a file leaves that directory (save, watch, conflict resolution, the
+write journal, a checkout nested in another) to keep a secret's bytes out, for
+example by holding back any file whose content matches a placed secret.
+
+### API token scopes
+
+Every API token can do everything its owner can, and any signed-in browser
+session can create one (Settings, or `unbottle auth login`, whose sign-in runs in
+the browser). So a writer's browser session can create a token that reads the
+repository's [secret files](secret-files.md), although the web app itself never
+receives a value. Add scopes to tokens, require a fresh sign-in when a scope as
+sensitive as secret files is granted, and let agents get least-privilege tokens.
+This changes `server/internal/auth` for every token.
+
 ### MCP file uploads
 
 The trial scope mentions media uploads over MCP, but the current tools only add

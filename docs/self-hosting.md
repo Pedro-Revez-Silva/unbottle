@@ -127,6 +127,10 @@ what they need. Their objects live under `/data/mirrors/change-stores/`, inside
 the normal data volume, and must be backed up with SQLite like the
 repositories.
 
+[Secret files](secret-files.md) are off by default. `UNBOTTLE_SECRET_FILES=on`
+turns them on. Their encrypted contents are in SQLite; restoring them needs the
+same `UNBOTTLE_SECRET`, and losing or changing it makes them unreadable.
+
 ## 3. Connect GitHub
 
 Basic mode uses a GitHub **OAuth App**: developers authorize once, and Unbottle

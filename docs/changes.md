@@ -591,8 +591,8 @@ directory brought down, and new files. Nothing else:
   `id_ed25519`, `.netrc`, `_netrc`, `.npmrc`, `.pypirc`, `.git-credentials`,
   `credentials.json`, `credentials` or `*.tfvars` is held back as
   `likely_secret` when it is new or edited (a deletion is sent); `status` and
-  `watch` say so, and only `save -include <path>` sends it. This is a guard against an accident, not the secret-files
-  feature (not built): an included file is an ordinary file in the change.
+  `watch` say so, and only `save -include <path>` sends it. This is a guard against an accident, not
+  [secret files](secret-files.md), which are never placed in a change directory: an included file is an ordinary file in the change.
 - **Only regular files.** Symlinks, sockets, pipes and devices here are reported
   as `not saved` and left alone, even where a file was; files of the change
   below a directory that a symlink or special file replaced are held back as
@@ -667,7 +667,7 @@ edit took 0.07 s. A checkout of more than 100000 files is refused.
 One writer per change, its owner: when the change moves on the server under a
 directory (another directory or a REST client saved it), the directory's
 commands refuse with `head_moved` and `watch` stops. No virtual filesystem, no
-secret files, POSIX file modes only (not tested on Windows), SHA-1 repositories
+[secret files](secret-files.md) in the directory, POSIX file modes only (not tested on Windows), SHA-1 repositories
 only.
 
 ## REST
@@ -1272,5 +1272,5 @@ Reading them:
   in the changes store. Do not prune the repository's own store either: change
   bases are borrowed from it.
 - No private changes: everyone who can read the repository sees every change.
-- No secret files.
+- No [secret files](secret-files.md) in a change directory: they are pulled next to it.
 - SHA-1 repositories only.

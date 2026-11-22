@@ -158,6 +158,12 @@ func run() error {
 	if srv.RepoVisibility {
 		slog.Info("workspace-readable repositories are on: members without a grant can read published branches of repositories set to workspace visibility")
 	}
+	if srv.SecretFiles, err = onOff("UNBOTTLE_SECRET_FILES"); err != nil {
+		return err
+	}
+	if srv.SecretFiles {
+		slog.Info("secret files are on: writers of repositories hosted by Unbottle can push and pull encrypted secret files with API tokens")
+	}
 	if srv.PublicRepos, err = onOff("UNBOTTLE_PUBLIC_REPOS"); err != nil {
 		return err
 	}

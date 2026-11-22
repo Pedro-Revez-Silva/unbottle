@@ -51,6 +51,21 @@ Turning the setting off serves every repository as private again. See
 [repository permissions](repository-permissions.md#workspace-readable-repositories-and-published-branches).
 Anonymous readers exist only for public repositories, below.
 
+## Secret files
+
+`UNBOTTLE_SECRET_FILES` is `off` by default. When it is on, writers of a repository hosted
+by Unbottle can push and pull its secret files with the CLI. Contents are encrypted with
+AES-256-GCM under a key derived from `UNBOTTLE_SECRET` with its own label, are sent to and
+accepted from API tokens only (a session cookie is refused on those routes, so the web app
+never receives a value), never pass through MCP, and every read, write and removal is
+audited without its content. To everyone without `write` on the repository, readers
+included, they answer exactly as a repository that does not exist. The one exception is
+the workspace audit log: its readers, workspace administrators, see the paths and versions
+of secret files read and written, as they see private branch names. Paths, sizes and
+versions are stored in the clear. A signed-in session can still create an API token that
+reads them, as for every other API; token scopes are not built. See
+[secret files](secret-files.md).
+
 ## Public repositories
 
 `UNBOTTLE_PUBLIC_REPOS` is `off` by default and has no effect unless

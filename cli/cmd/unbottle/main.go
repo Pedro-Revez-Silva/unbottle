@@ -41,6 +41,11 @@ Usage:
   unbottle repo add <owner/repo | url | path>
   unbottle repo create <name>                    (a repository hosted by Unbottle)
   unbottle repo push <name> [branch...]          (copy branches into it as a bundle; default: current)
+  unbottle secrets list <repo>                   (secret files: names, sizes, who and when; never values)
+  unbottle secrets history <repo> <path>
+  unbottle secrets push <repo> [-dir D] <path>...
+  unbottle secrets pull <repo> <dir> [-force] [path...]   (files readable by you only)
+  unbottle secrets remove <repo> <path>...
   unbottle repo info <name>                      default branch, permission, protection, clone URL
   unbottle repo clone <name> [dir]               git clone over HTTP with this CLI as credential helper
   unbottle repo ls <name> [path] [-rev R]        list a directory at a branch, tag or commit
@@ -95,6 +100,13 @@ func main() {
 		}
 		if err := changeMain(os.Args[2:]); err != nil {
 			changeFail(err)
+		}
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "secrets" {
+		if err := secretsMain(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "unbottle:", err)
+			os.Exit(1)
 		}
 		return
 	}

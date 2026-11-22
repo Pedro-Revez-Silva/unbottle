@@ -113,6 +113,7 @@ type Service struct {
 	APIURL    string    // GitHub REST base for user clients
 	PublicURL string
 	key       []byte
+	secret    string
 
 	// Dev mode: everyone is this user, acting with this client (may be nil).
 	DevUser   User
@@ -160,7 +161,7 @@ func New(db *sql.DB, secret string) (*Service, error) {
 		return nil, errors.New("UNBOTTLE_SECRET must be at least 32 characters")
 	}
 	k := sha256.Sum256([]byte("unbottle-token-encryption:" + secret))
-	return &Service{DB: db, key: k[:], clients: map[int64]cachedClient{}}, nil
+	return &Service{DB: db, key: k[:], secret: secret, clients: map[int64]cachedClient{}}, nil
 }
 
 // Enabled reports whether people sign in (anything but dev mode).

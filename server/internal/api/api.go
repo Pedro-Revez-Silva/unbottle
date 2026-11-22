@@ -53,6 +53,7 @@ type Server struct {
 	GitHTTPDisabled bool
 	RepoVisibility  bool
 	PublicRepos     bool
+	SecretFiles     bool
 	PublicDB        *sql.DB
 
 	mirrors sync.Map // repo name -> *gitx.Mirror
@@ -226,6 +227,7 @@ func (s *Server) Routes() http.Handler {
 
 	s.labRoutes(h)
 	s.changeRoutes(h)
+	s.secretFileRoutes(h)
 
 	h("GET /api/prs/{id}/agent-context", s.agentContext)
 	mux.Handle("/mcp", s.mcpHandler())
