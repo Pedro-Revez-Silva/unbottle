@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -147,68 +148,79 @@ func TestChangeConcurrentSameFile(t *testing.T) {
 	}
 }
 
+type heldLand struct{ held, release chan struct{} }
+
 func TestChangeLandsRaceGitPush(t *testing.T) {
 	f := newChangeFixture(t)
 	ctx := context.Background()
 	start := f.tip()
-	const lands, pushes = 80, 8
-	results := make([]agentOutcome, lands)
-	var wg sync.WaitGroup
-	for i := 0; i < lands; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			results[i] = agentLand(ctx, f, f.dan, fmt.Sprintf("land %d", i), fmt.Sprintf("landed/l%02d.txt", i), "x\n")
-		}(i)
-	}
-	pushErr := make(chan error, 1)
-	go func() {
-		work := t.TempDir()
-		if out, err := gitAuth(t, work, f.carol.token, "clone", "-q", f.h.url, "p"); err != nil {
-			pushErr <- fmt.Errorf("clone: %v %s", err, out)
-			return
-		}
-		dir := filepath.Join(work, "p")
-		for i := 0; i < pushes; i++ {
-			writeFile(t, dir, fmt.Sprintf("pushed/p%02d.txt", i), "p\n")
-			if out, err := gitAuth(t, dir, "", "add", "-A"); err != nil {
-				pushErr <- fmt.Errorf("add: %v %s", err, out)
-				return
-			}
-			if out, err := gitAuth(t, dir, "", "commit", "-qm", fmt.Sprintf("push %d", i)); err != nil {
-				pushErr <- fmt.Errorf("commit: %v %s", err, out)
-				return
-			}
-			for attempt := 0; ; attempt++ {
-				if _, err := gitAuth(t, dir, f.carol.token, "push", "-q", "origin", "HEAD:main"); err == nil {
-					break
-				}
-				if attempt > 200 {
-					pushErr <- fmt.Errorf("push %d never got through", i)
-					return
-				}
-				if out, err := gitAuth(t, dir, f.carol.token, "pull", "-q", "--rebase", "origin", "main"); err != nil {
-					pushErr <- fmt.Errorf("pull: %v %s", err, out)
-					return
-				}
+	var next atomic.Pointer[heldLand]
+	f.hook(func(_ context.Context, stage string) error {
+		if stage == "land-copied" {
+			if h := next.Swap(nil); h != nil {
+				close(h.held)
+				<-h.release
 			}
 		}
-		pushErr <- nil
-	}()
-	wg.Wait()
-	if err := <-pushErr; err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range results {
-		if r.err != nil || r.code != 200 {
-			t.Fatalf("land %s: %d %v %s", r.file, r.code, r.err, r.reason)
+		return nil
+	})
+	work := t.TempDir()
+	mustGit(t, work, f.carol.token, "clone", "-q", f.h.url, "p")
+	dir := filepath.Join(work, "p")
+	const rounds = 8
+	for i := 0; i < rounds; i++ {
+		racing := f.create(f.dan, fmt.Sprintf("racing %d", i))
+		racing = f.mustSave(f.dan, racing.ID, racing.Head, put(fmt.Sprintf("landed/r%02d.txt", i), "r\n"))
+		queued := f.create(f.dan, fmt.Sprintf("queued %d", i))
+		queued = f.mustSave(f.dan, queued.ID, queued.Head, put(fmt.Sprintf("landed/q%02d.txt", i), "q\n"))
+		h := &heldLand{held: make(chan struct{}), release: make(chan struct{})}
+		next.Store(h)
+		type answer struct {
+			code int
+			body map[string]any
+			err  error
+		}
+		land := func(ch changeT, out chan<- answer) {
+			var body map[string]any
+			code, raw, err := reqJSON(ctx, f.dan, "POST", f.base+"/"+ch.ID+"/land", map[string]any{"expectedHead": ch.Head}, &body)
+			if err == nil && code != 200 {
+				err = fmt.Errorf("land %s: %d %s", ch.Title, code, raw)
+			}
+			out <- answer{code, body, err}
+		}
+		first, second := make(chan answer, 1), make(chan answer, 1)
+		go land(racing, first)
+		<-h.held
+		go land(queued, second)
+		mustGit(t, dir, f.carol.token, "fetch", "-q", "origin", "main")
+		mustGit(t, dir, "", "checkout", "-q", "-B", "work", "FETCH_HEAD")
+		writeFile(t, dir, fmt.Sprintf("pushed/p%02d.txt", i), "p\n")
+		mustGit(t, dir, "", "add", "-A")
+		mustGit(t, dir, "", "commit", "-qm", fmt.Sprintf("push %d", i))
+		mustGit(t, dir, f.carol.token, "push", "-q", "origin", "HEAD:main")
+		pushed := mustGit(t, dir, "", "rev-parse", "HEAD")
+		close(h.release)
+		a, b := <-first, <-second
+		if a.err != nil || b.err != nil {
+			t.Fatalf("round %d: %v / %v", i, a.err, b.err)
+		}
+		racingCommit, queuedCommit := a.body["commit"].(string), b.body["commit"].(string)
+		if p := gitIn(t, f.mainDir(), "rev-parse", racingCommit+"^@"); p != pushed {
+			t.Fatalf("round %d: the land that raced the push has parents %q, want only the push %s", i, p, pushed)
+		}
+		if p := gitIn(t, f.mainDir(), "rev-parse", queuedCommit+"^@"); p != racingCommit {
+			t.Fatalf("round %d: the queued land has parents %q, want only %s", i, p, racingCommit)
+		}
+		if tip := f.tip(); tip != queuedCommit {
+			t.Fatalf("round %d: main is at %s, want %s", i, tip, queuedCommit)
 		}
 	}
-	if commits := f.linearHistory(t, start); len(commits) != lands+pushes {
-		t.Fatalf("%d commits on main, want %d", len(commits), lands+pushes)
+	if commits := f.linearHistory(t, start); len(commits) != 3*rounds {
+		t.Fatalf("%d commits on main, want %d", len(commits), 3*rounds)
 	}
 	files := gitIn(t, f.mainDir(), "ls-tree", "-r", "--name-only", "main")
-	if strings.Count(files, "landed/") != lands || strings.Count(files, "pushed/") != pushes {
+	if strings.Count(files, "landed/") != 2*rounds || strings.Count(files, "pushed/") != rounds {
 		t.Fatalf("final tree:\n%s", files)
 	}
+	gitIn(t, f.mainDir(), "fsck", "--strict", "--no-dangling")
 }
