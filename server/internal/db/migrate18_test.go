@@ -48,7 +48,6 @@ func TestChangesMigrationKeepsExistingDataAndCascades(t *testing.T) {
 		`INSERT INTO changes(id, tenant_id, repo_id, target, owner_id, title, base, head, created_at, updated_at) VALUES('ch_a', 10, 1, 'main', 1, 'x', 'b', 'h', 't', 't'), ('ch_b', 10, 2, 'main', 1, 'y', 'b', 'h', 't', 't')`,
 		`INSERT INTO change_paths(change_id, repo_id, target, path) VALUES('ch_a', 1, 'main', 'a.txt'), ('ch_b', 2, 'main', 'a.txt')`,
 		`INSERT INTO change_idempotency(repo_id, user_id, key, request_hash, status, response, created_at) VALUES(1, 1, 'k', 'h', 201, '{}', 't')`,
-		`INSERT INTO change_refreshes(repo_id, target) VALUES(1, 'main'), (2, 'main')`,
 	} {
 		if _, err := m.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
@@ -67,8 +66,8 @@ func TestChangesMigrationKeepsExistingDataAndCascades(t *testing.T) {
 		t.Fatal(err)
 	}
 	var left int
-	m.QueryRow(`SELECT (SELECT COUNT(*) FROM changes) + (SELECT COUNT(*) FROM change_paths) + (SELECT COUNT(*) FROM change_stores) + (SELECT COUNT(*) FROM change_idempotency) + (SELECT COUNT(*) FROM change_refreshes)`).Scan(&left)
-	if left != 3 {
-		t.Fatalf("deleting a repository left %d rows of its changes (want only the other repository's 3)", left)
+	m.QueryRow(`SELECT (SELECT COUNT(*) FROM changes) + (SELECT COUNT(*) FROM change_paths) + (SELECT COUNT(*) FROM change_stores) + (SELECT COUNT(*) FROM change_idempotency)`).Scan(&left)
+	if left != 2 {
+		t.Fatalf("deleting a repository left %d rows of its changes (want only the other repository's 2)", left)
 	}
 }

@@ -18,7 +18,11 @@ func TestChangeLandsCoalescePRRefresh(t *testing.T) {
 		mustGit(t, f.h.clone, f.carol.token, "push", "-q", "origin", branch)
 		mustGit(t, f.h.clone, "", "checkout", "-q", "main")
 		var pr PR
-		if code := f.carol.do("POST", "/api/prs", map[string]any{"repo": "notes", "title": branch, "headRef": branch, "baseRef": "main"}, &pr); code != 201 {
+		base := "main"
+		if i%2 == 1 {
+			base = "refs/heads/main"
+		}
+		if code := f.carol.do("POST", "/api/prs", map[string]any{"repo": "notes", "title": branch, "headRef": branch, "baseRef": base}, &pr); code != 201 {
 			t.Fatalf("PR %s: %d", branch, code)
 		}
 		ids = append(ids, pr.ID)

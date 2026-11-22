@@ -223,6 +223,7 @@ type changeWriteOut struct {
 type ownerWrite struct {
 	route, key, expected string
 	body                 any
+	replayFirst          bool
 }
 
 func changeDecode(w http.ResponseWriter, r *http.Request, n int64, v any) error {
@@ -272,6 +273,16 @@ func (s *Server) beginOwnerWrite(w http.ResponseWriter, r *http.Request, decode 
 	}
 	hash := labRequestHash(wr.route, ch.ID, wr.body)
 	if ch.State == "open" && ch.Head == wr.expected && ch.Landing == "" {
+		if !wr.replayFirst {
+			return c, st, ch, hash, false, nil
+		}
+		rp, err := s.changeIdempotent(r.Context(), s.DB, c.repo, c.uid, wr.key, hash)
+		switch {
+		case err != nil:
+			return c, st, ch, hash, false, err
+		case rp != nil:
+			return c, st, ch, hash, true, writeReplay(w, rp)
+		}
 		return c, st, ch, hash, false, nil
 	}
 	return c, st, ch, hash, true, s.ownerWriteRefused(r.Context(), w, c, ch, wr.key, hash, wr.expected)
@@ -478,7 +489,7 @@ func (s *Server) syncChange(w http.ResponseWriter, r *http.Request) error {
 		if in.Resolutions == nil {
 			in.Resolutions = []labOp{}
 		}
-		return ownerWrite{route: "change.sync", key: in.IdempotencyKey, expected: in.ExpectedHead, body: in}, nil
+		return ownerWrite{route: "change.sync", key: in.IdempotencyKey, expected: in.ExpectedHead, body: in, replayFirst: true}, nil
 	})
 	if err != nil || done {
 		return err

@@ -45,9 +45,3 @@ CREATE TABLE IF NOT EXISTS change_idempotency (
   created_at   TEXT NOT NULL,
   PRIMARY KEY (repo_id, user_id, key)
 );
-
-CREATE TABLE IF NOT EXISTS change_refreshes (
-  repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
-  target  TEXT NOT NULL,
-  PRIMARY KEY (repo_id, target)
-) WITHOUT ROWID;

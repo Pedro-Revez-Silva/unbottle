@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/audit"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/changes"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gitx"
 )
 
 type landJob struct {
@@ -159,8 +161,16 @@ func (s *Server) landCaller(ctx context.Context, repo Repo) (context.Context, er
 
 func (s *Server) landOne(ctx context.Context, job *landJob) (changeOut, error) {
 	c, st := job.c, job.store
-	if err := s.resolveLanding(ctx, c.eng, st, c.repo, job.changeID); err != nil {
+	ctx, err := s.landCaller(ctx, c.repo)
+	if err != nil {
 		return changeOut{}, err
+	}
+	settled, err := s.resolveLanding(ctx, st, c.repo, job.changeID)
+	if err != nil {
+		return changeOut{}, err
+	}
+	if settled {
+		s.afterLand(c.eng, c.repo, job.changeID)
 	}
 	for attempt := 0; attempt < changeLandAttempts; attempt++ {
 		ctx, err := s.landCaller(ctx, c.repo)
@@ -225,7 +235,7 @@ func (s *Server) landOne(ctx context.Context, job *landJob) (changeOut, error) {
 }
 
 func errNoEdits(ch changeRow) error {
-	return errReason(409, "no_edits", nil, "%s already has this content; there is nothing to land", ch.Target)
+	return errReason(409, "no_edits", nil, "%s has no saves; there is nothing to land", ch.ID)
 }
 
 func protectedLand(rules []protection, target string) error {
@@ -264,7 +274,7 @@ func (s *Server) prepareLand(ctx context.Context, st *changes.Store, c changeCtx
 		}
 		tree = res.Tree
 	}
-	if tree == tipTree {
+	if ch.Head == ch.Base {
 		return "", "", errNoEdits(ch)
 	}
 	when := time.Now()
@@ -323,16 +333,13 @@ func (s *Server) finishLand(ctx context.Context, st *changes.Store, c changeCtx,
 	}
 	afterMove := func(cause error) (landOutcome, error) {
 		tx.Rollback()
-		return landMoved, s.recoverAfterMove(ctx, c.eng, st, c.repo, ch.ID, cause)
+		return landMoved, s.recoverAfterMove(ctx, st, c.repo, ch.ID, cause)
 	}
 	now := labNow()
 	if _, err := tx.ExecContext(ctx, `UPDATE changes SET state='landed', landed_commit=?, landing='', closed_at=?, updated_at=? WHERE id=?`, commit, now, now, ch.ID); err != nil {
 		return afterMove(err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM change_paths WHERE change_id=?`, ch.ID); err != nil {
-		return afterMove(err)
-	}
-	if err := pendRefresh(ctx, tx, c.repo, ch.Target); err != nil {
 		return afterMove(err)
 	}
 	ref := "refs/heads/" + ch.Target
@@ -347,17 +354,40 @@ func (s *Server) finishLand(ctx context.Context, st *changes.Store, c changeCtx,
 	return landMoved, nil
 }
 
-func pendRefresh(ctx context.Context, q execer, repo Repo, target string) error {
-	_, err := q.ExecContext(ctx, `INSERT OR IGNORE INTO change_refreshes(repo_id, target) VALUES(?,?)`, repo.ID, target)
-	return err
-}
-
-func (s *Server) recoverAfterMove(ctx context.Context, eng *changeEngine, st *changes.Store, repo Repo, id string, cause error) error {
+func (s *Server) recoverAfterMove(ctx context.Context, st *changes.Store, repo Repo, id string, cause error) error {
 	slog.ErrorContext(ctx, "recording a landed change failed; recovering", "change", id, "err", cause)
-	if err := s.resolveLanding(ctx, eng, st, repo, id); err != nil {
+	if _, err := s.resolveLanding(ctx, st, repo, id); err != nil {
 		return fmt.Errorf("the branch moved but recording the land failed (%v); it is completed on the next land or restart: %w", cause, err)
 	}
 	return nil
+}
+
+func (s *Server) afterLand(eng *changeEngine, repo Repo, id string) {
+	var target string
+	if err := s.DB.QueryRow(`SELECT target FROM changes WHERE id=?`, id).Scan(&target); err != nil {
+		slog.Warn("finding a recovered change's target", "change", id, "err", err)
+		return
+	}
+	s.publishChanges(repo)
+	s.scheduleBranchRefresh(eng, repo, target)
+}
+
+func landedOn(ctx context.Context, m *gitx.Mirror, commit, tip string) (bool, error) {
+	if tip == "" {
+		return false, nil
+	}
+	if commit == tip {
+		return true, nil
+	}
+	err := m.SafeCmd(ctx, nil, "merge-base", "--is-ancestor", commit, tip).Run()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.As(err, &exit) && exit.ExitCode() == 1:
+		return false, nil
+	}
+	return false, fmt.Errorf("checking whether %s is on the branch: %w", commit, err)
 }
 
 func (s *Server) clearLanding(ctx context.Context, id, commit string) {
@@ -370,32 +400,41 @@ func (s *Server) systemAudit(ctx context.Context, tx *sql.Tx, repo Repo, action 
 	audit.Record(ctx, tx, audit.Entry{TenantID: repo.TenantID, ActorKind: audit.KindSystem, Action: action, Target: changeAuditTarget(repo), Detail: detail})
 }
 
-func (s *Server) resolveLanding(ctx context.Context, eng *changeEngine, st *changes.Store, repo Repo, id string) error {
+func (s *Server) resolveLanding(ctx context.Context, st *changes.Store, repo Repo, id string) (bool, error) {
 	var target, landing, state string
 	var by int64
 	err := s.DB.QueryRowContext(ctx, `SELECT target, landing, landing_by, state FROM changes WHERE id=? AND repo_id=?`, id, repo.ID).Scan(&target, &landing, &by, &state)
 	if err != nil || landing == "" || state != "open" {
-		return err
+		return false, err
 	}
 	m, err := s.mirror(repo)
 	if err != nil {
-		return err
+		return false, err
 	}
 	tip, err := st.Tip(ctx, target)
 	if err != nil && !errors.Is(err, changes.ErrNotFound) {
-		return err
+		return false, err
 	}
-	landed := tip != "" && m.SafeIsAncestor(ctx, landing, tip)
+	present, err := st.MainHas(ctx, landing)
+	if err != nil {
+		return false, err
+	}
+	landed := false
+	if present {
+		if landed, err = landedOn(ctx, m, landing, tip); err != nil {
+			return false, err
+		}
+	}
 	parent := ""
 	if landed {
 		if parent, err = st.FirstParent(ctx, landing); err != nil {
-			return err
+			return false, err
 		}
 	}
 	sys := auth.System(ctx, "recover a change land")
 	tx, err := s.DB.BeginTx(sys, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	moved := false
@@ -404,31 +443,21 @@ func (s *Server) resolveLanding(ctx context.Context, eng *changeEngine, st *chan
 		res, err := tx.ExecContext(sys, `UPDATE changes SET state='landed', landed_commit=?, landing='', landing_by=0, closed_at=?, updated_at=? WHERE id=? AND landing=? AND state='open'`,
 			landing, now, now, id, landing)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if n, _ := res.RowsAffected(); n == 1 {
 			moved = true
 			if _, err := tx.ExecContext(sys, `DELETE FROM change_paths WHERE change_id=?`, id); err != nil {
-				return err
-			}
-			if err := pendRefresh(sys, tx, repo, target); err != nil {
-				return err
+				return false, err
 			}
 			s.systemAudit(sys, tx, repo, "change.landed", map[string]any{"change": id, "target": target, "commit": landing, "parent": parent, "by": by, "recovered": true})
 			s.systemAudit(sys, tx, repo, "repo.refs_updated", map[string]any{"source": "change", "recovered": true,
 				"refs": []map[string]string{{"ref": "refs/heads/" + target, "old": parent, "new": landing}}})
 		}
 	} else if _, err := tx.ExecContext(sys, `UPDATE changes SET landing='', landing_by=0 WHERE id=? AND landing=?`, id, landing); err != nil {
-		return err
+		return false, err
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	if moved {
-		s.publishChanges(repo)
-		s.scheduleBranchRefresh(eng, repo, target)
-	}
-	return nil
+	return moved, tx.Commit()
 }
 
 func (s *Server) recoverLandings(ctx context.Context, eng *changeEngine) error {
@@ -462,41 +491,47 @@ func (s *Server) recoverLandings(ctx context.Context, eng *changeEngine) error {
 		if err != nil || st == nil {
 			return fmt.Errorf("recovering change %s: %v", p.id, err)
 		}
-		if err := s.resolveLanding(ctx, eng, st, repo, p.id); err != nil {
+		if _, err := s.resolveLanding(ctx, st, repo, p.id); err != nil {
 			return fmt.Errorf("recovering change %s: %w", p.id, err)
 		}
 	}
-	return s.resumeRefreshes(ctx, eng)
+	return s.refreshAfterStart(ctx, eng)
 }
 
-func (s *Server) resumeRefreshes(ctx context.Context, eng *changeEngine) error {
-	rows, err := s.DB.QueryContext(ctx, `SELECT repo_id, target FROM change_refreshes`)
+func (s *Server) refreshAfterStart(ctx context.Context, eng *changeEngine) error {
+	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT p.repo_id, p.base_ref FROM prs p JOIN change_stores c ON c.repo_id=p.repo_id WHERE p.state='open'
+		UNION SELECT DISTINCT p.repo_id, p.head_ref FROM prs p JOIN change_stores c ON c.repo_id=p.repo_id WHERE p.state='open'`)
 	if err != nil {
 		return err
 	}
-	type pending struct {
-		repo   int64
-		target string
+	type branch struct {
+		repo int64
+		name string
 	}
-	var list []pending
+	var list []branch
 	for rows.Next() {
-		var p pending
-		if err := rows.Scan(&p.repo, &p.target); err != nil {
+		var b branch
+		if err := rows.Scan(&b.repo, &b.name); err != nil {
 			rows.Close()
 			return err
 		}
-		list = append(list, p)
+		list = append(list, b)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, p := range list {
-		repo, err := s.loadRepo(ctx, "id=?", p.repo)
+	seen := map[string]bool{}
+	for _, b := range list {
+		repo, err := s.loadRepo(ctx, "id=?", b.repo)
 		if err != nil {
 			return err
 		}
-		s.scheduleBranchRefresh(eng, repo, p.target)
+		name := strings.TrimPrefix(b.name, "refs/heads/")
+		if !seen[landKey(repo, name)] {
+			seen[landKey(repo, name)] = true
+			s.scheduleBranchRefresh(eng, repo, name)
+		}
 	}
 	return nil
 }
@@ -517,20 +552,14 @@ func (s *Server) scheduleBranchRefresh(eng *changeEngine, repo Repo, branch stri
 	eng.rmu.Unlock()
 	go func() {
 		ctx := auth.System(context.Background(), "refresh after a change landed")
-		failed := false
 		for {
 			if err := s.changeStage(ctx, "branch-refresh"); err != nil {
 				slog.Warn("branch refresh hook", "err", err)
 			}
 			eng.refreshRuns.Add(1)
-			failed = !s.refreshBranchPRs(ctx, repo, branch) || failed
+			s.refreshBranchPRs(ctx, repo, branch)
 			eng.rmu.Lock()
 			if !st.dirty {
-				if !failed {
-					if _, err := s.DB.ExecContext(ctx, `DELETE FROM change_refreshes WHERE repo_id=? AND target=?`, repo.ID, branch); err != nil {
-						slog.Warn("clearing a finished branch refresh", "repo", repo.ID, "branch", branch, "err", err)
-					}
-				}
 				delete(eng.refreshing, key)
 				eng.rmu.Unlock()
 				return
@@ -541,11 +570,11 @@ func (s *Server) scheduleBranchRefresh(eng *changeEngine, repo Repo, branch stri
 	}()
 }
 
-func (s *Server) refreshBranchPRs(ctx context.Context, repo Repo, branch string) bool {
+func (s *Server) refreshBranchPRs(ctx context.Context, repo Repo, branch string) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id, base_ref, head_ref FROM prs WHERE repo_id=? AND state='open'`, repo.ID)
 	if err != nil {
 		slog.Warn("listing PRs to refresh", "repo", repo.ID, "err", err)
-		return false
+		return
 	}
 	var ids []int64
 	for rows.Next() {
@@ -554,12 +583,11 @@ func (s *Server) refreshBranchPRs(ctx context.Context, repo Repo, branch string)
 		if err := rows.Scan(&id, &b, &h); err != nil {
 			break
 		}
-		if b == branch || h == branch || strings.TrimPrefix(h, "refs/heads/") == branch {
+		if strings.TrimPrefix(b, "refs/heads/") == branch || strings.TrimPrefix(h, "refs/heads/") == branch {
 			ids = append(ids, id)
 		}
 	}
 	rows.Close()
-	done := true
 	for _, id := range ids {
 		unlock := s.refLock.lock(repo.ID)
 		err := s.changeStage(ctx, "pr-refresh")
@@ -568,13 +596,11 @@ func (s *Server) refreshBranchPRs(ctx context.Context, repo Repo, branch string)
 		}
 		unlock()
 		if err != nil {
-			done = false
 			slog.Warn("refreshing a PR after a change landed", "pr", id, "err", err)
 		}
 	}
 	if _, err := s.DB.ExecContext(ctx, `UPDATE repos SET last_fetched=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, repo.ID); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		slog.Warn("recording a repository update", "repo", repo.ID, "err", err)
 	}
-	s.Events.Publish(Event{Type: "repos", Tenant: repo.TenantID})
-	return done
+	s.Events.Publish(Event{Type: "repos", Tenant: repo.TenantID, Repo: repo.ID})
 }

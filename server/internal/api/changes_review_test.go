@@ -77,9 +77,6 @@ func TestChangeUnrecordedLandBlocksSavesUntilSettled(t *testing.T) {
 		t.Fatalf("after restart: %+v, branch at %s", got, moved)
 	}
 	eventually(t, "the PR refresh after recovery", func() bool { return f.prBase(pr) == moved })
-	eventually(t, "the pending refresh to clear", func() bool {
-		return changeCount(t, f.e, `SELECT COUNT(*) FROM change_refreshes`) == 0
-	})
 	var tenant int64
 	var detail string
 	f.e.srv.DB.QueryRow(`SELECT tenant_id, detail FROM audit_log WHERE action='change.landed'`).Scan(&tenant, &detail)
@@ -187,7 +184,7 @@ func TestChangeEventsOnlyReachReaders(t *testing.T) {
 	defer stopFrank()
 	erin, stopErin := readEvents(t, f.erin)
 	defer stopErin()
-	f.create(f.dan, "Visible to readers")
+	ch := f.create(f.dan, "Visible to readers")
 	select {
 	case ev := <-erin:
 		if !strings.Contains(ev, `"changes"`) {
@@ -196,10 +193,37 @@ func TestChangeEventsOnlyReachReaders(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("a reader got no change event")
 	}
+	ch = f.mustSave(f.dan, ch.ID, ch.Head, put("e.txt", "e\n"))
+	failed := false
+	f.hook(func(_ context.Context, stage string) error {
+		if stage == "land-commit" && !failed {
+			failed = true
+			return errInjected
+		}
+		return nil
+	})
+	if code, _ := f.land(f.dan, ch.ID, ch.Head); code != 200 {
+		t.Fatalf("land recorded by recovery: %d", code)
+	}
+	changesSeen := 0
+	timeout := time.After(time.Second)
+	for done := false; !done; {
+		select {
+		case ev := <-erin:
+			if strings.Contains(ev, `"changes"`) {
+				changesSeen++
+			}
+		case <-timeout:
+			done = true
+		}
+	}
+	if changesSeen != 1 {
+		t.Fatalf("a reader got %d change events for one land", changesSeen)
+	}
 	select {
 	case ev := <-frank:
 		t.Fatalf("a member without a grant got %s", ev)
-	case <-time.After(300 * time.Millisecond):
+	default:
 	}
 }
 
@@ -245,6 +269,39 @@ func TestChangeQueuedLandRechecksAccess(t *testing.T) {
 	a := <-queued
 	if a.code != 404 || strings.Contains(string(a.body), "README") || !strings.Contains(string(a.body), "repo_not_found") {
 		t.Fatalf("a revoked writer's queued land: %d %s", a.code, a.body)
+	}
+
+	pending := f.create(f.dan, "Pending intent")
+	pending = f.mustSave(f.dan, pending.ID, pending.Head, put("p.txt", "p\n"))
+	f.grant("user_gina", "write")
+	f.e.srv.DB.Exec(`UPDATE changes SET landing=? WHERE id=?`, pending.Head, pending.ID)
+	held2, release2 := make(chan struct{}), make(chan struct{})
+	var once2 sync.Once
+	third := f.create(f.dan, "Third")
+	third = f.mustSave(f.dan, third.ID, third.Head, put("t.txt", "t\n"))
+	f.hook(func(_ context.Context, stage string) error {
+		if stage == "land-copied" {
+			once2.Do(func() { close(held2); <-release2 })
+		}
+		return nil
+	})
+	go func() {
+		code, _, _ := reqJSON(context.Background(), f.dan, "POST", f.base+"/"+third.ID+"/land", map[string]any{"expectedHead": third.Head}, nil)
+		done <- code
+	}()
+	<-held2
+	go func() {
+		code, body, _ := reqJSON(context.Background(), gina, "POST", f.base+"/"+pending.ID+"/land", map[string]any{"expectedHead": pending.Head}, nil)
+		queued <- answer{code, body}
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if code := f.carol.do("DELETE", fmt.Sprintf("/api/repos/notes/access/grants/%d", f.e.uid("user_gina")), nil, nil); code != 204 {
+		t.Fatalf("revoke again: %d", code)
+	}
+	close(release2)
+	<-done
+	if a := <-queued; a.code != 404 || changeCount(t, f.e, `SELECT COUNT(*) FROM changes WHERE id=? AND landing<>''`, pending.ID) != 1 {
+		t.Fatalf("a revoked writer's queued land reached recovery: %d %s", a.code, a.body)
 	}
 }
 
@@ -295,6 +352,16 @@ func TestChangeRequestBodiesAreBoundedAndAuthorizedFirst(t *testing.T) {
 	if resp.StatusCode < 400 || f.get(f.dan, ch.ID).Saves != 0 {
 		t.Fatalf("an oversized MCP request: %d %.200s", resp.StatusCode, reply)
 	}
+	cs, err := mcpSession(t, f.e.ts.URL, f.dan.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := strings.Repeat("y", 6<<20)
+	res := callTool(t, cs, "save_change", map[string]any{"repo": "notes", "change": ch.ID, "expectedHead": ch.Head, "idempotencyKey": "mcp-6mib",
+		"operations": []any{put("six.txt", big)}})
+	if res.IsError || f.get(f.dan, ch.ID).Saves != 1 {
+		t.Fatalf("a 6 MiB file over MCP: %.300s", resultText(res))
+	}
 }
 
 func mcpError(t *testing.T, text string) map[string]any {
@@ -330,7 +397,7 @@ func TestChangeMCPErrorsAndReplaysMatchREST(t *testing.T) {
 	if code != 200 || body["synced"] != false {
 		t.Fatalf("no-op sync: %d %v", code, body)
 	}
-	f.pushMain("other.txt", "o\n")
+	f.pushMain("c.txt", "theirs\n")
 	code, body = f.dan.raw("POST", f.base+"/"+clean.ID+"/sync", map[string]any{"expectedHead": clean.Head, "idempotencyKey": "same"})
 	if code != 200 || body["replayed"] != true || body["synced"] != false || f.get(f.dan, clean.ID).Head != clean.Head {
 		t.Fatalf("no-op sync replay after the target moved: %d %v", code, body)
@@ -339,13 +406,29 @@ func TestChangeMCPErrorsAndReplaysMatchREST(t *testing.T) {
 	if res.IsError || !strings.Contains(resultText(res), `"replayed":true`) {
 		t.Fatalf("the same sync over MCP: %s", resultText(res))
 	}
-	code, body = f.dan.raw("POST", f.base+"/"+clean.ID+"/sync", map[string]any{"expectedHead": clean.Head, "idempotencyKey": "rest-then-mcp"})
+	other := f.create(f.dan, "Other")
+	other = f.mustSave(f.dan, other.ID, other.Head, put("o.txt", "o\n"))
+	f.pushMain("elsewhere.txt", "e\n")
+	code, body = f.dan.raw("POST", f.base+"/"+other.ID+"/sync", map[string]any{"expectedHead": other.Head, "idempotencyKey": "rest-then-mcp"})
 	if code != 201 {
 		t.Fatalf("clean sync: %d %v", code, body)
 	}
-	res = callTool(t, cs, "sync_change", map[string]any{"repo": "notes", "change": clean.ID, "expectedHead": clean.Head, "idempotencyKey": "rest-then-mcp"})
+	res = callTool(t, cs, "sync_change", map[string]any{"repo": "notes", "change": other.ID, "expectedHead": other.Head, "idempotencyKey": "rest-then-mcp"})
 	if res.IsError || !strings.Contains(resultText(res), `"replayed":true`) {
 		t.Fatalf("a REST sync replayed over MCP: %s", resultText(res))
+	}
+
+	secret := f.e.srv.MirrorRoot + "/secret-path"
+	f.hook(func(_ context.Context, stage string) error {
+		if stage == "objects-written" {
+			return fmt.Errorf("writing %s failed", secret)
+		}
+		return nil
+	})
+	cur := f.get(f.dan, other.ID)
+	res = callTool(t, cs, "save_change", map[string]any{"repo": "notes", "change": other.ID, "expectedHead": cur.Head, "idempotencyKey": "m-internal", "operations": []any{put("z", "z")}})
+	if e := mcpError(t, resultText(res)); !res.IsError || strings.Contains(resultText(res), "secret-path") || e["reason"] != "internal" {
+		t.Fatalf("an internal error over MCP: %s", resultText(res))
 	}
 }
 
@@ -448,15 +531,64 @@ func TestChangeConcurrentSavesSeeEachOthersOverlap(t *testing.T) {
 	}
 }
 
-func TestChangeStatusAgreesWithLandOnNoEdits(t *testing.T) {
+func TestChangeEditedChangeLandsEvenWithoutNetEdits(t *testing.T) {
 	f := newChangeFixture(t)
+	unedited := f.create(f.dan, "Never saved")
+	if s := unedited.Status; s.Landable || fmt.Sprint(s.Blockers) != "[no_edits]" {
+		t.Fatalf("status of a change without saves: %+v", s)
+	}
+	if code, body := f.land(f.dan, unedited.ID, unedited.Head); code != 409 || body["reason"] != "no_edits" {
+		t.Fatalf("land without saves: %d %v", code, body)
+	}
 	ch := f.create(f.dan, "Back and forth")
 	ch = f.mustSave(f.dan, ch.ID, ch.Head, put("tmp.txt", "x\n"))
 	ch = f.mustSave(f.dan, ch.ID, ch.Head, del("tmp.txt"))
-	if s := ch.Status; s.Landable || fmt.Sprint(s.Blockers) != "[no_edits]" {
-		t.Fatalf("status of a change with no net edits: %+v", s)
+	if s := ch.Status; !s.Landable || len(s.Blockers) != 0 {
+		t.Fatalf("status of an edited change with a clean merge: %+v", s)
 	}
-	if code, body := f.land(f.dan, ch.ID, ch.Head); code != 409 || body["reason"] != "no_edits" {
+	before := f.tip()
+	code, body := f.land(f.dan, ch.ID, ch.Head)
+	if code != 200 {
 		t.Fatalf("land: %d %v", code, body)
+	}
+	main := f.mainDir()
+	landed := body["commit"].(string)
+	if gitIn(t, main, "rev-parse", landed+"^@") != before || gitIn(t, main, "rev-parse", landed+"^{tree}") != gitIn(t, main, "rev-parse", before+"^{tree}") {
+		t.Fatal("the land should be one commit on the tip with the tip's tree")
+	}
+}
+
+func TestChangeRecoveryKeepsIntentWhenAncestryIsUnknown(t *testing.T) {
+	f := newChangeFixture(t)
+	repo, err := f.e.srv.loadRepo(context.Background(), "name='notes'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := f.e.srv.mirror(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.pushMain("later.txt", "l\n")
+	tip := f.tip()
+	parent := gitIn(t, f.mainDir(), "rev-parse", tip+"^")
+	tree := gitIn(t, f.mainDir(), "rev-parse", tip+"^{tree}")
+	for _, c := range []struct {
+		commit string
+		landed bool
+		fails  bool
+	}{{tip, true, false}, {parent, true, false}, {tree, false, true}} {
+		landed, err := landedOn(context.Background(), m, c.commit, tip)
+		if landed != c.landed || (err != nil) != c.fails {
+			t.Errorf("%s on %s: %v %v", c.commit, tip, landed, err)
+		}
+	}
+	ch := f.create(f.dan, "Unknown")
+	ch = f.mustSave(f.dan, ch.ID, ch.Head, put("u.txt", "u\n"))
+	f.e.srv.DB.Exec(`UPDATE changes SET landing=? WHERE id=?`, tree, ch.ID)
+	if code, _ := f.land(f.dan, ch.ID, ch.Head); code != 500 {
+		t.Fatalf("land with an unknown intent: %d", code)
+	}
+	if changeCount(t, f.e, `SELECT COUNT(*) FROM changes WHERE id=? AND landing<>''`, ch.ID) != 1 {
+		t.Fatal("an intent whose outcome is unknown was cleared")
 	}
 }

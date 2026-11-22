@@ -72,8 +72,8 @@ target as it is now:
   its paths, so of two concurrent saves of one path the later one names the
   other.
 - `landable` and `blockers`: `conflict`, `protected_branch`,
-  `target_not_found` or `no_edits` (merging the change onto the tip would not
-  change the tip's content, exactly when a land would answer `no_edits`).
+  `target_not_found` or `no_edits` (the change has no saves: its head is still
+  its base).
 
 ## Access
 
@@ -115,9 +115,10 @@ client never retries. For each queued land the server:
    that the change is open with the expected head, and that no protection rule
    matching the target requires a pull request or approvals
    (`409 protected_branch`: changes can't be reviewed yet);
-2. merges `base`, the tip and `head` (`409 conflict` with the paths, leaving the
-   change open and the branch untouched; `409 no_edits` when the result equals
-   the tip);
+2. refuses a change without saves (`409 no_edits`) and merges `base`, the tip
+   and `head` (`409 conflict` with the paths, leaving the change open and the
+   branch untouched); a clean merge lands even when its tree equals the tip's,
+   for example after a save that added a file and one that deleted it;
 3. writes one commit: tree = the merge result, only parent = the tip, author =
    the change's owner, committer = the caller (both with their
    `user-<id>@users.noreply.unbottle` address), message = title, description and
@@ -139,20 +140,22 @@ intent is recorded the change's head can't move: saves and syncs answer
 the intent is settled on the next start or the next land of that change: landed
 when the branch contains the commit (audited as `change.landed` and
 `repo.refs_updated` with `"recovered": true`, in the repository's workspace),
-cleared otherwise.
+cleared when the commit isn't on the branch or never reached the repository's
+store, and kept (the land answers an error) when Git can't tell.
 
-Landing does not refresh open pull requests while holding the land's lock. The
-transaction that records a land also records that the branch's pull requests
-need a refresh; a background worker refreshes them, one pull request at a time
-under the repository's ref lock so a push's own refresh can't be overwritten by
-an older one, and clears the record when every refresh succeeded. While one
-refresh runs, any number of further lands cause exactly one more; a record left
-by a crash or a failed refresh is picked up on the next start or the next land
-of that branch. Pushes and PR merges keep refreshing as before.
+Landing does not refresh open pull requests while holding the land's lock. A
+background worker refreshes the pull requests whose base or head is the branch
+(as `main` or `refs/heads/main`), one at a time under the repository's ref lock,
+so a push's own refresh can't be overwritten by an older one. While one refresh
+runs, any number of further lands cause exactly one more. Because a crash can
+fall between a land and its refresh, enabling changes at startup refreshes the
+open pull requests of every repository that has changes. A refresh that fails is
+logged, as for pushes. Pushes and PR merges keep refreshing as before.
 
 Each land and each state change (create, land, abandon) publishes one `changes`
-event, without repository or change detail, to the live streams of users who can
-read the repository; saves publish nothing.
+event, and each background refresh one `repos` event, without repository or
+change detail, to the live streams of users who can read the repository; saves
+publish nothing.
 
 Audit events: `change.created`, `change.synced`, `change.landed` (plus
 `repo.refs_updated` with `source: change`, like every other ref write) and
@@ -164,7 +167,7 @@ Audit events: `change.created`, `change.synced`, `change.landed` (plus
 |---|---|
 | file content per put | 8 MiB |
 | operations per save or sync | 1000 |
-| request body | 32 MiB, one JSON object (read with a limit; larger answers `413 too_large` while reading); `/mcp` requests 33 MiB |
+| request body | 32 MiB, one JSON object (read with a limit; larger answers `413 too_large` while reading); `/mcp` requests 33 MiB (raised from the MCP library's 4 MiB default for every tool) |
 | path | 4096 bytes, segments 255 bytes |
 | files per read request | 100, 1 MiB each, 8 MiB together |
 | directory listing | 5000 entries |
@@ -269,14 +272,22 @@ answer `409 conflict` with `"conflictsTruncated": true`.
 
 **Land** `POST /api/repos/notes/changes/{id}/land` `{"expectedHead": "4b0e…"}`
 
-`200` `{"change": {… "state": "landed", "landedCommit": "c7d2…"}, "commit": "c7d2…", "replayed": false}`.
+`200` `{"change": {"state": "landed", "landedCommit": "c7d2…", "…": "…"}, "commit": "c7d2…", "replayed": false}`.
 Landing a change that already landed at that head returns the same with
 `"replayed": true`. Refusals: `stale_head`, `change_closed`, `conflict`,
 `no_edits`, `protected_branch`, `target_not_found`, `target_moving`, `busy`.
 
 **Abandon** `POST /api/repos/notes/changes/{id}/abandon` (no body): `200` with the
-abandoned change. Repeating it answers the same; a landed change answers
-`409 change_closed`, one being landed `409 landing`.
+abandoned change, without status:
+
+```json
+{"id": "ch_9q…", "repo": "notes", "target": "main", "state": "abandoned", "base": "9f1c…", "head": "5d21…",
+ "closedAt": "2026-11-22T10:20:00.000Z", "…": "…"}
+```
+
+Repeating it answers the same; a landed change answers `409 change_closed`, one
+being landed `409 landing`; someone who is neither the owner nor an
+administrator `403 not_owner`.
 
 **Get** `GET /api/repos/notes/changes/{id}`: the change with its status, as in
 the create answer, for example after the target moved onto it:
@@ -290,20 +301,20 @@ the create answer, for example after the target moved onto it:
 Landed and abandoned changes carry no `status`.
 
 **List** `GET /api/repos/notes/changes?state=open&target=main&owner=me&limit=50&before=<id>`:
-`{"changes": [{"id": "ch_3k…", "state": "open", "status": {…}, "…": "…"}], "nextBefore": "ch_…"}`,
+`{"changes": [{"id": "ch_3k…", "state": "open", "status": {"…": "…"}, "…": "…"}], "nextBefore": "ch_…"}`,
 newest first, each open change with its status. `state` is `open` (default),
 `landed`, `abandoned` or `all`; `limit` 1 to 200; `nextBefore` is `null` on the
 last page.
 
 **Directory** `GET /api/repos/notes/changes/{id}/tree?path=src&at=head`:
-`{"revision": "4b0e…", "path": "src", "entries": [{"name": "app.go", "path": "src/app.go", "type": "blob", "mode": "100644", "oid": "…"}], "truncated": false, "status": {…}}`.
+`{"revision": "4b0e…", "path": "src", "entries": [{"name": "app.go", "path": "src/app.go", "type": "blob", "mode": "100644", "oid": "…"}], "truncated": false, "status": {"…": "…"}}`.
 `at` is `head` (default), `base` or `target` (the target's tip now). Errors:
 `path_not_found`, `not_a_tree`, `target_not_found`.
 
 **Files** `GET /api/repos/notes/changes/{id}/files?path=README.md&path=bin/logo.png&at=head`:
 
 ```json
-{"revision": "4b0e…", "status": {…}, "files": [
+{"revision": "4b0e…", "status": {"…": "…"}, "files": [
   {"path": "README.md", "kind": "text", "mode": "100644", "oid": "…", "size": 9, "text": "# notes\n", "truncated": false},
   {"path": "bin/logo.png", "kind": "binary", "mode": "100644", "oid": "…", "size": 120, "contentBase64": "iVBOR…", "truncated": false},
   {"path": "missing.txt", "truncated": false, "error": "path_not_found"}]}
@@ -313,10 +324,10 @@ Symlinks return `target`, submodules only their metadata, and files over 1 MiB
 (or beyond the 8 MiB budget) return metadata with `"truncated": true`.
 
 **Changed paths** `GET /api/repos/notes/changes/{id}/changed`:
-`{"base": "9f1c…", "head": "4b0e…", "paths": [{"path": "docs/notes.md", "status": "added", "newMode": "100644", "newOid": "…"}], "truncated": false, "status": {…}}`,
+`{"base": "9f1c…", "head": "4b0e…", "paths": [{"path": "docs/notes.md", "status": "added", "newMode": "100644", "newOid": "…"}], "truncated": false, "status": {"…": "…"}}`,
 with each path's `status` `added`, `modified` or `deleted`.
 
-**Capabilities** `GET /api/changes`: `{"enabled": true, "limits": {…}}`.
+**Capabilities** `GET /api/changes`: `{"enabled": true, "limits": {"…": "…"}}`.
 
 ## MCP tools
 
@@ -324,8 +335,9 @@ The `/mcp` endpoint has one tool per operation. Each runs the REST handler with
 the caller's identity, so access, limits and answers are identical: a tool's
 result is the REST answer's JSON, and a refusal is an error result whose text is
 the REST error body (`error`, `reason`, `status` and the same extra fields, such
-as `conflicts`, `unresolved` or `currentHead`). A retry with the same
-idempotency key replays across REST and MCP.
+as `conflicts`, `unresolved` or `currentHead`). Internal errors are logged and
+answered as `{"error": "internal error (request …)", "reason": "internal", "status": 500}`,
+as REST does. A retry with the same idempotency key replays across REST and MCP.
 
 | tool | arguments | answer |
 |---|---|---|
@@ -340,34 +352,62 @@ idempotency key replays across REST and MCP.
 | `land_change` | `repo`, `change`, `expectedHead` | the land answer |
 | `abandon_change` | `repo`, `change` | the abandoned change |
 
-For example:
+Each call below is followed by its answer (`"…"` marks fields left out; they
+are the same as in the REST examples above).
 
 ```json
-{"name": "read_change_files", "arguments": {"repo": "notes", "change": "ch_3k…", "paths": ["README.md"], "at": "target"}}
+{"name": "create_change", "arguments": {"repo": "notes", "title": "Add notes", "target": "main"}}
+{"id": "ch_3k…", "state": "open", "base": "9f1c…", "head": "9f1c…", "status": {"landable": false, "blockers": ["no_edits"], "…": "…"}, "…": "…"}
 ```
 
 ```json
-{"revision": "77aa…", "files": [{"path": "README.md", "kind": "text", "mode": "100644", "oid": "…", "size": 9, "text": "# carol\n", "truncated": false}], "status": {…}}
+{"name": "get_change", "arguments": {"repo": "notes", "change": "ch_3k…"}}
+{"id": "ch_3k…", "state": "open", "head": "4b0e…", "status": {"mergeable": false, "conflicts": ["README.md"], "blockers": ["conflict"], "…": "…"}, "…": "…"}
+```
+
+```json
+{"name": "list_changes", "arguments": {"repo": "notes", "mine": true, "limit": 2}}
+{"changes": [{"id": "ch_3k…", "state": "open", "status": {"…": "…"}, "…": "…"}, {"id": "ch_9q…", "…": "…"}], "nextBefore": "ch_9q…"}
+```
+
+```json
+{"name": "list_change_tree", "arguments": {"repo": "notes", "change": "ch_3k…", "path": "src"}}
+{"revision": "4b0e…", "path": "src", "entries": [{"name": "app.go", "path": "src/app.go", "type": "blob", "mode": "100644", "oid": "…"}], "truncated": false, "status": {"…": "…"}}
+```
+
+```json
+{"name": "read_change_files", "arguments": {"repo": "notes", "change": "ch_3k…", "paths": ["README.md"], "at": "target"}}
+{"revision": "77aa…", "files": [{"path": "README.md", "kind": "text", "mode": "100644", "oid": "…", "size": 9, "text": "# carol\n", "truncated": false}], "status": {"…": "…"}}
+```
+
+```json
+{"name": "list_changed_paths", "arguments": {"repo": "notes", "change": "ch_3k…"}}
+{"base": "9f1c…", "head": "4b0e…", "paths": [{"path": "docs/notes.md", "status": "added", "newMode": "100644", "newOid": "…"}], "truncated": false, "status": {"…": "…"}}
+```
+
+```json
+{"name": "save_change", "arguments": {"repo": "notes", "change": "ch_3k…", "expectedHead": "9f1c…", "idempotencyKey": "agent-7-save-1",
+ "operations": [{"op": "put", "path": "docs/notes.md", "content": "hello\n"}]}}
+{"change": {"id": "ch_3k…", "head": "4b0e…", "status": {"mergeable": true, "overlaps": [], "…": "…"}, "…": "…"}, "previousHead": "9f1c…", "replayed": false}
 ```
 
 ```json
 {"name": "sync_change", "arguments": {"repo": "notes", "change": "ch_3k…", "expectedHead": "4b0e…", "idempotencyKey": "agent-7-sync-2",
  "resolutions": [{"op": "put", "path": "README.md", "content": "# both\n"}]}}
-```
-
-```json
 {"change": {"id": "ch_3k…", "head": "e01f…", "base": "77aa…", "status": {"mergeable": true, "…": "…"}, "…": "…"}, "previousHead": "4b0e…", "synced": true, "replayed": false}
 ```
 
 ```json
 {"name": "land_change", "arguments": {"repo": "notes", "change": "ch_3k…", "expectedHead": "e01f…"}}
-```
-
-```json
 {"change": {"id": "ch_3k…", "state": "landed", "landedCommit": "c7d2…", "…": "…"}, "commit": "c7d2…", "replayed": false}
 ```
 
-and a refused one, as an error result:
+```json
+{"name": "abandon_change", "arguments": {"repo": "notes", "change": "ch_9q…"}}
+{"id": "ch_9q…", "state": "abandoned", "closedAt": "2026-11-22T10:20:00.000Z", "…": "…"}
+```
+
+A refused call is an error result, for example a land that conflicts:
 
 ```json
 {"error": "1 path(s) conflict with main; sync the change first", "reason": "conflict", "status": 409,
@@ -452,8 +492,8 @@ Reading them:
 - No web UI.
 - No parallelism across lands of one branch: about 170 lands per second per
   branch on the machine above. Different branches have separate queues.
-- No timed retry of a failed pull-request refresh after a land: it is retried
-  on the next land of that branch or the next start.
+- No retry of a failed pull-request refresh after a land other than the next
+  land of that branch or the next start, as for pushes.
 - No clean-up of old change objects: saves of abandoned and landed changes stay
   in the changes store. Do not prune the repository's own store either: change
   bases are borrowed from it.

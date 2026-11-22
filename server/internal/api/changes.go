@@ -321,33 +321,25 @@ func (s *Server) mergeStatus(ctx context.Context, st *changes.Store, repo Repo, 
 		return nil, err
 	default:
 		out.Tip, out.TargetExists, out.UpToDate = tip, true, tip == ch.Base
-		merged := ""
 		if out.UpToDate {
 			out.Mergeable = true
-			if merged, err = st.TreeOf(ctx, ch.Head); err != nil {
-				return nil, err
-			}
 		} else {
 			res, err := st.Merge(ctx, ch.Base, tip, ch.Head, changeMaxConflicts)
 			if err != nil {
 				return nil, err
 			}
-			out.Mergeable, merged = res.Clean, res.Tree
+			out.Mergeable = res.Clean
 			if res.Conflicts != nil {
 				out.Conflicts = res.Conflicts
 			}
 			out.ConflictsTruncated = res.Truncated
 		}
-		tipTree, err := st.TreeOf(ctx, tip)
-		if err != nil {
-			return nil, err
-		}
-		switch {
-		case !out.Mergeable:
+		if !out.Mergeable {
 			out.Blockers = append(out.Blockers, "conflict")
-		case merged == tipTree:
-			out.Blockers = append(out.Blockers, "no_edits")
 		}
+	}
+	if ch.Head == ch.Base {
+		out.Blockers = append(out.Blockers, "no_edits")
 	}
 	rules, err := loadProtections(ctx, s.DB, repo)
 	if err != nil {
