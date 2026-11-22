@@ -222,18 +222,24 @@ func (s *Server) addComment(ctx context.Context, p PR, repo Repo, in commentIn) 
 	if in.Pending && (in.FilePath == "" || in.Line == 0) {
 		return Comment{}, errf(400, "only line comments can be pending")
 	}
-	if in.ParentID == 0 && in.ExpectedHeadSHA != "" && in.ExpectedHeadSHA != p.HeadSHA {
-		return Comment{}, errReason(409, "head_changed", map[string]any{"expected": in.ExpectedHeadSHA, "actual": p.HeadSHA},
-			"the PR moved to %.12s after the version you commented on; reload it to comment on the current version", p.HeadSHA)
-	}
 	user := userOf(ctx)
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return Comment{}, err
 	}
 	defer tx.Rollback()
+	head := p.HeadSHA
+	if in.ParentID == 0 && in.ExpectedHeadSHA != "" {
+		if err := tx.QueryRowContext(ctx, `SELECT head_sha FROM prs WHERE id=?`, p.ID).Scan(&head); err != nil {
+			return Comment{}, err
+		}
+		if in.ExpectedHeadSHA != head {
+			return Comment{}, errReason(409, "head_changed", map[string]any{"expected": in.ExpectedHeadSHA, "actual": head},
+				"the PR moved to %.12s after the version you commented on; reload it to comment on the current version", head)
+		}
+	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO comments(pr_id, parent_id, author, author_id, body, file_path, line, side, hunk_id, commit_sha, pending, sync_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-		p.ID, in.ParentID, user, userIDOf(ctx), in.Body, in.FilePath, in.Line, in.Side, in.HunkID, p.HeadSHA, in.Pending, newSyncKey())
+		p.ID, in.ParentID, user, userIDOf(ctx), in.Body, in.FilePath, in.Line, in.Side, in.HunkID, head, in.Pending, newSyncKey())
 	if err != nil {
 		return Comment{}, err
 	}

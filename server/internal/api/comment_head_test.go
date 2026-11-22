@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"testing"
 )
@@ -9,6 +10,10 @@ func TestLineCommentStaysOnTheHeadItWasWrittenOn(t *testing.T) {
 	f := newChangeFixture(t)
 	id := f.openPR("feat")
 	first := prStatus(t, f.erin, id).HeadSHA
+	snapshot, repo, err := f.e.srv.loadPR(context.Background(), id)
+	if err != nil || snapshot.HeadSHA != first {
+		t.Fatalf("load PR: %v %s", err, snapshot.HeadSHA)
+	}
 	mustGit(t, f.h.clone, "", "checkout", "-q", "feat")
 	second := f.h.commit(t, "feat.txt", "f\nmore\n", "second revision")
 	mustGit(t, f.h.clone, f.carol.token, "push", "-q", "origin", "feat")
@@ -17,6 +22,10 @@ func TestLineCommentStaysOnTheHeadItWasWrittenOn(t *testing.T) {
 		t.Fatalf("the PR didn't move to the pushed head: %s", head)
 	}
 	path := fmt.Sprintf("/api/prs/%d/comments", id)
+	late := commentIn{Body: "Read before the push, written after", FilePath: "feat.txt", Line: 1, Side: "RIGHT", ExpectedHeadSHA: first}
+	if _, err := f.e.srv.addComment(context.Background(), snapshot, repo, late); !hasReason(err, "head_changed") {
+		t.Fatalf("a comment whose request read the PR before it moved must be refused when it is stored: %v", err)
+	}
 	stale := map[string]any{"body": "On the old line", "filePath": "feat.txt", "line": 1, "side": "RIGHT", "expectedHeadSha": first}
 	if code, body := f.carol.raw("POST", path, stale); code != 409 || body["reason"] != "head_changed" || body["actual"] != second {
 		t.Fatalf("a line comment written on an earlier head: %d %v", code, body)

@@ -219,6 +219,11 @@ plain("a head that moves while the review page loads: lines, findings and commen
       const atB = [atA[0], "export const inserted = true;", ...atA.slice(1)];
       const headB = H.push({ "src/long.ts": atB.join("\n") + "\n" }, "Insert a line near the top", "feature/moving");
       await expect.poll(async () => (await H.call("GET", `/api/prs/${pr.id}`)).body.headSha, { timeout: 15_000 }).toBe(headB);
+      const statusOfB = page.waitForResponse(async (r) => {
+        if (!r.url().endsWith(`/api/prs/${pr.id}/status`)) return false;
+        const st = await r.json().catch(() => ({}));
+        return st.headSha === headB && (st.checks ?? []).some((c: { name: string }) => c.name === "tests");
+      });
       expect((await H.report({ commit: headB, name: "tests", status: "failed",
         annotations: [{ path: "src/long.ts", startLine: 21, level: "failure", message: "The changed line at the new head" }] })).status).toBe(201);
       releaseDiff();
@@ -227,6 +232,7 @@ plain("a head that moves while the review page loads: lines, findings and commen
       await expect(changed.locator(".ln").last(), "the page still shows the head it has, with that head's line numbers").toHaveText(/^20\D*$/);
       await expect(page.locator(".line.add").filter({ hasText: "export const inserted = true;" })).toHaveCount(0);
       await expect.poll(() => details, "the page asked for the PR again and is still waiting").toBeGreaterThan(1);
+      await statusOfB;
       await expect(page.locator(".annotation"), "a finding for another head is not drawn on this one").toHaveCount(0);
       await expect(page.locator(".checks-pill"), "nor counted in its review bar").toHaveCount(0);
 
