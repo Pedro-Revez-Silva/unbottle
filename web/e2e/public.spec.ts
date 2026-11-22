@@ -1,8 +1,9 @@
 import { test, expect, type Browser, type BrowserContextOptions, type Page, type TestInfo } from "@playwright/test";
 import { execFileSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { port, start, stop } from "./fixtures";
@@ -18,8 +19,7 @@ async function server(info: TestInfo, { publicRepos = true } = {}) {
   const bin = process.env.UNBOTTLE_E2E_BIN;
   if (!bin) throw new Error("Run this suite with the Playwright global setup");
   const dir = info.outputPath("testdata");
-  const work = resolve(dir, "work");
-  mkdirSync(work, { recursive: true });
+  const work = mkdtempSync(join(tmpdir(), "unbottle-public-work-"));
   const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(UNBOTTLE_|GITHUB_|GH_|GIT_)/.test(key)));
   Object.assign(env, {
     GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0",
@@ -97,6 +97,7 @@ async function server(info: TestInfo, { publicRepos = true } = {}) {
     },
     async close() {
       for (const child of children.reverse()) await stop(child);
+      rmSync(work, { recursive: true, force: true });
     },
   };
 }
