@@ -18,15 +18,18 @@ type agentOutcome struct {
 }
 
 func agentLand(ctx context.Context, f *changeFixture, c client, title, file, content string) agentOutcome {
-	out := agentOutcome{file: file}
 	var ch changeT
 	code, body, err := reqJSON(ctx, c, "POST", f.base, map[string]any{"title": title}, &ch)
 	if err != nil || code != 201 {
-		out.code, out.err = code, fmt.Errorf("create: %d %s %v", code, body, err)
-		return out
+		return agentOutcome{file: file, code: code, err: fmt.Errorf("create: %d %s %v", code, body, err)}
 	}
+	return agentSaveLand(ctx, f, c, ch, file, content)
+}
+
+func agentSaveLand(ctx context.Context, f *changeFixture, c client, ch changeT, file, content string) agentOutcome {
+	out := agentOutcome{file: file}
 	var saved changeWriteT
-	code, body, err = reqJSON(ctx, c, "POST", f.base+"/"+ch.ID+"/saves", map[string]any{"expectedHead": ch.Head, "idempotencyKey": nextKey(),
+	code, body, err := reqJSON(ctx, c, "POST", f.base+"/"+ch.ID+"/saves", map[string]any{"expectedHead": ch.Head, "idempotencyKey": nextKey(),
 		"operations": []map[string]any{put(file, content)}}, &saved)
 	if err != nil || code != 201 {
 		out.code, out.err = code, fmt.Errorf("save: %d %s %v", code, body, err)
@@ -106,13 +109,20 @@ func TestChangeConcurrentSameFile(t *testing.T) {
 	f := newChangeFixture(t)
 	ctx := context.Background()
 	const n = 24
+	start := f.tip()
+	changes := make([]changeT, n)
+	for i := range changes {
+		if changes[i] = f.create(f.dan, fmt.Sprintf("readme %d", i)); changes[i].Base != start {
+			t.Fatalf("change %d is based on %s, not %s", i, changes[i].Base, start)
+		}
+	}
 	results := make([]agentOutcome, n)
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			results[i] = agentLand(ctx, f, f.dan, fmt.Sprintf("readme %d", i), "README.md", fmt.Sprintf("# notes, version %d\n", i))
+			results[i] = agentSaveLand(ctx, f, f.dan, changes[i], "README.md", fmt.Sprintf("# notes, version %d\n", i))
 		}(i)
 	}
 	wg.Wait()
