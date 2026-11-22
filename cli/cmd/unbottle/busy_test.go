@@ -331,3 +331,39 @@ func TestChangeCLISendsABusyAnswerWithoutARetryHintOnceAsOnMain(t *testing.T) {
 		t.Fatalf("%d land requests, want one as on main", n)
 	}
 }
+
+func TestChangeCLISyncTakeWithOtherChoicesThanTheJournaledSyncFails(t *testing.T) {
+	e := newCtEnv(t, ctSeed)
+	var busy atomic.Bool
+	front := e.frontAnswering(func(r *http.Request, _ []byte) (string, bool) {
+		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/sync") {
+			return `{"error":"the database was too busy to take this write","reason":"busy","retryAfter":0.05}`, busy.Load()
+		}
+		return "", false
+	})
+	id := e.create("Other choices")
+	dir := filepath.Join(e.scratch, "choices")
+	e.mustAt(front, "checkout", e.repo, id, dir)
+	writeTestFile(t, filepath.Join(dir, "src/app.go"), "package app\n\nfunc App() int { return 7 }\n")
+	e.mustAt(front, "save", dir)
+	e.landViaREST("Target edits the app", restPut("src/app.go", "package app\n\nfunc App() int { return 9 }\n"))
+	e.mustAt(front, "sync", dir)
+	before := e.change(id)
+	busy.Store(true)
+	if out, err := e.runAt(front, "sync", dir, "-take", "src/app.go=target", "-json"); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("exit status %d", chExitBusy)) {
+		t.Fatalf("a resolved sync the server keeps answering busy: %v\n%s", err, out)
+	}
+	busy.Store(false)
+	out, err := e.runAt(front, "sync", dir, "-take", "src/app.go=change", "-json")
+	if err == nil || strings.Contains(err.Error(), fmt.Sprintf("exit status %d", chExitBusy)) {
+		t.Fatalf("a sync asking for other choices than the journaled one must fail: %v\n%s", err, out)
+	}
+	var m map[string]any
+	json.NewDecoder(strings.NewReader(out)).Decode(&m)
+	if m["reason"] != "other_sync_sent" || m["synced"] == true || !strings.Contains(out, "src/app.go=target") {
+		t.Fatalf("the failure should say which choices were sent: %v\n%s", m, out)
+	}
+	if after := e.change(id); after.Saves != before.Saves+1 || e.read(filepath.Join(dir, "src/app.go")) != "package app\n\nfunc App() int { return 9 }\n" {
+		t.Fatalf("the journaled sync should be the one applied, once: saves %d -> %d, file %q", before.Saves, after.Saves, e.read(filepath.Join(dir, "src/app.go")))
+	}
+}

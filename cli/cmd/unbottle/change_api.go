@@ -245,6 +245,7 @@ type chWriteAnswer struct {
 	Synced       *bool    `json:"synced,omitempty"`
 	Replayed     bool     `json:"replayed"`
 	Commit       string   `json:"commit,omitempty"`
+	journaled    *chWrite
 }
 
 type chListEntry struct {

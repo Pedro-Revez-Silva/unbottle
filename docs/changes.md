@@ -375,9 +375,12 @@ answers `busy` with a `retryAfter` is sent again by the command itself after
 that many seconds, in up to 5 attempts in all. If the server is still busy, the
 command prints the busy answer with `"retryable": true` and exits 75. A save or
 sync it was sending stays in the directory's journal. `unbottle change status
-<dir>` (or any later command on the directory) sends it with the same key. A
-`sync -take` run again after that finds the journaled sync already sent and
-reports its result. `watch` reports a busy answer as an `error` event with
+<dir>` (or any later command on the directory) sends it with the same key.
+Running the identical `sync -take` again also sends it, and reports its result,
+if that command is the one that sends it. Once `status` has sent it, repeating
+`-take` answers `usage`, because no conflict is waiting any more. A `-take` with
+other choices than the waiting sync's fails with `other_sync_sent`, which names
+the choices that were sent and the change's new head. `watch` reports a busy answer as an `error` event with
 `"retrying": true` and keeps going, from its first round on; it sends the
 journaled write again on its next round.
 
@@ -697,13 +700,18 @@ up to 5 seconds. A create, save or sync that can't get it in that time answers
 {"error": "the database was too busy to take this write and nothing was saved; send the same request again (a save or sync with the same idempotency key) after 1 second(s)", "reason": "busy", "retryAfter": 1}
 ```
 
-This is not a refusal. An answer of `busy` stored nothing of the change: no new
-head and no idempotency record. A busy create may already have prepared the
-repository's changes store, which the next create reuses. Send the same request
-again, unchanged, after `retryAfter` seconds:
+This is not a refusal. An answer of `busy` comes only from a busy database met
+before the write committed, so it stored nothing of the change: no new head, no
+idempotency record and, for a create, no change. A busy create may already have
+prepared the repository's changes store, which the next create reuses. Send the
+same request again, unchanged, after `retryAfter` seconds:
 - a save or sync with the same `idempotencyKey` applies once;
 - if an earlier copy did go through, the same key replays its answer;
 - a create creates one change.
+
+A create that fails after it committed (reading back the new change) answers
+`500`, as it always has, and never `busy`. A create has no idempotency key, so
+sending it again would make a second change; see the [backlog](backlog.md).
 
 No other route answers a busy database with `busy` yet; the
 [backlog](backlog.md) lists them. The land queue's own `busy`, when too many

@@ -717,6 +717,7 @@ type chWrite struct {
 	Puts         map[string]chLocal `json:"puts"`
 	Deletes      []string           `json:"deletes"`
 	Force        []string           `json:"force,omitempty"`
+	Take         []string           `json:"take,omitempty"`
 	CreatedAt    string             `json:"createdAt"`
 }
 
@@ -866,6 +867,7 @@ func (d *chDir) replayWrite(ctx context.Context, api *chAPI) (*chWriteAnswer, er
 		}
 		return nil, fmt.Errorf("a %s journaled at %s is still waiting to reach the server (it is sent again by the next command): %w", w.Kind, w.CreatedAt, err)
 	}
+	ans.journaled = &w
 	chReplayed = append(chReplayed, ans)
 	return ans, nil
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -125,6 +126,11 @@ func chSyncCmd(ctx context.Context, args []string) error {
 			return d.resolveSync(ctx, api, *allow, take)
 		case len(take) > 0:
 			if ans := replayedSync(); ans != nil {
+				if sent := ans.journaled.Take; !slices.Equal(sent, sortedTakes(take)) {
+					return chFail("other_sync_sent", map[string]any{"sent": sent, "asked": sortedTakes(take), "head": ans.Change.Head},
+						"a sync waiting from an earlier attempt was sent first, with -take %s; the change is now %s with those choices, not -take %s. Look at the files, then save or sync again",
+						strings.Join(sent, " "), short(ans.Change.Head), strings.Join(sortedTakes(take), " "))
+				}
 				return emit(map[string]any{"synced": true, "change": ans.Change, "previousHead": ans.PreviousHead, "head": ans.Change.Head, "replayed": true, "applied": d.applied}, func(w io.Writer) {
 					fmt.Fprintf(w, "the sync waiting from an earlier attempt went through: the change is now %s\n", short(ans.Change.Head))
 					describeStatus(w, &ans.Change)
@@ -138,11 +144,17 @@ func chSyncCmd(ctx context.Context, args []string) error {
 
 func replayedSync() *chWriteAnswer {
 	for i := len(chReplayed) - 1; i >= 0; i-- {
-		if a := chReplayed[i]; a.Synced != nil && *a.Synced {
+		if a := chReplayed[i]; a.Synced != nil && *a.Synced && a.journaled != nil && a.journaled.Kind == "sync" {
 			return a
 		}
 	}
 	return nil
+}
+
+func sortedTakes(takes []string) []string {
+	out := slices.Clone(takes)
+	slices.Sort(out)
+	return out
 }
 
 func (d *chDir) startSync(ctx context.Context, api *chAPI, msg string, include map[string]bool) error {
@@ -421,7 +433,7 @@ func (d *chDir) resolveSync(ctx context.Context, api *chAPI, allow bool, takes [
 	if err != nil {
 		return err
 	}
-	w := &chWrite{Kind: "sync", Route: "sync", Puts: map[string]chLocal{}, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	w := &chWrite{Kind: "sync", Route: "sync", Puts: map[string]chLocal{}, Take: sortedTakes(takes), CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 	var ops []chSaveOp
 	var unresolved []string
 	for _, cp := range c.Paths {

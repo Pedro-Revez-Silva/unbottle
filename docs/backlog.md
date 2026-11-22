@@ -149,6 +149,15 @@ list:
   read_only_mirror`, `401`, and `503 unavailable` from the writer re-check, with
   no `retryAfter`.
 
+### Busy database: creates have no idempotency key
+
+A create answers `busy` only for a busy database met before its commit, when
+nothing was created. A failure after the commit (reading the new change back)
+answers `500`. Sending the create again could then make a second change,
+because a create has no idempotency key. Give create an idempotency key, as
+saves and syncs have. A failure after its commit can then be retried safely,
+and every create answer can say so.
+
 ### Busy database: check reports, line comments and review submission
 
 Reporting a check, posting a PR comment (REST and `add_comment`) and submitting

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -215,7 +216,7 @@ func holdExclusiveLock(t *testing.T, d *sql.DB) (func(), error) {
 	}, nil
 }
 
-func TestACreateIsAnsweredBeforeAnythingAfterItsCommitCanBeBusy(t *testing.T) {
+func TestACreateThatCommittedIsNeverAnsweredBusy(t *testing.T) {
 	f := newChangeFixture(t)
 	count := func() int {
 		var n int
@@ -242,10 +243,38 @@ func TestACreateIsAnsweredBeforeAnythingAfterItsCommitCanBeBusy(t *testing.T) {
 	if release == nil {
 		t.Fatal("the create never reached its commit")
 	}
-	if a.code != 201 {
-		t.Fatalf("a create that committed answered %d %v; once committed it must answer 201, never busy", a.code, a.body)
+	if a.code != 500 || a.body["reason"] != nil || a.retryAfter != "" {
+		t.Fatalf("a create whose answer could not be read after it committed answered %d %v (Retry-After %q); it must answer as main does, never busy", a.code, a.body, a.retryAfter)
 	}
 	if n := count(); n != 1 {
+		t.Fatalf("%d changes created, want exactly one", n)
+	}
+}
+
+func TestACreateNeedsNoSecondConnectionWhileItHoldsTheWriteLock(t *testing.T) {
+	f := newChangeFixture(t)
+	ctx := context.Background()
+	stats := f.e.srv.DB.Stats()
+	if stats.MaxOpenConnections != 8 {
+		t.Fatalf("the pool allows %d connections; this test takes all but one of 8", stats.MaxOpenConnections)
+	}
+	for i := 0; i < stats.MaxOpenConnections-1; i++ {
+		conn, err := f.e.srv.DB.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+	}
+	deadline, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var created changeT
+	code, body, err := reqJSON(deadline, f.dan, "POST", f.base, map[string]any{"title": "On the last connection"}, &created)
+	if err != nil || code != 201 {
+		t.Fatalf("a create with one free connection: %d %s %v, want 201", code, body, err)
+	}
+	var n int
+	f.e.srv.DB.QueryRow(`SELECT COUNT(*) FROM changes WHERE title='On the last connection'`).Scan(&n)
+	if n != 1 {
 		t.Fatalf("%d changes created, want exactly one", n)
 	}
 }
