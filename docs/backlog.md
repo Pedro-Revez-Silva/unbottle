@@ -267,8 +267,9 @@ Any failed read of a pull request's details replaces the review page with its
 error screen, which drops open dialogs and the verdict draft (previous entry).
 Keeping a loaded review on screen through a failure that is only transient is
 the fix, but it is safe only when the page can tell a transient failure from one
-about access, and when every read path that learns of a revoked grant tells the
-page. Both need the server, so pick these up as one design:
+about access, and when the page is told about access it lost. The second is its
+own design, [Losing GitHub access while pages are open](#losing-github-access-while-pages-are-open).
+The first needs the server:
 
 - Typed reasons on every route for failures about access: `permission` in
   `server/internal/api/access.go` answers `503 can't verify your access …` when
@@ -276,9 +277,6 @@ page. Both need the server, so pick these up as one design:
   session middleware computes `identity_unverified` but sends it only on
   `/api/me`; a non-rate-limit `403` from GitHub's repository permission lookup is
   returned untyped and serialized as a generic `500`.
-- A user-targeted `access` event whenever a read on any path finds that a grant
-  the viewer could read is now denied, so the page resets and drops the review
-  even when the denial was learnt by a read other than the details.
 
 The sequences found in review on 2026-11-22 that the design must handle:
 
@@ -287,11 +285,6 @@ The sequences found in review on 2026-11-22 that the design must handle:
    verdict, if the refusal refreshes the details.
 2. A details refetch answered by Unbottle's `503 can't verify your access` must
    remove the review, so a page that keeps itself on 503 needs the typed reason.
-   Separately, with running checks, remove the viewer's GitHub permission, keep
-   the workspace session valid and wait for the five-minute permission cache to
-   expire: the next 15-second status poll, or a read of a hunk not yet loaded,
-   answers `404` and deletes the cached grant, but no `access` event is
-   published and the rendered review stays on screen. `main` behaves this way.
 3. After a refusal (403, or a 503 about access) has removed the review, a later
    attempt answered by a gateway 502, a 504 or no answer at all must not bring
    the cached review back; nor may the single automatic retry turn a 503 or 404
@@ -300,6 +293,192 @@ The sequences found in review on 2026-11-22 that the design must handle:
 
 A diff revision that is simply missing is a different `404` and should keep
 showing a comparison error.
+
+### Losing GitHub access while pages are open
+
+An open page must drop what it shows once its viewer loses GitHub access to it.
+Found in review on 2026-11-22: with running checks, remove the viewer's GitHub
+permission, keep the workspace session valid and wait for the five-minute
+permission cache to expire; the next 15-second status poll, or a read of a hunk
+not yet loaded, answers `404` and deletes the stored grant, but the rendered
+review stayed on screen.
+
+Nothing on `main` tells the page yet: the stored grant is deleted, and no event
+is sent. Attempts to publish the existing `access` event were reviewed on
+2026-11-22. The implementation was dropped and the notification remains part of
+this design.
+
+The five reports and the exported patches, with their test snapshots, are in
+`local test-reports archive`:
+
+- `review1.md` reviews `cfca722` (`cfca722-broad-first-version.patch`,
+  `github_revocation_test-cfca722.go`, `github-revocation.spec-cfca722.ts`).
+- `review2.md` reviews `d495ff6` (`d495ff6-broad-attempt.patch`,
+  `github_revocation_test.go`, `github_revocation_order_test.go`, `events_test.go`,
+  `github-revocation.spec.ts`).
+- `narrow-review1.md` reviews `29d516e` (`29d516e-narrow-attempt0.patch`,
+  `github_denial_test-29d516e.go`).
+- `narrow-review2.md` reviews `34a4ca1` (`34a4ca1-narrow-attempt1.patch`,
+  `github_denial_test-34a4ca1.go`).
+- `narrow-review3.md` reviews `0a746e4` (`0a746e4-narrow-attempt2.patch`,
+  `github_denial_test-0a746e4.go`).
+
+The findings in `review2.md` (B1 to B11) define constraints for the design:
+
+1. **Per-key permission state with generations** (B4 to B7), so a late answer can
+   neither hide nor undo a denial. Lookup start order is not the order in which
+   GitHub observed the permission (B7). Record an authoritative denial even when the durable delete
+   fails. Both requests and streams must reject the superseded grant until a fresh
+   verified positive replaces the denial. Notify the affected user and workspace
+   once when previously readable access transitions to denied, and retry
+   persistence separately (B5). A read checked under a revoked credential must not recreate a grant
+   between auth's delete and the cache invalidation (B6). A definitive answer
+   received before the request ends is applied on every path, including Add
+   Repository's registration lookup (B4). For Add Repository, match an authoritative denial to a
+   GitHub-authority registration in the caller's workspace and apply the caller's
+   grant transition. If trusted metadata confirms a different immutable ID at a
+   registered path, run the repository identity-conflict transition and notify
+   the affected grant holders. Use the same bounded transition for registration
+   matching after a fully received result. Preserve the outward denial response
+   for paths with no matching registration in the caller's workspace.
+2. **Credential refusal handled at the request boundary** for every linked-user
+   GitHub call (B1 to B3), including nested calls that keep partial results
+   (assignee candidates, viewed files, inbound PR reads, check annotations). A
+   failed or cancelled comparison with the current credential is unverifiable,
+   not a revocation (B1). Resolve any refresh in progress within a bounded
+   credential comparison independent of the discovering request's cancellation.
+   Retry once with the replacement client if rotation changed the generation.
+   Apply a refusal only while the verified account and generation are still
+   current at the point of revocation, including after that retry. Bound any wait
+   for credential state. An expired token served while its refresh is
+   unavailable never turns a `401` into one (B2). Keep a still-valid access token
+   and its grants when a proactive refresh fails, including when the refresh
+   token is missing or refused (`review1.md` finding 2). Classify token-endpoint
+   `429` and `5xx` responses before interpreting an OAuth error body. Treat
+   application credential errors as unverifiable for the linked user. Apply
+   account-wide loss after confirmed refusal of the current access token, or after
+   that token expires and the current refresh token is definitively unusable. A
+   confirmed refusal of the current linked-user credential invalidates every
+   GitHub grant verified by that credential and notifies that user in each
+   affected workspace (`review1.md` finding 3, B3). Include the caller fallback in
+   integration identity checks and keep bot and installation credential failures
+   scoped to their own credential. Apply repository-wide loss only with
+   authoritative repository evidence. When a PR, check or other
+   resource-specific error is ambiguous, verify repository access with a direct
+   metadata lookup before changing the repository grant.
+3. **Catch-up by an access version** for event streams (B10, B11): a per user and
+   workspace version, so a stream that registers after the event, one that ends
+   on a terminal reconnect error and one whose buffer overflowed all learn the
+   transition they missed. Anchor the version to the
+   authenticated page before its first stream registers. Recover from terminal
+   EventSource responses with bounded reconnect attempts, and use a recoverable
+   write deadline so a blocked write or flush can release the stream for
+   catch-up. Keep the existing access payload and user and workspace targeting.
+   On `main`, an SSE-only reconnect leaves queries alone. The broad attempt
+   refetched them all and could replace a still-readable review after a transient
+   details error, or unmount the signed-in app after a transient `/api/me` error
+   (B11). Catch up on a missed access transition. If catch-up requires
+   revalidation, keep it independent of the mounted identity and details queries
+   and preserve fail-closed authorization for new reads.
+
+4. **What the design must not do** (B8, B9): invalidating access in one workspace
+   must not discard or deny an in-flight read in another (B8), and state kept for
+   GitHub grants must be retired when a repository moves to Unbottle authority, so
+   a later GitHub credential refusal can't reset that local repository's pages
+   (B9).
+
+The narrow attempts' reviews found these sequences, all left as on `main`; the
+design must handle them:
+
+- **A late denial for a replaced account removes the new account's grant**
+  (`narrow-review1.md` finding 2). A request under Alice's old GitHub account A
+  starts a permission lookup. Alice disconnects A, links B, and another request
+  verifies B and stores B's grant for the same repository. The old lookup then
+  gets GitHub's `404`. The delete matches workspace, user and repository only, so
+  it removes B's row, though B still has access, and an event sent there would
+  tell Alice's pages she lost it;
+  during a later outage B has no stored lease to fall back on.
+- **The client and the account can disagree** (`narrow-review2.md` finding 3).
+  The identity loads the linked account ID separately from the GitHub client,
+  whose cache is keyed by local user. A client build that read A's token before
+  the disconnect can finish after B is linked and put A's client back in the
+  cache, so an identity for B uses A's client. A `404` that GitHub gives A then
+  deletes B's stored grant, and an event sent there would tell B's pages. The same holds for two credential
+  generations of one GitHub account: a delayed denial can replace a newer
+  successful lookup. Bind the client, cache entry and in-flight result to the
+  verified account and credential generation.
+- **The settings route returns details when its final check is denied**
+  (`narrow-review1.md` finding 3). `PATCH /api/repos/{repo}` passes
+  `requireRepoAdmin` from a cached admin permission; the cache expires before the
+  handler reloads the repository, and GitHub answers `404` at the final check.
+  `permission` returns `none` with no error and `patchRepo` answers `200` with the
+  full-view details. An ID-less `200 {}` at that check takes the same path, and
+  there the `200` with the saved details is the right answer, so the fix needs a
+  denial carried through the permission result, not a `none` check
+  (`narrow-review2.md` finding 1). An ID-less GitHub success can take the ordinary request-scoped
+  grant deletion path on `main`. Preserve that path and keep it silent
+  (`narrow-review1.md` finding 1). Reserve the cancellation-independent denial
+  transition and notification for authoritative access loss. Carry the cause
+  through the permission cache as well as the immediate result, so a concurrent
+  cached denial still makes the final settings check return the repository
+  `404`. Preserve the existing settings response for an ID-less success or a
+  final local grant reduction.
+- **A cancelled request loses a denial it already received.** The delete runs on
+  the request's context: when GitHub has answered `404` but the request is
+  cancelled before `storeGrant` runs its delete, the delete fails, the grant is
+  kept and no event is sent.
+- **The stream of a replaced account** (`narrow-review2.md` finding 2). An open
+  event stream keeps the GitHub account its request had. A successful lookup
+  under A still in flight can store A's grant again after the unlink deleted it;
+  Alice then links B. The session recheck compares only the Unbottle user and
+  workspace, so the stream stays open and its visibility filter accepts A's
+  cached permission, and A's row under the outage lease until a lookup under B
+  deletes it (that delete is account-blind). Make GitHub-backed stream visibility
+  check the stream's account against the active link.
+- **`451` and the two exact `403`s are not counted as definitive.** A `451`, or a
+  `403` whose message is exactly `Repository access blocked` or `Resource not
+  accessible by integration`, returns GitHub's error untyped (a generic `500`),
+  keeps the stored grant and sends nothing. Counting them as denials changes the
+  settings route (previous item) and queued work's actor check, so it belongs to
+  this design.
+
+- **A `502` that mentions `404 Not Found` counts as a denial** (`narrow-review3.md`).
+  `isNotFound` matches text anywhere in the error, so a transient gateway error
+  whose message mentions a `404` deletes a valid stored grant. Classify on the
+  typed repository status, with transient and rate-limit answers first.
+- **The media hook enqueues work from a grant row without checking its account**
+  (`narrow-review3.md`). The media completion hook reads the stored GitHub grant
+  without comparing its `github_id` to the active link, so an obsolete account's
+  row can enqueue a metadata sync (the queued-work actor check still gates the
+  send). Check the active account when a GitHub grant decides whether to enqueue.
+- **A delivered event discards a draft on an unrelated page that is still
+  readable** (`narrow-review3.md`). The `access` event resets every query in the
+  workspace, so another open page whose repository the viewer can still read
+  remounts and loses its draft. Revalidate, and keep the editor state where the
+  viewer can still read the page.
+- **A positive answer can reach the cache while its stored grant fails to write**
+  (`narrow-review3.md`). The permission cache is updated before the grant row is
+  written; if the write fails, the cache authorizes pages with no row that a later
+  denial could delete. Admit a positive answer to the cache only once it is
+  stored, or track the transition across both.
+
+Two constraints on the notification itself, from the last review
+(`narrow-review3.md`):
+
+- **Publish after the cache drop and the audit, off the critical path.** Sending
+  the event before the permission cache is dropped lets a concurrent read pass on
+  the warm cache, and the hub's mutex can be held by a publisher running
+  database-backed visibility checks, so a publish on the request's or a list
+  worker's path can delay `main`'s cache drop and audit and change another
+  request's answer. Record the affected key when the denial has taken effect for
+  authorization. Hand publication off after the cache transition and the existing
+  audit work for that path, without waiting on the hub. A later successful
+  persistence retry is part of the same transition.
+- **Give the access notification capacity of its own.** A stream's queue holds 32
+  frames and a full queue drops the frame being sent, so an access event taking
+  the last slot can displace another event's frame that `main` would have
+  delivered. A pending-access signal that wakes the same stream writer, outside
+  the frame queue, can never displace another frame.
 
 ### Review bar: a failed later status read is silent when the cached status matches
 
@@ -315,6 +494,31 @@ mergeable before, the action stays available on that cached status. Show a faile
 status refresh with a status-only retry even when the cached status is for the
 head on screen, and mark the blockers shown as coming from the last status read
 that succeeded while it is retried.
+
+### Review page: the mismatch note after a force-push back to an earlier head
+
+The merge dialogs' mismatch note (`StatusBehind` in
+`web/src/components/ReviewedChange.tsx`) decides its direction by whether the
+status's head is one of the PR's known revisions. After a force-push back to an
+earlier head, the status is for the newest push but that head is known, so the
+note says it is for an earlier revision and offers Check again, which can't help.
+Name both heads without claiming a direction and point at Refresh if the note
+persists; a monotonic head counter from the server is the exact fix.
+
+### Review page: compact headers hide the Refresh control the note names
+
+The mismatch note says to press Refresh at the top of the page, but a compact
+header hides that control. Say to open Details when the header is compact.
+
+### Review page: keep retry feedback visible after the first status read fails
+
+The hosted PR test in `web/e2e/review-actions-wait.spec.ts` stops counting details
+reads when the first-status error note disappears, which can happen as soon as the
+retry starts. The note requires `status.isError`, and retrying without cached
+status clears that flag while the response is pending. Keep the retry feedback
+visible while the request is pending. Hold the status reply in the test, assert
+"Checking…", then release it and count details reads through completion of the
+retry.
 
 ### GitHub-only head movement on merge and auto-merge
 
