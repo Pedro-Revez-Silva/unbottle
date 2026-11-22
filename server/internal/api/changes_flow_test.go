@@ -258,3 +258,39 @@ func TestChangeCopyFailureLeavesBranch(t *testing.T) {
 		t.Fatalf("cloned files under dir0/sub:\n%s", n)
 	}
 }
+
+func TestChangeOverlapsReadOnlyTheChangesOwnPaths(t *testing.T) {
+	f := newChangeFixture(t)
+	for i := 0; i < 40; i++ {
+		ch := f.create(f.dan, fmt.Sprintf("crowd %d", i))
+		var ops []map[string]any
+		for j := 0; j < 10; j++ {
+			ops = append(ops, put(fmt.Sprintf("crowd/c%02d/f%02d.txt", i, j), "x\n"))
+		}
+		f.mustSave(f.dan, ch.ID, ch.Head, ops...)
+	}
+	f.e.srv.DB.Exec(`ANALYZE`)
+	rows, err := f.e.srv.DB.Query(`EXPLAIN QUERY PLAN `+overlapQuery, "ch_x", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if len(plan) < 2 || !strings.HasPrefix(plan[0], "SEARCH mine USING PRIMARY KEY (change_id=?") ||
+		!strings.Contains(plan[1], "SEARCH o USING COVERING INDEX change_paths_target (repo_id=? AND target=? AND path=?)") {
+		t.Fatalf("the overlap query does not start from the change's own paths:\n%s", strings.Join(plan, "\n"))
+	}
+	for _, step := range plan {
+		if strings.HasPrefix(step, "SCAN") {
+			t.Fatalf("the overlap query scans a table:\n%s", strings.Join(plan, "\n"))
+		}
+	}
+}

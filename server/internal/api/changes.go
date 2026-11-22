@@ -263,12 +263,14 @@ func landBlocker(rules []protection, target string) (string, *protection) {
 	return "", nil
 }
 
-func (s *Server) changeOverlaps(ctx context.Context, q execer, repo Repo, ch changeRow) ([]changeOverlap, bool, error) {
-	rows, err := q.QueryContext(ctx, `SELECT o.change_id, o.path, c.title, c.owner_id, COALESCE(u.login, ''), COALESCE(u.name, '')
-		FROM change_paths mine JOIN change_paths o ON o.repo_id=? AND o.target=? AND o.path=mine.path AND o.change_id<>mine.change_id
+const overlapQuery = `SELECT o.change_id, o.path, c.title, c.owner_id, COALESCE(u.login, ''), COALESCE(u.name, '')
+		FROM change_paths mine CROSS JOIN change_paths o ON o.repo_id=mine.repo_id AND o.target=mine.target AND o.path=mine.path AND o.change_id<>mine.change_id
 		JOIN changes c ON c.id=o.change_id LEFT JOIN users u ON u.id=c.owner_id
 		WHERE mine.change_id=?
-		ORDER BY o.change_id, o.path LIMIT ?`, repo.ID, ch.Target, ch.ID, changeMaxOverlapRows+1)
+		ORDER BY o.change_id, o.path LIMIT ?`
+
+func (s *Server) changeOverlaps(ctx context.Context, q execer, repo Repo, ch changeRow) ([]changeOverlap, bool, error) {
+	rows, err := q.QueryContext(ctx, overlapQuery, ch.ID, changeMaxOverlapRows+1)
 	if err != nil {
 		return nil, false, err
 	}

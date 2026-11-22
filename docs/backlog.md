@@ -44,6 +44,9 @@ clone, with a merge and overlap status on every save and one serial land queue
 per branch. Known defect, pre-existing: `refresh` commits a PR's new head and its revision
 row separately, so a failed revision insert leaves a gap that later refreshes
 skip; pushes and land refreshes both reach it.
+Known defect: with the deployed Litestream 0.5.2, SQLite's write-ahead log grows
+without bound under sustained writes (about 550 MB a minute in the
+[measurement](changes.md#load-measurements)); 0.5.18 bounds it but slowed saves.
 Next: review of a change (so protected branches can take lands),
 a CLI and managed checkout, a web UI, clean-up of old change objects, private
 changes and secret files.
