@@ -97,3 +97,15 @@ func put2(t *testing.T, dir, p, content string) time.Time {
 	os.WriteFile(full, []byte(content), 0o644)
 	return info.ModTime()
 }
+
+func TestScanReadsTheDirectoryItOpenedWhenItsPathIsSwapped(t *testing.T) {
+	d := scanFixture(t, map[string]string{"keep": "stay\n", "notes/a.md": "a\n"})
+	empty := filepath.Join(filepath.Dir(d.Dir), "empty")
+	os.MkdirAll(empty, 0o755)
+	os.Rename(d.Dir, d.Dir+"-moved")
+	os.Symlink(empty, d.Dir)
+	s := scanOrDie(t, d, true)
+	if s.dirty() || len(s.Deleted) != 0 {
+		t.Fatalf("a scan after the path was swapped must read the directory it opened: %+v", s)
+	}
+}

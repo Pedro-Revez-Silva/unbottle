@@ -75,12 +75,10 @@ func (d *chDir) scan(full bool, include map[string]bool) (*chScan, error) {
 	ign := &ignoreSet{files: map[string]*ignoreFile{}}
 	s := &chScan{}
 	var sig strings.Builder
-	err := filepath.WalkDir(d.Dir, func(abs string, de fs.DirEntry, err error) error {
+	err := fs.WalkDir(d.root.FS(), ".", func(rel string, de fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(d.Dir, abs)
-		rel = filepath.ToSlash(rel)
 		if rel == "." {
 			return nil
 		}
