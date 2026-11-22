@@ -456,7 +456,7 @@ func TestChangeCLIPartialCheckout(t *testing.T) {
 		t.Fatal("add-paths touched a present file with unsaved edits")
 	}
 	os.WriteFile(filepath.Join(dir, "README.md"), []byte("in the way\n"), 0o644)
-	if m := e.fails("dirty", "add-paths", dir, "README.md"); !strings.Contains(fmt.Sprint(m["paths"]), "README.md") {
+	if m := e.fails("exists", "add-paths", dir, "README.md"); !strings.Contains(fmt.Sprint(m["paths"]), "README.md") {
 		t.Fatalf("add-paths over a local file: %v", m)
 	}
 	if e.read(filepath.Join(dir, "README.md")) != "in the way\n" {
@@ -756,7 +756,7 @@ func TestChangeCLISync(t *testing.T) {
 	e.landViaREST("Unrelated", restPut("docs/other.md", "other\n"))
 	var clean map[string]any
 	e.mustJSON(&clean, "sync", dir)
-	if clean["synced"] != true || e.read(filepath.Join(dir, "docs/other.md")) != "other\n" {
+	if clean["synced"] != true || clean["saved"] != false || e.read(filepath.Join(dir, "docs/other.md")) != "other\n" {
 		t.Fatalf("clean sync: %v", clean)
 	}
 	if e.change(id).Base != e.git(e.clone, "ls-remote", e.gitURL, "refs/heads/main")[:40] {
@@ -764,60 +764,56 @@ func TestChangeCLISync(t *testing.T) {
 	}
 
 	writeTestFile(t, filepath.Join(dir, "docs/guide.md"), "guide, edited here and not saved\n")
-	e.landViaREST("Touches the guide", restPut("docs/guide.md", "guide, landed\n"))
-	before := e.change(id)
-	if m := e.fails("dirty", "sync", dir); fmt.Sprint(m["paths"]) != "[docs/guide.md]" {
-		t.Fatalf("dirty overlap: %v", m)
+	e.landViaREST("Touches the readme", restPut("README.md", "# readme, landed\n"))
+	var first map[string]any
+	e.mustJSON(&first, "sync", dir)
+	if first["saved"] != true || first["synced"] != true || e.must("cat", e.repo, id, "docs/guide.md") != "guide, edited here and not saved\n" ||
+		e.read(filepath.Join(dir, "README.md")) != "# readme, landed\n" {
+		t.Fatalf("sync with unsaved edits saves them first: %v", first)
 	}
-	if after := e.change(id); after.Head != before.Head || after.Base != before.Base || e.read(filepath.Join(dir, "docs/guide.md")) != "guide, edited here and not saved\n" {
-		t.Fatal("a refused sync changed something")
-	}
-	writeTestFile(t, filepath.Join(dir, "docs/guide.md"), "guide\n")
 
 	e.landViaREST("Also edits the app", restPut("src/app.go", "package app\n\nfunc App() int { return 9 }\n"),
 		map[string]any{"op": "put", "path": "assets/logo.bin", "contentBase64": "AAH/dGFyZ2V0"})
 	writeTestFile(t, filepath.Join(dir, "assets/logo.bin"), "\x00\x01change logo")
-	e.must("save", dir)
 	var conflict map[string]any
 	e.mustJSON(&conflict, "sync", dir)
-	if conflict["synced"] != false {
+	if conflict["synced"] != false || conflict["saved"] != nil && conflict["saved"] != true {
 		t.Fatalf("conflicting sync: %v", conflict)
 	}
 	app := e.read(filepath.Join(dir, "src/app.go"))
 	if !strings.Contains(app, "<<<<<<< target main at ") || !strings.Contains(app, "return 9") || !strings.Contains(app, ">>>>>>> change "+id) || !strings.Contains(app, "return 7") {
 		t.Fatalf("conflict markers:\n%s", app)
 	}
-	for _, side := range []string{"base", "change", "target"} {
-		if _, err := os.Stat(filepath.Join(dir, "assets/logo.bin~"+side)); err != nil {
-			t.Fatalf("the %s version of the binary file is beside it: %v", side, err)
-		}
+	if e.read(filepath.Join(dir, "assets/logo.bin")) != "\x00\x01change logo" {
+		t.Fatal("a conflict without a text merge keeps the change's version in the directory")
 	}
-	if out := e.must("status", dir); !strings.Contains(out, "sync waiting for resolution") || strings.Contains(out, "A assets/logo.bin~") || strings.Contains(out, "M src/app.go") {
+	if got := dirFiles(t, dir); strings.Contains(strings.Join(got, ","), "~") {
+		t.Fatalf("conflict versions must stay out of the working tree: %v", got)
+	}
+	out := e.must("status", dir)
+	if !strings.Contains(out, "sync waiting for resolution") || !strings.Contains(out, ".unbottle-change/conflict/") || strings.Contains(out, "M src/app.go") {
 		t.Fatalf("status during the resolution:\n%s", out)
 	}
-	e.fails("sync_pending", "save", dir)
 	e.fails("unresolved", "sync", dir)
 	writeTestFile(t, filepath.Join(dir, "src/app.go"), "package app\n\nfunc App() int { return 7 + 9 }\n")
-	b, _ := os.ReadFile(filepath.Join(dir, "assets/logo.bin~target"))
-	os.WriteFile(filepath.Join(dir, "assets/logo.bin"), b, 0o644)
 	var resolved map[string]any
-	e.mustJSON(&resolved, "sync", dir)
+	e.mustJSON(&resolved, "sync", dir, "-take", "assets/logo.bin=target")
 	if resolved["synced"] != true {
 		t.Fatalf("resolved sync: %v", resolved)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "assets/logo.bin~target")); err == nil {
-		t.Fatal("the side files stay after the resolution")
+	if _, err := os.Stat(filepath.Join(dir, chMetaDir, chConflictDir)); err == nil {
+		t.Fatal("the conflict versions stay after the resolution")
 	}
 	ch := e.change(id)
-	if !ch.Status.Mergeable || !ch.Status.UpToDate {
+	if !ch.Status.Mergeable || !ch.Status.UpToDate || e.read(filepath.Join(dir, "assets/logo.bin")) != "\x00\x01\xfftarget" {
 		t.Fatalf("after resolving: %+v", ch.Status)
 	}
-	if out := e.must("status", dir); !strings.Contains(out, "local: no unsaved edits") {
+	if out := e.must("status", dir); !strings.Contains(out, "local: no unsaved edits") || strings.Contains(out, "kept:") {
 		t.Fatalf("status after the resolution:\n%s", out)
 	}
 	e.must("land", dir)
-	e.git(e.clone, "pull", "-q", "--rebase", "origin", "main")
-	if e.read(filepath.Join(e.clone, "src/app.go")) != "package app\n\nfunc App() int { return 7 + 9 }\n" || e.read(filepath.Join(e.clone, "assets/logo.bin")) != string(b) {
+	e.git(e.clone, "fetch", "-q", "origin", "main")
+	if e.git(e.clone, "show", "FETCH_HEAD:src/app.go") != "package app\n\nfunc App() int { return 7 + 9 }" {
 		t.Fatal("main doesn't hold the resolution")
 	}
 }

@@ -84,6 +84,50 @@ func (e *ctEnv) mustAt(server string, args ...string) string {
 	return out
 }
 
+func (e *ctEnv) failsAt(server, reason string, args ...string) map[string]any {
+	e.t.Helper()
+	out, err := e.runAt(server, append(args, "-json")...)
+	if err == nil {
+		e.t.Fatalf("unbottle change %s succeeded, want %s:\n%s", strings.Join(args, " "), reason, out)
+	}
+	var m map[string]any
+	json.NewDecoder(strings.NewReader(out)).Decode(&m)
+	if m["reason"] != reason {
+		e.t.Fatalf("unbottle change %s: reason %v, want %s:\n%s", strings.Join(args, " "), m["reason"], reason, out)
+	}
+	return m
+}
+
+func TestChangeCLISyncWithALostAnswerFailsCleanlyAndReplays(t *testing.T) {
+	e := newCtEnv(t, ctSeed)
+	p := e.proxy()
+	id := e.create("Lost sync")
+	dir := filepath.Join(e.scratch, "lost")
+	e.mustAt(p.URL, "checkout", e.repo, id, dir)
+	e.landViaREST("Moves main", restPut("docs/moved.md", "m\n"))
+	var once sync.Once
+	p.set(func(r *http.Request, _ []byte, resp *http.Response) error {
+		var err error
+		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/sync") {
+			once.Do(func() { err = errDrop })
+		}
+		return err
+	})
+	out, err := e.runAt(p.URL, "sync", dir, "-json")
+	if err == nil || strings.Contains(out, "panic") || strings.Contains(out, "goroutine") {
+		t.Fatalf("a lost sync answer: %v\n%s", err, out)
+	}
+	var m map[string]any
+	if json.NewDecoder(strings.NewReader(out)).Decode(&m) != nil || m["error"] == nil {
+		t.Fatalf("no JSON failure on stdout:\n%s", out)
+	}
+	p.set(nil)
+	e.mustAt(p.URL, "status", dir)
+	if e.read(filepath.Join(dir, "docs/moved.md")) != "m\n" {
+		t.Fatal("the replayed sync didn't update the directory")
+	}
+}
+
 func TestChangeCLIFinishesAnAcceptedSyncWhenTheUpdateFailed(t *testing.T) {
 	e := newCtEnv(t, ctSeed)
 	p := e.proxy()
@@ -122,155 +166,116 @@ func TestChangeCLIFinishesAnAcceptedSyncWhenTheUpdateFailed(t *testing.T) {
 	}
 }
 
-func TestChangeCLIConflictFilesAreRecordedBeforeTheyAreWritten(t *testing.T) {
-	e := newCtEnv(t, ctSeed)
-	p := e.proxy()
-	id := e.create("Interrupted conflict")
-	dir := filepath.Join(e.scratch, "interrupted")
-	e.mustAt(p.URL, "checkout", e.repo, id, dir)
-	writeTestFile(t, filepath.Join(dir, "README.md"), "# change\n")
-	writeTestFile(t, filepath.Join(dir, "assets/logo.bin"), "\x00change")
-	e.mustAt(p.URL, "save", dir)
-	e.landViaREST("Target", restPut("README.md", "# target\n"), map[string]any{"op": "put", "path": "assets/logo.bin", "contentBase64": "AHRhcmdldA=="})
-	exports := 0
-	var mu sync.Mutex
-	p.set(func(r *http.Request, _ []byte, resp *http.Response) error {
-		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/export") {
-			mu.Lock()
-			defer mu.Unlock()
-			if exports++; exports == 2 {
-				return errDrop
-			}
-		}
-		return nil
-	})
-	if out, err := e.runAt(p.URL, "sync", dir); err == nil {
-		t.Fatalf("the interrupted sync succeeded:\n%s", out)
-	}
-	if out := e.mustAt(p.URL, "status", dir); !strings.Contains(out, "aren't all written yet") {
-		t.Fatalf("status reports the unfinished conflict files without touching them:\n%s", out)
-	}
-	e.failsAt(p.URL, "sync_pending", "save", dir)
-	writeTestFile(t, filepath.Join(dir, "README.md"), "# my resolution, written early\n")
-	writeTestFile(t, filepath.Join(dir, "assets/logo.bin~base"), "my notes in a side file\n")
-	exports = 0
-	p.set(func(r *http.Request, _ []byte, resp *http.Response) error {
-		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/export") {
-			mu.Lock()
-			defer mu.Unlock()
-			if exports++; exports == 3 {
-				return failWith(resp, 503)
-			}
-		}
-		return nil
-	})
-	if out, err := e.runAt(p.URL, "sync", dir); err == nil {
-		t.Fatalf("finishing with the target side failing succeeded:\n%s", out)
-	}
+type ctHold struct {
+	held, release chan struct{}
+	once          sync.Once
+}
+
+func (p *ctProxy) holdFirst(match func(r *http.Request, body []byte) bool) *ctHold {
+	h := &ctHold{held: make(chan struct{}), release: make(chan struct{})}
 	p.set(func(r *http.Request, body []byte, resp *http.Response) error {
-		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/export") && strings.Contains(string(body), `"at":"target"`) {
-			return failWith(resp, 503)
-		}
-		return nil
-	})
-	var ab struct {
-		Aborted bool     `json:"aborted"`
-		Kept    []string `json:"kept"`
-	}
-	raw := e.mustAt(p.URL, "sync", dir, "-abort", "-json")
-	json.Unmarshal([]byte(raw), &ab)
-	if !ab.Aborted {
-		t.Fatalf("abort while the target side can't be downloaded:\n%s", raw)
-	}
-	if len(ab.Kept) != 0 {
-		t.Fatalf("the edits were already kept by the attempt to finish; abort kept more: %v", ab.Kept)
-	}
-	if e.read(filepath.Join(dir, "README.md~resolved")) != "# my resolution, written early\n" || e.read(filepath.Join(dir, "README.md")) != "# change\n" {
-		t.Fatal("abort lost the early resolution or didn't restore the change's version")
-	}
-	p.set(nil)
-	var st struct {
-		Local struct {
-			Held []chHeld `json:"held"`
-		} `json:"local"`
-	}
-	json.Unmarshal([]byte(e.mustAt(p.URL, "status", dir, "-json")), &st)
-	kinds := map[string]string{}
-	for _, h := range st.Local.Held {
-		kinds[h.Path] = h.Reason
-	}
-	if kinds["README.md~resolved"] != "kept_copy" || kinds["assets/logo.bin~base~resolved"] != "kept_copy" {
-		t.Fatalf("kept copies must be held back from saves: %+v", st.Local.Held)
-	}
-	os.Remove(filepath.Join(dir, "README.md~resolved"))
-	os.Remove(filepath.Join(dir, "assets/logo.bin~base~resolved"))
-	if out := e.mustAt(p.URL, "sync", dir); !strings.Contains(out, "sync waiting for resolution") {
-		t.Fatalf("sync after the abort:\n%s", out)
-	}
-	for _, side := range []string{"base", "change", "target"} {
-		if _, err := os.Stat(filepath.Join(dir, "assets/logo.bin~"+side)); err != nil {
-			t.Fatalf("the %s side: %v", side, err)
-		}
-	}
-	if !strings.Contains(e.read(filepath.Join(dir, "README.md")), "<<<<<<< target") {
-		t.Fatal("the markers are missing")
-	}
-	if e.change(id).Saves != 1 {
-		t.Fatal("generated conflict markers were saved")
-	}
-}
-
-func (e *ctEnv) failsAt(server, reason string, args ...string) map[string]any {
-	e.t.Helper()
-	out, err := e.runAt(server, append(args, "-json")...)
-	if err == nil {
-		e.t.Fatalf("unbottle change %s succeeded, want %s:\n%s", strings.Join(args, " "), reason, out)
-	}
-	var m map[string]any
-	json.NewDecoder(strings.NewReader(out)).Decode(&m)
-	if m["reason"] != reason {
-		e.t.Fatalf("unbottle change %s: reason %v, want %s:\n%s", strings.Join(args, " "), m["reason"], reason, out)
-	}
-	return m
-}
-
-func TestChangeCLIUpdateNeverOverwritesAFileThatAppears(t *testing.T) {
-	e := newCtEnv(t, ctSeed)
-	p := e.proxy()
-	id := e.create("Race")
-	dir := filepath.Join(e.scratch, "race")
-	e.mustAt(p.URL, "checkout", e.repo, id, dir, "src/app.go")
-	held := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
-	p.set(func(r *http.Request, _ []byte, resp *http.Response) error {
-		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/export") {
-			once.Do(func() {
-				close(held)
-				<-release
+		if match(r, body) {
+			h.once.Do(func() {
+				close(h.held)
+				<-h.release
 			})
 		}
 		return nil
 	})
-	done := make(chan error, 1)
-	var out string
-	go func() {
-		var err error
-		out, err = e.runAt(p.URL, "add-paths", dir, "README.md")
-		done <- err
-	}()
-	<-held
-	writeTestFile(t, filepath.Join(dir, "README.md"), "written by a tool while add-paths downloads\n")
-	close(release)
-	if err := <-done; err == nil || !strings.Contains(out, "README.md") {
-		t.Fatalf("add-paths must refuse the file that appeared: %v\n%s", err, out)
-	}
-	if e.read(filepath.Join(dir, "README.md")) != "written by a tool while add-paths downloads\n" {
-		t.Fatal("add-paths overwrote a file that appeared during the download")
+	return h
+}
+
+func isExport(at string) func(*http.Request, []byte) bool {
+	return func(r *http.Request, body []byte) bool {
+		return r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/export") && (at == "" || strings.Contains(string(body), `"at":"`+at+`"`))
 	}
 }
 
-func TestChangeCLIStaysPartialAndDropsFilesTooLargeToFollow(t *testing.T) {
+func (e *ctEnv) runHeld(server string, h *ctHold, during func(), args ...string) (string, error) {
+	e.t.Helper()
+	type result struct {
+		out string
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := e.runAt(server, args...)
+		done <- result{out, err}
+	}()
+	select {
+	case <-h.held:
+	case r := <-done:
+		e.t.Fatalf("unbottle change %s finished before the held request: %v\n%s", strings.Join(args, " "), r.err, r.out)
+	}
+	during()
+	close(h.release)
+	r := <-done
+	return r.out, r.err
+}
+
+type ctKept struct {
+	Path, Name, Reason string
+}
+
+func (e *ctEnv) keptIn(dir string) map[string]string {
+	e.t.Helper()
+	var st struct {
+		Kept []ctKept `json:"kept"`
+	}
+	e.mustJSON(&st, "status", dir)
+	out := map[string]string{}
+	for _, k := range st.Kept {
+		out[k.Path+" "+k.Reason] = e.read(filepath.Join(dir, chMetaDir, chKeptDir, k.Name))
+	}
+	return out
+}
+
+func TestChangeCLIKeepsAnEditMadeWhileSyncDownloads(t *testing.T) {
+	e := newCtEnv(t, ctSeed)
+	p := e.proxy()
+	id := e.create("Edit during sync")
+	dir := filepath.Join(e.scratch, "during")
+	e.mustAt(p.URL, "checkout", e.repo, id, dir)
+	e.landViaREST("Target edits the guide", restPut("docs/guide.md", "guide, from the target\n"))
+	h := p.holdFirst(isExport("head"))
+	guide := filepath.Join(dir, "docs/guide.md")
+	out, err := e.runHeld(p.URL, h, func() {
+		info, _ := os.Stat(guide)
+		os.WriteFile(guide, []byte("GUIDE\n"), 0o644)
+		os.Chtimes(guide, info.ModTime(), info.ModTime())
+	}, "sync", dir)
+	if err != nil || !strings.Contains(out, "kept: docs/guide.md edited here") {
+		t.Fatalf("the sync must finish and report the kept edit: %v\n%s", err, out)
+	}
+	p.set(nil)
+	if e.read(guide) != "guide, from the target\n" {
+		t.Fatal("the directory doesn't hold the synced version")
+	}
+	if k := e.keptIn(dir); k["docs/guide.md edited"] != "GUIDE\n" {
+		t.Fatalf("the edit, which kept size and modification time, must be kept and listed: %v", k)
+	}
+}
+
+func TestChangeCLIAddPathsKeepsAFileThatAppears(t *testing.T) {
+	e := newCtEnv(t, ctSeed)
+	p := e.proxy()
+	id := e.create("Appears")
+	dir := filepath.Join(e.scratch, "appears")
+	e.mustAt(p.URL, "checkout", e.repo, id, dir, "src/app.go")
+	h := p.holdFirst(isExport(""))
+	out, err := e.runHeld(p.URL, h, func() {
+		writeTestFile(t, filepath.Join(dir, "README.md"), "written by a tool meanwhile\n")
+	}, "add-paths", dir, "README.md")
+	if err != nil || !strings.Contains(out, "kept: README.md appeared") {
+		t.Fatalf("add-paths must keep the file that appeared: %v\n%s", err, out)
+	}
+	p.set(nil)
+	if e.read(filepath.Join(dir, "README.md")) != "# work\n" || e.keptIn(dir)["README.md appeared"] != "written by a tool meanwhile\n" {
+		t.Fatal("the file that appeared was lost or the server version wasn't placed")
+	}
+}
+
+func TestChangeCLIStaysPartialAndReportsFilesTooLargeToFollow(t *testing.T) {
 	e := newCtEnv(t, ctSeed)
 	id := e.create("Partial stays partial")
 	dir := filepath.Join(e.scratch, "stays")
@@ -284,153 +289,125 @@ func TestChangeCLIStaysPartialAndDropsFilesTooLargeToFollow(t *testing.T) {
 	e.git(e.clone, "add", "-A")
 	e.git(e.clone, "commit", "-qm", "a large logo")
 	e.git(e.clone, "push", "-q", "origin", "HEAD:main")
-	out := e.must("sync", dir)
+	e.must("sync", dir)
 	if _, err := os.Stat(filepath.Join(dir, "docs/new.md")); err == nil {
 		t.Fatal("a partial directory brought down a file nobody asked for")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "assets/logo.bin")); err == nil {
-		t.Fatalf("the stale copy of a file too large to follow stayed:\n%s", out)
+		t.Fatal("the stale copy of a file too large to follow stayed")
 	}
-	writeTestFile(t, filepath.Join(dir, "assets/logo.bin"), "small again\n")
 	var st struct {
-		Local struct {
-			Held  []chHeld `json:"held"`
-			Dirty bool
-		} `json:"local"`
+		Skipped map[string]string `json:"skipped"`
 	}
-	e.mustJSON(&st, "status", dir)
-	if st.Local.Dirty || len(st.Local.Held) != 1 || st.Local.Held[0].Reason != "not_checked_out" {
-		t.Fatalf("a file written where the large file is: %+v", st.Local)
+	raw := e.must("status", dir, "-json")
+	json.Unmarshal([]byte(raw), &st)
+	if st.Skipped["assets/logo.bin"] != "too_large" || !strings.Contains(e.must("status", dir), "skipped assets/logo.bin: larger than the server sends") {
+		t.Fatalf("status must say the large file isn't here: %v", st.Skipped)
 	}
 }
 
-func TestChangeCLISyncWithALostAnswerFailsCleanlyAndReplays(t *testing.T) {
-	e := newCtEnv(t, ctSeed)
-	p := e.proxy()
-	id := e.create("Lost sync")
-	dir := filepath.Join(e.scratch, "lost")
-	e.mustAt(p.URL, "checkout", e.repo, id, dir)
-	e.landViaREST("Moves main", restPut("docs/moved.md", "m\n"))
-	var once sync.Once
-	p.set(func(r *http.Request, _ []byte, resp *http.Response) error {
-		var err error
-		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/sync") {
-			once.Do(func() { err = errDrop })
-		}
-		return err
-	})
-	out, err := e.runAt(p.URL, "sync", dir, "-json")
-	if err == nil || strings.Contains(out, "panic") || strings.Contains(out, "goroutine") {
-		t.Fatalf("a lost sync answer: %v\n%s", err, out)
+func conflictFixture(t *testing.T, extra map[string]string) (*ctEnv, string, string) {
+	seed := map[string]string{}
+	for k, v := range ctSeed {
+		seed[k] = v
 	}
-	var m map[string]any
-	if json.NewDecoder(strings.NewReader(out)).Decode(&m) != nil || m["error"] == nil {
-		t.Fatalf("no JSON failure on stdout:\n%s", out)
+	for k, v := range extra {
+		seed[k] = v
+	}
+	e := newCtEnv(t, seed)
+	id := e.create("Conflicting")
+	dir := filepath.Join(e.scratch, "conflicting")
+	e.must("checkout", e.repo, id, dir)
+	writeTestFile(t, filepath.Join(dir, "src/app.go"), "package app\n\nfunc App() int { return 7 }\n")
+	e.must("save", dir)
+	e.landViaREST("Target edits the app", restPut("src/app.go", "package app\n\nfunc App() int { return 9 }\n"))
+	return e, id, dir
+}
+
+func TestChangeCLIConflictLeavesANeighborNamedLikeAVersionAlone(t *testing.T) {
+	e, id, dir := conflictFixture(t, map[string]string{"src/app.go~base": "package app\n\nfunc App() int { return 1 }\n"})
+	neighbor := filepath.Join(dir, "src/app.go~base")
+	e.must("sync", dir)
+	e.must("sync", dir, "-abort")
+	if e.read(neighbor) != "package app\n\nfunc App() int { return 1 }\n" {
+		t.Fatal("abort touched a tracked file named like a version")
+	}
+	e.must("sync", dir)
+	writeTestFile(t, filepath.Join(dir, "src/app.go"), "package app\n\nfunc App() int { return 16 }\n")
+	e.must("sync", dir)
+	e.must("save", dir)
+	if e.read(neighbor) != "package app\n\nfunc App() int { return 1 }\n" || e.must("cat", e.repo, id, "src/app.go~base") != "package app\n\nfunc App() int { return 1 }\n" {
+		t.Fatal("resolving touched a tracked file named like a version, here or on the server")
+	}
+}
+
+func TestChangeCLIKeepsAnEditMadeWhileConflictVersionsDownload(t *testing.T) {
+	e, _, dir := conflictFixture(t, nil)
+	p := e.proxy()
+	st := filepath.Join(dir, chMetaDir, chStateFile)
+	b, _ := os.ReadFile(st)
+	os.WriteFile(st, bytes.Replace(b, []byte(e.server), []byte(p.URL), 1), 0o600)
+	h := p.holdFirst(isExport("base"))
+	out, err := e.runHeld(p.URL, h, func() {
+		writeTestFile(t, filepath.Join(dir, "src/app.go"), "my edit while the versions download\n")
+	}, "sync", dir)
+	if err != nil || !strings.Contains(out, "kept: src/app.go edited here") {
+		t.Fatalf("the conflict must be written and the edit kept: %v\n%s", err, out)
 	}
 	p.set(nil)
-	e.mustAt(p.URL, "status", dir)
-	if e.read(filepath.Join(dir, "docs/moved.md")) != "m\n" {
-		t.Fatal("the replayed sync didn't update the directory")
+	if !strings.Contains(e.read(filepath.Join(dir, "src/app.go")), "<<<<<<< target") || e.keptIn(dir)["src/app.go edited"] != "my edit while the versions download\n" {
+		t.Fatal("the edit made during the download wasn't kept")
 	}
 }
 
-func TestChangeCLITargetMovingDuringAResolution(t *testing.T) {
-	e := newCtEnv(t, ctSeed)
-	id := e.create("Moving target")
-	dir := filepath.Join(e.scratch, "moving")
-	e.must("checkout", e.repo, id, dir)
-	writeTestFile(t, filepath.Join(dir, "README.md"), "# change\n")
-	e.must("save", dir)
-	e.landViaREST("First target edit", restPut("README.md", "# target one\n"))
+func TestChangeCLIAMarkerPendingDirectory(t *testing.T) {
+	e, id, dir := conflictFixture(t, nil)
 	e.must("sync", dir)
-	writeTestFile(t, filepath.Join(dir, "README.md"), "# resolved by hand\n")
-	e.landViaREST("Unrelated", restPut("docs/unrelated.md", "u\n"))
-	var ok map[string]any
-	e.mustJSON(&ok, "sync", dir)
-	if ok["synced"] != true || e.read(filepath.Join(dir, "README.md")) != "# resolved by hand\n" {
-		t.Fatalf("a target move that leaves the conflict as it was is followed: %v", ok)
+	app := filepath.Join(dir, "src/app.go")
+	out := e.must("status", dir)
+	if !strings.Contains(out, "src/app.go: edit out the conflict markers") || !strings.Contains(out, "now sends unresolved: conflict markers left") {
+		t.Fatalf("status lists what remains:\n%s", out)
 	}
-	if e.must("cat", e.repo, id, "README.md") != "# resolved by hand\n" {
-		t.Fatal("the resolution wasn't sent")
+	writeTestFile(t, filepath.Join(dir, "docs/guide.md"), "guide, saved while the sync waits\n")
+	var saved map[string]any
+	e.mustJSON(&saved, "save", dir)
+	if saved["saved"] != true || e.must("cat", e.repo, id, "docs/guide.md") != "guide, saved while the sync waits\n" ||
+		!strings.Contains(e.must("cat", e.repo, id, "src/app.go"), "return 7") || strings.Contains(e.must("cat", e.repo, id, "src/app.go"), "<<<<<<<") {
+		t.Fatalf("save sends other edits and never the conflicting file: %v", saved)
 	}
-
-	writeTestFile(t, filepath.Join(dir, "docs/guide.md"), "guide, change\n")
-	e.must("save", dir)
-	e.landViaREST("Second target edit", restPut("docs/guide.md", "guide, target two\n"))
-	e.must("sync", dir)
-	writeTestFile(t, filepath.Join(dir, "docs/guide.md"), "guide, my resolution\n")
-	writeTestFile(t, filepath.Join(dir, "docs/guide.md~resolved"), "an unrelated file with that name\n")
-	e.landViaREST("Third target edit", restPut("docs/guide.md", "guide, target three\n"))
-	e.fails("target_moved", "sync", dir)
-	if e.read(filepath.Join(dir, "docs/guide.md")) != "guide, my resolution\n" {
-		t.Fatal("a refused resolution changed the resolved file")
+	w := e.watch(dir)
+	if ev := w.next(t, "sync_pending"); fmt.Sprint(ev["paths"]) != "[src/app.go]" {
+		t.Fatalf("watch: %v", ev)
 	}
+	writeTestFile(t, app, "package app\n\nfunc App() int { return 16 }\n")
+	writeTestFile(t, filepath.Join(dir, "README.md"), "# saved by watch\n")
+	if ev := w.next(t, "saved"); fmt.Sprint(ev["paths"]) != "[README.md]" {
+		t.Fatalf("watch saves other edits only: %v", ev)
+	}
+	w.cmd.Process.Signal(os.Interrupt)
+	w.next(t, "stopped")
+	writeTestFile(t, app, "<<<<<<< still here\n")
+	e.fails("unresolved", "sync", dir)
+	writeTestFile(t, app, "package app\n\nfunc App() int { return 16 }\n")
 	var ab struct {
 		Aborted bool     `json:"aborted"`
-		Kept    []string `json:"kept"`
+		Kept    []ctKept `json:"kept"`
 	}
 	e.mustJSON(&ab, "sync", dir, "-abort")
-	if !ab.Aborted || len(ab.Kept) != 1 || ab.Kept[0] != "docs/guide.md~resolved.1" {
+	if !ab.Aborted || len(ab.Kept) != 1 || ab.Kept[0].Path != "src/app.go" || ab.Kept[0].Reason != "edited" {
 		t.Fatalf("abort: %+v", ab)
 	}
-	if e.read(filepath.Join(dir, "docs/guide.md~resolved")) != "an unrelated file with that name\n" || e.read(filepath.Join(dir, "docs/guide.md~resolved.1")) != "guide, my resolution\n" ||
-		e.read(filepath.Join(dir, "docs/guide.md")) != "guide, change\n" {
-		t.Fatal("abort lost or overwrote a file")
+	if !strings.Contains(e.read(app), "return 7") || e.keptIn(dir)["src/app.go edited"] != "package app\n\nfunc App() int { return 16 }\n" {
+		t.Fatal("abort must put the change's version back and keep the edit")
 	}
-	os.Remove(filepath.Join(dir, "docs/guide.md~resolved"))
-	os.Remove(filepath.Join(dir, "docs/guide.md~resolved.1"))
+	if _, err := os.Stat(filepath.Join(dir, chMetaDir, chConflictDir)); err == nil {
+		t.Fatal("abort left the conflict versions")
+	}
 	e.must("sync", dir)
-	if !strings.Contains(e.read(filepath.Join(dir, "docs/guide.md")), "guide, target three") {
-		t.Fatal("the next sync doesn't show the new target version")
-	}
-}
-
-func TestChangeCLIAnEditDuringTheDownloadIsNeverOverwritten(t *testing.T) {
-	e := newCtEnv(t, ctSeed)
-	p := e.proxy()
-	id := e.create("Edit during update")
-	dir := filepath.Join(e.scratch, "during")
-	e.mustAt(p.URL, "checkout", e.repo, id, dir)
-	e.landViaREST("Target edits the guide", restPut("docs/guide.md", "guide, from the target\n"))
-	held := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
-	p.set(func(r *http.Request, _ []byte, resp *http.Response) error {
-		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/export") {
-			once.Do(func() {
-				close(held)
-				<-release
-			})
-		}
-		return nil
-	})
-	done := make(chan error, 1)
-	var out string
-	go func() {
-		var err error
-		out, err = e.runAt(p.URL, "sync", dir)
-		done <- err
-	}()
-	<-held
-	guide := filepath.Join(dir, "docs/guide.md")
-	info, _ := os.Stat(guide)
-	os.WriteFile(guide, []byte("GUIDE\n"), 0o644)
-	os.Chtimes(guide, info.ModTime(), info.ModTime())
-	close(release)
-	if err := <-done; err == nil || !strings.Contains(out, "docs/guide.md") {
-		t.Fatalf("the update must refuse the edited file: %v\n%s", err, out)
-	}
-	if e.read(guide) != "GUIDE\n" {
-		t.Fatal("an edit that kept the size and modification time was overwritten")
-	}
-	p.set(nil)
-	e.failsAt(p.URL, "dirty", "status", dir)
-	os.Rename(guide, filepath.Join(e.scratch, "guide-aside.md"))
-	var st struct {
-		DirHead string `json:"dirHead"`
-	}
-	json.Unmarshal([]byte(e.mustAt(p.URL, "status", dir, "-json")), &st)
-	if st.DirHead != e.change(id).Head || e.read(guide) != "guide, from the target\n" {
-		t.Fatalf("moving the edit aside lets the accepted sync finish: %s", st.DirHead)
+	writeTestFile(t, app, "package app\n\nfunc App() int { return 16 }\n")
+	var resolved map[string]any
+	e.mustJSON(&resolved, "sync", dir)
+	if resolved["synced"] != true || e.must("cat", e.repo, id, "src/app.go") != "package app\n\nfunc App() int { return 16 }\n" {
+		t.Fatalf("the second sync sends the resolution: %v", resolved)
 	}
 }

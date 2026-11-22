@@ -48,7 +48,7 @@ type chLocal struct {
 type chConflictPath struct {
 	Path    string   `json:"path"`
 	Form    string   `json:"form"`
-	Sides   []string `json:"sides,omitempty"`
+	Key     string   `json:"key"`
 	Base    *chEntry `json:"base"`
 	Change  *chEntry `json:"change"`
 	Target  *chEntry `json:"target"`
@@ -56,11 +56,10 @@ type chConflictPath struct {
 }
 
 type chConflict struct {
-	Tip     string           `json:"tip"`
-	Base    string           `json:"base"`
-	Head    string           `json:"head"`
-	Writing bool             `json:"writing,omitempty"`
-	Paths   []chConflictPath `json:"paths"`
+	Tip   string           `json:"tip"`
+	Base  string           `json:"base"`
+	Head  string           `json:"head"`
+	Paths []chConflictPath `json:"paths"`
 }
 
 type chState struct {
@@ -78,16 +77,15 @@ type chState struct {
 	Present   map[string]chLocal `json:"present"`
 	Skipped   map[string]string  `json:"skipped"`
 	Conflict  *chConflict        `json:"conflict,omitempty"`
-	Kept      []string           `json:"kept,omitempty"`
 	UpdatedAt string             `json:"updatedAt"`
 }
 
 type chDir struct {
-	Dir  string
-	root *os.Root
-	meta *os.Root
-	St   *chState
-	kept []string
+	Dir     string
+	root    *os.Root
+	meta    *os.Root
+	St      *chState
+	applied []*chApplyResult
 }
 
 type chErr struct {
@@ -479,132 +477,6 @@ func (d *chDir) reload() error {
 		st.Skipped = map[string]string{}
 	}
 	d.St = &st
-	return nil
-}
-
-func (d *chDir) ensureParent(p string) error {
-	dir := path.Dir(p)
-	if dir == "." {
-		return nil
-	}
-	cur := ""
-	for _, seg := range strings.Split(dir, "/") {
-		cur = path.Join(cur, seg)
-		info, err := d.root.Lstat(cur)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			if err := d.root.Mkdir(cur, 0o755); err != nil {
-				return err
-			}
-		case err != nil:
-			return err
-		case !info.IsDir():
-			return chFail("path_collision", map[string]any{"path": cur}, "%s is in the way of %s (it isn't a plain directory)", cur, p)
-		}
-	}
-	return nil
-}
-
-func (d *chDir) writeFile(p string, data []byte, mode string, exclusive bool) (chLocal, error) {
-	if err := d.ensureParent(p); err != nil {
-		return chLocal{}, err
-	}
-	if info, err := d.root.Lstat(p); err == nil && info.IsDir() {
-		if err := d.root.Remove(p); err != nil {
-			return chLocal{}, chFail("path_collision", map[string]any{"path": p}, "%s is a directory that still holds files; it can't become a file", p)
-		}
-	}
-	perm := filePerm(mode)
-	if err := replaceFile(d.root, p, data, perm, exclusive); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return chLocal{}, chFail("dirty", map[string]any{"paths": []string{p}}, "%s appeared in the directory while it was being updated; nothing was written over it", p)
-		}
-		return chLocal{}, err
-	}
-	info, err := d.root.Lstat(p)
-	if err != nil {
-		return chLocal{}, err
-	}
-	return chLocal{Mode: mode, OID: blobOID(data), Size: info.Size(), MTime: info.ModTime().UnixNano(), Recorded: time.Now().UnixNano()}, nil
-}
-
-func heldName(p string) string {
-	return path.Join(path.Dir(p), chTmpPrefix+"held-"+path.Base(p))
-}
-
-func (d *chDir) restoreHeld(p string) error {
-	held := heldName(p)
-	if _, err := d.root.Lstat(held); absent(err) {
-		return nil
-	}
-	if _, err := d.root.Lstat(p); !absent(err) {
-		return chFail("dirty", map[string]any{"paths": []string{p}, "held": held},
-			"an interrupted update left the earlier %s at %s and a new file is at %s now; keep the one you want and delete the other", p, held, p)
-	}
-	return d.root.Rename(held, p)
-}
-
-func (d *chDir) grab(p string, expect chLocal) (bool, error) {
-	held := heldName(p)
-	if err := d.root.Rename(p, held); err != nil {
-		if absent(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	cur, _, err := d.record(held)
-	if err == nil && cur.OID == expect.OID && cur.Mode == expect.Mode {
-		return true, nil
-	}
-	if lerr := d.root.Link(held, p); lerr != nil {
-		return false, chFail("dirty", map[string]any{"paths": []string{p}, "held": held},
-			"%s was edited while this directory was being updated and a new file appeared there too; your edit is kept at %s", p, held)
-	}
-	d.root.Remove(held)
-	if err != nil {
-		return false, err
-	}
-	return false, chFail("dirty", map[string]any{"paths": []string{p}}, "%s was edited while this directory was being updated; nothing was written over it", p)
-}
-
-func (d *chDir) swapIn(p string, data []byte, mode string, expect chLocal) (chLocal, error) {
-	if err := d.ensureParent(p); err != nil {
-		return chLocal{}, err
-	}
-	if _, err := d.grab(p, expect); err != nil {
-		return chLocal{}, err
-	}
-	rec, err := d.writeFile(p, data, mode, true)
-	if err != nil {
-		if reasonOf(err) == "dirty" {
-			d.root.Remove(heldName(p))
-		}
-		return chLocal{}, err
-	}
-	d.root.Remove(heldName(p))
-	return rec, nil
-}
-
-func (d *chDir) takeAway(p string, expect chLocal) error {
-	grabbed, err := d.grab(p, expect)
-	if err != nil {
-		return err
-	}
-	if grabbed {
-		d.root.Remove(heldName(p))
-	}
-	return d.removeFile(p)
-}
-
-func (d *chDir) removeFile(p string) error {
-	if err := d.root.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	for dir := path.Dir(p); dir != "."; dir = path.Dir(dir) {
-		if d.root.Remove(dir) != nil {
-			break
-		}
-	}
 	return nil
 }
 

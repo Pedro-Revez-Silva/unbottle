@@ -56,9 +56,6 @@ func (d *chDir) sideFiles() map[string]bool {
 	if c := d.St.Conflict; c != nil {
 		for _, p := range c.Paths {
 			out[p.Path] = true
-			for _, s := range p.Sides {
-				out[s] = true
-			}
 		}
 	}
 	return out
@@ -180,7 +177,7 @@ func (d *chDir) scan(full bool, include map[string]bool) (*chScan, error) {
 	}
 	for _, p := range sortedKeys(files) {
 		if reason, detail := d.holdNew(p, deleted, ign); reason != "" {
-			overridable := reason == "ignored" || reason == "likely_secret" || reason == "unsupported_ignore_rule" || reason == "kept_copy"
+			overridable := reason == "ignored" || reason == "likely_secret" || reason == "unsupported_ignore_rule"
 			switch {
 			case include[p] && overridable:
 			case reason == "ignored":
@@ -239,11 +236,6 @@ func (d *chDir) holdNew(p string, deleted map[string]bool, ign *ignoreSet) (stri
 			if _, present := st.Present[q]; !present || !deleted[q] {
 				return "path_collision", p + " is a directory in the change with files this save wouldn't delete"
 			}
-		}
-	}
-	for _, k := range st.Kept {
-		if k == p {
-			return "kept_copy", "a copy this client kept of your edit so nothing was lost; delete it when you no longer need it, or name it with -include to save it"
 		}
 	}
 	if v := ign.check(p); v.Unsupported != "" {

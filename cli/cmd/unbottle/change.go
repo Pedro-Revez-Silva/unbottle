@@ -13,7 +13,6 @@ import (
 	"os/signal"
 	"path"
 	"regexp"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -294,256 +293,11 @@ func matchSelection(p, pat string, re *regexp.Regexp) bool {
 	return false
 }
 
-type chUpdateOp struct {
-	Path   string   `json:"path"`
-	Want   *chEntry `json:"want,omitempty"`
-	Expect *chLocal `json:"expect,omitempty"`
-}
-
-type chUpdate struct {
-	Head     string             `json:"head"`
-	Base     string             `json:"base"`
-	Revision string             `json:"revision"`
-	Tree     map[string]chEntry `json:"tree"`
-	Ops      []chUpdateOp       `json:"ops"`
-}
-
-type chUpdateResult struct {
-	Written []string          `json:"written"`
-	Deleted []string          `json:"deleted"`
-	Removed []string          `json:"removed"`
-	Skipped map[string]string `json:"skipped"`
-}
-
-func (d *chDir) checkLocal(op chUpdateOp, full bool) (bool, error) {
-	if op.Want != nil {
-		if info, err := d.root.Lstat(op.Path); err == nil && info.Mode().IsRegular() && localMode(info) == op.Want.Mode {
-			if cur, _, err := d.record(op.Path); err == nil && cur.OID == op.Want.OID {
-				return true, nil
-			}
-		}
-	}
-	if op.Expect == nil {
-		_, err := d.root.Lstat(op.Path)
-		if absent(err) {
-			return false, nil
-		}
-		return false, chFail("dirty", map[string]any{"paths": []string{op.Path}}, "%s exists in the directory but was never brought down; move it away first", op.Path)
-	}
-	if _, err := d.root.Lstat(op.Path); absent(err) && op.Want != nil && d.obstruction(op.Path) == "" {
-		return false, nil
-	}
-	same, err := d.unchanged(op.Path, *op.Expect, full)
-	if err != nil {
-		return false, err
-	}
-	if !same {
-		return false, chFail("dirty", map[string]any{"paths": []string{op.Path}}, "%s has unsaved local edits; save them or move them away first", op.Path)
-	}
-	return false, nil
-}
-
-func (d *chDir) precheck(ops []chUpdateOp) error {
-	var dirty []string
-	for _, op := range ops {
-		if _, err := d.checkLocal(op, false); err != nil {
-			if reasonOf(err) != "dirty" {
-				return err
-			}
-			dirty = append(dirty, op.Path)
-		}
-	}
-	if len(dirty) > 0 {
-		sort.Strings(dirty)
-		return chFail("dirty", map[string]any{"paths": dirty}, "nothing was changed: these files have unsaved local edits (or are in the way) and would be overwritten: %s", strings.Join(dirty, ", "))
-	}
-	return nil
-}
-
-func (d *chDir) runUpdate(ctx context.Context, api *chAPI, u *chUpdate) (*chUpdateResult, error) {
-	if err := d.writeMeta(chUpdateJournal, u); err != nil {
-		return nil, err
-	}
-	for _, op := range u.Ops {
-		if err := d.restoreHeld(op.Path); err != nil {
-			return nil, err
-		}
-	}
-	res := &chUpdateResult{Skipped: map[string]string{}}
-	present := d.St.Present
-	sort.Slice(u.Ops, func(i, j int) bool { return u.Ops[i].Path < u.Ops[j].Path })
-	for _, op := range u.Ops {
-		if op.Want != nil {
-			continue
-		}
-		if _, err := d.root.Lstat(op.Path); absent(err) {
-			delete(present, op.Path)
-			continue
-		}
-		if err := d.takeAway(op.Path, *op.Expect); err != nil {
-			return nil, err
-		}
-		delete(present, op.Path)
-		res.Deleted = append(res.Deleted, op.Path)
-	}
-	need := map[string]chUpdateOp{}
-	for _, op := range u.Ops {
-		if op.Want == nil {
-			continue
-		}
-		done, err := d.checkLocal(op, false)
-		if err != nil {
-			return nil, err
-		}
-		if done {
-			rec, _, err := d.record(op.Path)
-			if err != nil {
-				return nil, err
-			}
-			present[op.Path] = rec
-			continue
-		}
-		need[op.Path] = op
-	}
-	if len(need) > 0 {
-		paths := sortedKeys(need)
-		blobs := 0
-		for _, e := range u.Tree {
-			if e.Type == "blob" {
-				blobs++
-			}
-		}
-		if len(need) == blobs {
-			paths = []string{""}
-		}
-		err := api.export(ctx, d.St.Repo, d.St.Change, "head", u.Revision, paths, func(x chExported) error {
-			op, ok := need[x.Path]
-			if !ok {
-				return nil
-			}
-			delete(need, x.Path)
-			done, err := d.checkLocal(op, true)
-			if err != nil {
-				return err
-			}
-			if x.Skipped != "" {
-				res.Skipped[x.Path] = x.Skipped
-				if op.Expect != nil {
-					if err := d.takeAway(x.Path, *op.Expect); err != nil {
-						return err
-					}
-					delete(present, x.Path)
-					res.Removed = append(res.Removed, x.Path)
-				}
-				return nil
-			}
-			if done {
-				rec, _, err := d.record(x.Path)
-				present[x.Path] = rec
-				return err
-			}
-			var rec chLocal
-			if op.Expect != nil {
-				rec, err = d.swapIn(x.Path, x.Data, op.Want.Mode, *op.Expect)
-			} else {
-				rec, err = d.writeFile(x.Path, x.Data, op.Want.Mode, true)
-			}
-			if err != nil {
-				return err
-			}
-			present[x.Path] = rec
-			res.Written = append(res.Written, x.Path)
-			return nil
-		})
-		if reasonOf(err) == "revision_moved" {
-			err = chFail("revision_moved", map[string]any{"revision": u.Revision}, "the change moved on the server while this directory was being updated to %s; another writer is saving it", short(u.Revision))
-		}
-		if err != nil {
-			d.saveState()
-			return nil, err
-		}
-		if len(need) > 0 {
-			d.saveState()
-			return nil, chFail("incomplete_download", map[string]any{"paths": sortedKeys(need)}, "the server didn't send %d file(s); run the command again to resume", len(need))
-		}
-	}
-	d.St.Tree, d.St.Head, d.St.Base = u.Tree, u.Head, u.Base
-	for p, why := range res.Skipped {
-		d.St.Skipped[p] = why
-	}
-	for p := range d.St.Skipped {
-		if _, ok := u.Tree[p]; !ok {
-			delete(d.St.Skipped, p)
-		}
-	}
-	if err := d.saveState(); err != nil {
-		return nil, err
-	}
-	d.meta.Remove(chUpdateJournal)
-	return res, nil
-}
-
-func (d *chDir) resumeUpdate(ctx context.Context, api *chAPI) (bool, error) {
-	if !d.hasMeta(chUpdateJournal) {
-		return false, nil
-	}
-	var u chUpdate
-	if err := d.readMeta(chUpdateJournal, &u); err != nil {
-		return false, err
-	}
-	_, err := d.runUpdate(ctx, api, &u)
-	return true, err
-}
-
-func planUpdate(d *chDir, newTree map[string]chEntry, partial bool) []chUpdateOp {
-	var ops []chUpdateOp
-	old := d.St.Tree
-	for _, p := range sortedKeys(d.St.Present) {
-		rec := d.St.Present[p]
-		e, ok := newTree[p]
-		switch {
-		case !ok || e.Type != "blob":
-			r := rec
-			ops = append(ops, chUpdateOp{Path: p, Expect: &r})
-		case e.OID != old[p].OID || e.Mode != old[p].Mode || e.OID != rec.OID || e.Mode != rec.Mode:
-			r, want := rec, e
-			ops = append(ops, chUpdateOp{Path: p, Want: &want, Expect: &r})
-		}
-	}
-	add := func(p string) {
-		e := newTree[p]
-		if _, present := d.St.Present[p]; present || e.Type != "blob" || reserved(p) {
-			return
-		}
-		want := e
-		ops = append(ops, chUpdateOp{Path: p, Want: &want})
-	}
-	if !partial {
-		for p := range newTree {
-			add(p)
-		}
-	} else {
-		seen := map[string]bool{}
-		for p := range d.St.Present {
-			if _, ok := newTree[p]; !ok {
-				continue
-			}
-			for _, g := range ignoreFilesFor(p) {
-				if _, ok := newTree[g]; ok && !seen[g] {
-					seen[g] = true
-					add(g)
-				}
-			}
-		}
-	}
-	return ops
-}
-
 func (d *chDir) settle(ctx context.Context, api *chAPI) error {
-	if _, err := d.replayWrite(ctx, api); err != nil {
+	if _, err := d.resumeApply(ctx, api); err != nil {
 		return err
 	}
-	_, err := d.resumeUpdate(ctx, api)
+	_, err := d.replayWrite(ctx, api)
 	return err
 }
 
@@ -615,7 +369,7 @@ func chCheckout(ctx context.Context, args []string) error {
 	defer d.unlock()
 	d.St = &chState{Version: chVersion, Server: api.server, Repo: pos[0], Change: ch.ID, Target: ch.Target, Title: ch.Title, State: ch.State,
 		Base: ch.Base, Head: rev, Partial: len(patterns) > 0, Tree: tree, Present: map[string]chLocal{}, Skipped: map[string]string{}}
-	var ops []chUpdateOp
+	var steps []chStep
 	for _, p := range sortedKeys(sel) {
 		e := tree[p]
 		switch {
@@ -625,13 +379,13 @@ func chCheckout(ctx context.Context, args []string) error {
 			d.St.Skipped[p] = e.Type
 		default:
 			want := e
-			ops = append(ops, chUpdateOp{Path: p, Want: &want})
+			steps = append(steps, chStep{Path: p, Want: &want})
 		}
 	}
 	if err := d.saveState(); err != nil {
 		return err
 	}
-	res, err := d.runUpdate(ctx, api, &chUpdate{Head: rev, Base: ch.Base, Revision: rev, Tree: tree, Ops: ops})
+	res, err := d.runApply(ctx, api, &chApply{Kind: "checkout", Head: rev, Base: ch.Base, At: "head", Revision: rev, Tree: tree, Steps: steps})
 	if err != nil {
 		return err
 	}
@@ -640,27 +394,53 @@ func chCheckout(ctx context.Context, args []string) error {
 	return emit(out, func(w io.Writer) {
 		fmt.Fprintf(w, "checked out %s %q into %s at %s: %d of %d files\n", ch.ID, ch.Title, d.shown(), short(rev), len(d.St.Present), len(tree))
 		printSkipped(w, d.St.Skipped, res)
+		printApplied(w, d, res)
 		describeStatus(w, ch)
 	})
 }
 
-func printSkipped(w io.Writer, skipped map[string]string, res *chUpdateResult) {
-	if res != nil {
-		for _, p := range res.Removed {
-			fmt.Fprintf(w, "  removed %s: its new version is larger than the server sends (64 MiB), so the old copy here was taken away\n", p)
-		}
-	}
+func printSkipped(w io.Writer, skipped map[string]string, res *chApplyResult) {
 	for _, p := range sortedKeys(skipped) {
 		why := skipped[p]
 		switch why {
 		case "symlink", "submodule":
 			why = why + " in the change; listed by ls, not checked out"
 		case "too_large":
-			why = "larger than the server sends (64 MiB)"
+			why = "larger than the server sends (64 MiB); not here, and saves leave it alone"
 		case "reserved":
 			why = "uses this client's metadata folder name"
+		case "blocked":
+			why = "something that isn't a directory is in the way of it here; nothing below it was touched"
 		}
 		fmt.Fprintf(w, "  skipped %s: %s\n", p, why)
+	}
+}
+
+func nzk(k []chKept) []chKept {
+	if k == nil {
+		return []chKept{}
+	}
+	return k
+}
+
+func printAppliedAll(w io.Writer, d *chDir) {
+	for _, res := range d.applied {
+		if len(res.Written)+len(res.Removed) > 0 {
+			fmt.Fprintf(w, "finished an interrupted update: %d written, %d removed\n", len(res.Written), len(res.Removed))
+		}
+		printApplied(w, d, res)
+	}
+}
+
+func printApplied(w io.Writer, d *chDir, res *chApplyResult) {
+	if res == nil {
+		return
+	}
+	for _, k := range res.Kept {
+		fmt.Fprintf(w, "  kept: %s\n", keptLine(d, k))
+	}
+	for _, b := range res.Blocked {
+		fmt.Fprintf(w, "  left alone %s: %s\n", b.Path, b.Detail)
 	}
 }
 
@@ -688,7 +468,8 @@ func chAddPaths(ctx context.Context, args []string) error {
 				}
 			}
 		}
-		var ops []chUpdateOp
+		var steps []chStep
+		var refused []string
 		for _, p := range sortedKeys(sel) {
 			e := d.St.Tree[p]
 			if _, present := d.St.Present[p]; present {
@@ -699,24 +480,39 @@ func chAddPaths(ctx context.Context, args []string) error {
 				d.St.Skipped[p] = "reserved"
 			case e.Type != "blob":
 				d.St.Skipped[p] = e.Type
+			case d.occupied(p):
+				refused = append(refused, p)
 			default:
 				want := e
-				ops = append(ops, chUpdateOp{Path: p, Want: &want})
+				steps = append(steps, chStep{Path: p, Want: &want})
 			}
 		}
-		if err := d.precheck(ops); err != nil {
-			return err
+		if len(steps) == 0 && len(refused) > 0 {
+			return chFail("exists", map[string]any{"paths": refused}, "nothing was added: something is already at %s here; move it away first", strings.Join(refused, ", "))
 		}
-		res, err := d.runUpdate(ctx, api, &chUpdate{Head: d.St.Head, Base: d.St.Base, Revision: d.St.Head, Tree: d.St.Tree, Ops: ops})
+		res, err := d.runApply(ctx, api, &chApply{Kind: "add-paths", Head: d.St.Head, Base: d.St.Base, At: "head", Revision: d.St.Head, Tree: d.St.Tree, Steps: steps})
 		if err != nil {
 			return err
 		}
-		out := map[string]any{"dir": d.Dir, "added": res.Written, "skipped": res.Skipped, "files": len(d.St.Present), "treeFiles": len(d.St.Tree)}
+		out := map[string]any{"dir": d.Dir, "added": nz(res.Written), "refused": nz(refused), "skipped": res.Skipped, "kept": res.Kept, "blocked": nzh(res.Blocked),
+			"files": len(d.St.Present), "treeFiles": len(d.St.Tree)}
 		return emit(out, func(w io.Writer) {
 			fmt.Fprintf(w, "brought down %d file(s); %d of %d files present\n", len(res.Written), len(d.St.Present), len(d.St.Tree))
+			for _, p := range refused {
+				fmt.Fprintf(w, "  refused %s: something is already there; move it away and add it again\n", p)
+			}
 			printSkipped(w, res.Skipped, res)
+			printApplied(w, d, res)
 		})
 	})
+}
+
+func (d *chDir) occupied(p string) bool {
+	if blocked, _, err := d.components(p, false); err != nil || blocked != "" {
+		return true
+	}
+	_, err := d.root.Lstat(p)
+	return !absent(err)
 }
 
 func (d *chDir) checkServerHead(ctx context.Context, api *chAPI) error {
@@ -743,12 +539,12 @@ func (d *chDir) fetchIgnoreFiles(ctx context.Context, api *chAPI, s *chScan) (bo
 	if len(missing) == 0 {
 		return false, nil
 	}
-	var ops []chUpdateOp
+	var steps []chStep
 	for _, g := range missing {
 		want := d.St.Tree[g]
-		ops = append(ops, chUpdateOp{Path: g, Want: &want})
+		steps = append(steps, chStep{Path: g, Want: &want})
 	}
-	if _, err := d.runUpdate(ctx, api, &chUpdate{Head: d.St.Head, Base: d.St.Base, Revision: d.St.Head, Tree: d.St.Tree, Ops: ops}); err != nil {
+	if _, err := d.runApply(ctx, api, &chApply{Kind: "ignore-files", Head: d.St.Head, Base: d.St.Base, At: "head", Revision: d.St.Head, Tree: d.St.Tree, Steps: steps}); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -767,16 +563,9 @@ func (d *chDir) scanFresh(ctx context.Context, api *chAPI, full bool, include ma
 }
 
 func (d *chDir) refresh(s *chScan) {
-	var kept []string
-	for _, k := range d.St.Kept {
-		if _, err := d.root.Lstat(k); !absent(err) {
-			kept = append(kept, k)
-		}
-	}
-	if len(s.refresh) == 0 && len(kept) == len(d.St.Kept) {
+	if len(s.refresh) == 0 {
 		return
 	}
-	d.St.Kept = kept
 	for _, r := range s.refresh {
 		d.St.Present[r.Path] = r.Rec
 	}
@@ -843,15 +632,22 @@ func chStatusCmd(ctx context.Context, args []string) error {
 			return err
 		}
 		d.St.State = ch.State
+		kept := d.keptEntries()
 		out := map[string]any{"dir": d.Dir, "change": ch, "dirHead": d.St.Head, "headMoved": ch.Head != d.St.Head, "local": localView(d, s),
-			"files": len(d.St.Present), "treeFiles": len(d.St.Tree), "partial": d.St.Partial, "conflict": d.St.Conflict, "requests": api.requests.Load()}
+			"files": len(d.St.Present), "treeFiles": len(d.St.Tree), "partial": d.St.Partial, "conflict": d.conflictView(), "kept": nzk(kept),
+			"skipped": d.St.Skipped, "applied": d.applied, "requests": api.requests.Load()}
 		return emit(out, func(w io.Writer) {
 			fmt.Fprintf(w, "%s %q on %s, directory at %s (%d of %d files present)\n", ch.ID, ch.Title, ch.Target, short(d.St.Head), len(d.St.Present), len(d.St.Tree))
 			if ch.Head != d.St.Head {
 				fmt.Fprintf(w, "the change is at %s on the server: someone else saved it\n", short(ch.Head))
 			}
+			printAppliedAll(w, d)
 			printConflictPending(w, d)
 			printLocal(w, s)
+			for _, k := range kept {
+				fmt.Fprintf(w, "  kept: %s\n", keptLine(d, k))
+			}
+			printSkipped(w, d.St.Skipped, nil)
 			describeStatus(w, ch)
 		})
 	})
@@ -985,12 +781,12 @@ func (d *chDir) applyWrite(ctx context.Context, api *chAPI, w *chWrite, ans *chW
 		for _, p := range w.Deletes {
 			delete(st.Present, p)
 		}
-		d.dropSides()
 		st.Conflict = nil
 		if err := d.saveState(); err != nil {
 			return err
 		}
-		if err := d.followHead(ctx, api, ans.Change.Head, ans.Change.Base); err != nil {
+		d.meta.RemoveAll(chConflictDir)
+		if _, err := d.followHead(ctx, api, ans.Change.Head, ans.Change.Base); err != nil {
 			return fmt.Errorf("the sync was accepted as %s but the directory isn't updated yet; the next command finishes it: %w", short(ans.Change.Head), err)
 		}
 		d.meta.Remove(chWriteJournal)
@@ -1020,26 +816,20 @@ func (d *chDir) replayWrite(ctx context.Context, api *chAPI) (*chWriteAnswer, er
 
 var chReplayed []*chWriteAnswer
 
-func (d *chDir) followHead(ctx context.Context, api *chAPI, head, base string) error {
+func (d *chDir) followHead(ctx context.Context, api *chAPI, head, base string) (*chApplyResult, error) {
 	tree, rev, err := api.tree(ctx, d.St.Repo, d.St.Change, "head")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if rev != head {
-		return chFail("head_moved", map[string]any{"head": rev}, "the change moved to %s on the server, past %s; someone else saved it", short(rev), short(head))
+		return nil, chFail("head_moved", map[string]any{"head": rev}, "the change moved to %s on the server, past %s; someone else saved it", short(rev), short(head))
 	}
-	ops := planUpdate(d, tree, d.St.Partial)
-	_, err = d.runUpdate(ctx, api, &chUpdate{Head: head, Base: base, Revision: head, Tree: tree, Ops: ops})
-	return err
+	return d.runApply(ctx, api, &chApply{Kind: "follow", Head: head, Base: base, At: "head", Revision: head, Tree: tree, Steps: followSteps(d, tree)})
 }
 
 func (d *chDir) save(ctx context.Context, api *chAPI, msg string, include map[string]bool, full bool) (*chScan, *chWriteAnswer, error) {
 	if d.St.State != "" && d.St.State != "open" {
 		return nil, nil, chFail("change_closed", map[string]any{"state": d.St.State}, "the change is %s", d.St.State)
-	}
-	if d.St.Conflict != nil {
-		return nil, nil, chFail("sync_pending", map[string]any{"paths": conflictPaths(d.St.Conflict)},
-			"a sync is waiting for its conflicts to be resolved (%s); edit those files and run: unbottle change sync %s", strings.Join(conflictPaths(d.St.Conflict), ", "), d.shown())
 	}
 	s, err := d.scanFresh(ctx, api, full, include)
 	if err != nil {

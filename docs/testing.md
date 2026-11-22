@@ -66,29 +66,28 @@ processes against a dev-mode server with changes on. It covers:
   replayed exactly once by the next command;
 - (`change_fault_test.go`, through a proxy that fails or holds chosen requests)
   a sync accepted before the directory update failed, finished by the next
-  command; conflict files interrupted half written, finished only by `sync`,
-  never saved, with edits made meanwhile kept and `-abort` working while the
-  target's versions can't be downloaded; a file that appears while `add-paths`
-  downloads, and an edit that keeps size and modification time while `sync`
-  downloads, never overwritten, and moving the edit aside lets the sync finish; a lost
-  sync answer; a partial directory staying partial; a file growing past the
-  export limit taken away; the target moving during a resolution, with and
-  without changing the conflict, and `-abort` keeping edits beside an
-  existing name;
+  command; a lost sync answer; an edit made while `sync` downloads (keeping
+  size and modification time) and a file appearing while `add-paths`
+  downloads, both kept and listed; a partial directory staying partial and
+  reporting a file too large to follow; a conflict leaving a tracked file
+  named like a version alone; an edit made while conflict versions download
+  kept; and a directory waiting on a conflict through `status`, `save`,
+  `watch`, an unresolved second `sync`, `-abort` and a resolved `sync`;
 - `watch` saving by itself and printing an overlap, the target moving and a
   conflict, as one JSON record per line;
-- `sync` clean, refused for a dirty overlap with nothing changed, and
-  conflicting with markers and three side versions resolved and landed;
+- `sync` clean, saving unsaved edits first, and conflicting with markers and a
+  binary file resolved by editing and by `-take`, then landed;
 - a 5,001-file checkout and status, asserting 3 and 1 requests and logging
   their times.
 
 `change_ignore_test.go` checks the ignore subset against `git check-ignore`,
-including UTF-8 names. `change_state_test.go` covers the token going only to
-the configured server, resuming an update where a directory became a file or a
-file was left aside by an interrupted removal, and commands reading the state
-after taking the lock.
-`change_scan_test.go` checks the size-and-time filter, including the edit it
-misses and `-full` catching it.
+including UTF-8 names. `change_apply_test.go` covers the routine that changes the directory: an
+interruption at each of its steps followed by a replay that finishes alone,
+files written between staging and applying, between set-aside and placement and
+after a removal (each kept and reported), a directory swapped for a link before
+a first run and before a replay, and 255-byte names. `change_state_test.go`
+covers the token going only to the configured server and commands reading the
+state after taking the lock.
 
 Managed-directory tests exercise checkout, add/edit/delete/mode sync, ignored
 files, pending requests after a lost response, pull/restart, symlink refusal,

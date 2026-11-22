@@ -113,15 +113,14 @@ func (wt *chWatcher) step(ctx context.Context, include map[string]bool, settle t
 		wt.emit(chEvent{"event": "saved", "head": a.Change.Head, "replayed": true}, "sent again a save interrupted earlier, now "+short(a.Change.Head))
 		wt.observe(&a.Change)
 	}
-	if d.St.Conflict != nil {
-		if !wt.pending {
-			wt.pending = true
-			wt.emit(chEvent{"event": "sync_pending", "paths": conflictPaths(d.St.Conflict)},
-				"saving paused: resolve "+strings.Join(conflictPaths(d.St.Conflict), ", ")+" and run unbottle change sync "+d.shown())
-		}
-		return nil
+	if d.St.Conflict != nil && !wt.pending {
+		wt.pending = true
+		wt.emit(chEvent{"event": "sync_pending", "paths": conflictPaths(d.St.Conflict)},
+			"a sync waits for "+strings.Join(conflictPaths(d.St.Conflict), ", ")+"; those files are not saved until it is resolved with unbottle change sync "+d.shown())
 	}
-	wt.pending = false
+	if d.St.Conflict == nil {
+		wt.pending = false
+	}
 	s, err := d.scanFresh(ctx, wt.api, false, include)
 	if err != nil {
 		return err

@@ -216,11 +216,11 @@ one JSON object, or one per line for `watch`; failures print
 | `ls <repo> <change> [path] [-at head\|base\|target] [-r]` | lists a directory (or with `-r` every file below it), no directory needed |
 | `cat <repo> <change> <path> [-at …]` | prints a file |
 | `checkout <repo> <change> <dir> [paths or globs…]` | materialises everything, or only the named paths, into a new or empty directory |
-| `add-paths <dir> <paths or globs…>` | brings more of the tree down later |
+| `add-paths <dir> <paths or globs…>` | brings more of the tree down later; never over something already at a path |
 | `status <dir> [-full]` | unsaved local edits, held-back files, and the server's answer |
 | `save <dir> [-m note] [-include path]… [-full]` | sends the local edits as one atomic save and prints the answer |
 | `watch <dir> [-interval 1s] [-settle 2s] [-poll 3s] [-include path]…` | saves settled edits by itself and prints a line whenever the answer changes |
-| `sync <dir> [-allow-markers] [-abort]` | brings the change onto the target's tip and updates the directory; resolves conflicts on a second run |
+| `sync <dir> [-m note] [-take path=side]… [-allow-markers] [-abort]` | saves unsaved edits, brings the change onto the target's tip and updates the directory; resolves conflicts on a second run |
 | `land <dir>`, `abandon <dir>` | lands or abandons the change |
 
 ### From an empty directory to a landed change
@@ -320,20 +320,13 @@ never saved and never holding a token: the token comes from `UNBOTTLE_TOKEN` or
 - `write.json` of a sync stays until the directory has been updated to the
   synced head, so a failure after the server accepted the sync is finished by
   the next command.
-- `update.json`: the plan of a directory update (checkout, add-paths, sync, the
-  ignore files fetched for status or save). Files are replaced one by one, each
-  through a temporary file and a rename, and the next command resumes an
-  interrupted update by comparing each file with what it should become. A file
-  being replaced or removed is first moved aside under a fixed hidden name and
-  hashed; if it isn't exactly what was brought down it is moved back untouched
-  and the command stops, and the next command restores a file an interruption
-  left aside. A file that should be absent is written with a link that fails if
-  anything appeared there meanwhile. A file the agent moved out of the way
-  doesn't block an update: the new version is written in its place. Other
-  tools can see a mixture of old and new files while an update runs. Working
-  files are not fsynced; the state and journals are. A file whose new version is
-  larger than the server sends (64 MiB) is taken away instead of left stale,
-  and the command says so.
+- `apply.json`, `objects/`, `work/`: an update of the directory in progress
+  (below).
+- `kept/`: content the client moved out of the way rather than overwrite or
+  delete, with a small `.json` beside each saying which path it came from and
+  why. `status` lists them until you delete them.
+- `conflict/`: the base, change and target versions of the files a waiting
+  sync conflicts in.
 - `lock`: one command at a time; another waits up to 10 seconds and then reads
   the state afresh. `watch` holds it only while it scans or saves.
 
@@ -342,6 +335,34 @@ A command in a directory talks to the server recorded there.
 (or `unbottle auth login`) names; otherwise only the token saved for that
 server by `unbottle auth login` is sent, so a copied or edited directory can't
 send a token elsewhere.
+
+### How the directory is changed
+
+Every change the client makes to the directory (checkout, `add-paths`, the
+update after a sync, the `.gitignore` files fetched for status or save, the
+conflict files, `sync -abort`) goes through one routine:
+
+1. The new contents are downloaded into `objects/`, named by blob ID and checked
+   against it, before anything in the working tree is touched.
+2. Each path is resolved from the directory one component at a time; a
+   component that isn't a real directory (a link, a file, a special file) stops
+   that path, which is reported as `blocked` and left alone, as is everything
+   below it. Links are never followed, on a first run or a replay.
+3. Whatever is at a path is moved into `work/` before the path is replaced or
+   emptied, and compared with what the directory was recorded to hold: if it is
+   that, it is discarded; if not (someone wrote to it), it goes to `kept/` and
+   the command reports it. The new file is then linked into place, which fails
+   if anything appeared there meanwhile; that newcomer is moved to `kept/` the
+   same way, as is anything that appears at a path just emptied. Nothing in the
+   working tree is ever overwritten or deleted in place.
+4. `apply.json` records the head the directory is moving to and every step;
+   each step can be repeated, so the next command finishes an interrupted
+   update by itself, and never leaves two copies to sort out by hand.
+
+Other tools can see a mixture of old and new files while an update runs.
+Working files are not fsynced; the state and journals are. A file whose new
+version is larger than the server sends (64 MiB) is taken out of the directory
+and listed as skipped by `status`, rather than left stale.
 
 Blob IDs are computed locally the way Git does (`blob <size>\0` + content, SHA-1),
 so telling whether a file changed needs no download. A file whose size,
@@ -404,38 +425,42 @@ the `.gitignore` files above them. A directory stays partial (or full) for its
 life, whatever `add-paths` brings down. A partial directory saves, syncs and lands
 like a full one: only what it holds is compared, a sync updates only the files
 it holds (and new `.gitignore` files above them), and `add-paths` brings more
-later. `sync` and `add-paths` never overwrite a file with unsaved edits or a
-local file in the way: they stop before changing anything and name the files.
+later. `add-paths` only adds paths where nothing is: a path with a file (or
+anything else) already there is refused and named.
 
 ### Sync and conflicts
 
-`sync` first checks that the target's changes don't touch any path with
-unsaved local edits (or a held-back or ignored local file); if they do it
-changes nothing and names them. It then syncs with the tip it checked as
-`expectedTip` and updates the directory to the new head. When the merge
-conflicts it writes, for each conflicting file, either Git's merge with
-conflict markers (`<<<<<<< target main at …` above, `>>>>>>> change ch_… at …`
-below) when both sides are files and Git could merge the text, or otherwise the
-change's version at the path with all three versions beside it as `<path>~base`,
-`<path>~change` and `<path>~target`. The pending conflict is recorded before the
-first file is written; if writing is interrupted, other commands only report it
-and the next `sync` finishes it (or, if the target moved meanwhile, asks for
-`sync -abort`). Saving pauses. A file that would be written over but was
-edited in the meantime is kept first as `<path>~resolved` (or `~resolved.1`, …,
-never over an existing file); kept copies are held back from saves as
-`kept_copy` until deleted or named with `-include`. The agent edits the files
-with any tool (deleting one resolves it as a deletion) and runs `sync` again,
-which refuses while marker lines remain (`-allow-markers` sends them), sends
-the files as the resolutions, removes the side files and updates the directory.
-If the target moved meanwhile without changing the conflict, the resolutions are
-sent against the new tip; if it changed the conflict, nothing is sent or
-changed and `sync -abort` is the way on. `sync -abort` drops a waiting sync and
-puts each conflicting file back to the change's version, keeping anything the
-agent edited (the conflicting files and the side files) as above; it downloads
-only the change's own versions, so it works while the target's can't be
-fetched. A conflict where one side is a
-directory, a symlink or a submodule is reported, not written: resolve it with
-`get_change_conflicts` and `sync_change`.
+`sync` first saves any unsaved edits, as `save` would (`-m` gives the note);
+if that save can't complete it stops there. It then syncs against the tip it
+read (`expectedTip`) and updates the directory to the new head.
+
+When the merge conflicts, nothing is synced yet and the directory enters a
+waiting state:
+
+- A conflicting file Git could merge as text gets Git's version with conflict
+  markers at its real path (`<<<<<<< target main at …` above,
+  `>>>>>>> change ch_… at …` below), written by the routine above.
+- A conflicting file without a text merge (binary, or deleted on one side)
+  keeps the change's version in the directory (brought down if this partial
+  directory didn't hold it).
+- The base, change and target versions of every conflicting file go to
+  `.unbottle-change/conflict/`, and `sync` and `status` print where each is.
+  Nothing is written beside the files, so no name can collide with one of the
+  change's.
+
+While a sync waits, `save` and `watch` send every other edit but never the
+conflicting files, so marker text can't be saved by accident; `land` refuses;
+and `status` lists each conflicting file with what the next `sync` would send
+for it. The agent resolves each file by editing it (or replacing or deleting
+it), or picks a version with `-take path=target|change|base|delete`, and runs
+`sync` again, which refuses while marker lines remain (`-allow-markers` sends
+them), sends the resolutions and updates the directory. If the target moved
+meanwhile without changing the conflict, the resolutions are sent against the
+new tip; if it changed it, nothing is sent and `sync -abort` is the way on.
+`sync -abort` puts the change's versions back through the routine (anything
+edited goes to `kept/`) and leaves the waiting state. A conflict where one side
+is a directory, a symlink or a submodule is reported, not written: resolve it
+with `get_change_conflicts` and `sync_change`.
 
 ### Requests and speed
 

@@ -8,7 +8,9 @@ import (
 	"io"
 	"io/fs"
 	"net/url"
+	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -41,6 +43,8 @@ type chConflictsAnswer struct {
 	Truncated bool             `json:"truncated"`
 }
 
+var conflictSides = []string{"base", "change", "target"}
+
 func sideEntry(s *chConflictSide) *chEntry {
 	if s == nil {
 		return nil
@@ -72,6 +76,20 @@ func hasMarkers(data []byte) bool {
 	return false
 }
 
+func (cp chConflictPath) version(side string) *chEntry {
+	switch side {
+	case "base":
+		return cp.Base
+	case "change":
+		return cp.Change
+	}
+	return cp.Target
+}
+
+func versionFile(cp chConflictPath, side string) string {
+	return chConflictDir + "/" + cp.Key + "-" + side
+}
+
 func (d *chDir) currentChange(ctx context.Context, api *chAPI) (*chChange, error) {
 	ch, err := api.getChange(ctx, d.St.Repo, d.St.Change)
 	if err != nil {
@@ -91,8 +109,11 @@ func (d *chDir) currentChange(ctx context.Context, api *chAPI) (*chChange, error
 func chSyncCmd(ctx context.Context, args []string) error {
 	fs := chFlags("sync")
 	allow := fs.Bool("allow-markers", false, "send resolved files even if they still contain conflict-marker lines")
-	abort := fs.Bool("abort", false, "drop a sync that is waiting for conflicts to be resolved")
-	pos, err := chParse(fs, args, 1, 1, "sync <dir> [-allow-markers] [-abort]")
+	abort := fs.Bool("abort", false, "drop a sync that is waiting for its conflicts to be resolved")
+	msg := fs.String("m", "", "a note for the save of unsaved edits that sync makes first")
+	var take multiFlag
+	fs.Var(&take, "take", "resolve a conflicting path with one version: path=base|change|target|delete (repeatable)")
+	pos, err := chParse(fs, args, 1, 1, "sync <dir> [-m note] [-take path=base|change|target|delete]... [-allow-markers] [-abort]")
 	if err != nil {
 		return err
 	}
@@ -100,99 +121,46 @@ func chSyncCmd(ctx context.Context, args []string) error {
 		switch {
 		case *abort:
 			return d.abortSync(ctx, api)
-		case d.St.Conflict != nil && d.St.Conflict.Writing:
-			return d.finishConflicts(ctx, api)
 		case d.St.Conflict != nil:
-			return d.resolveSync(ctx, api, *allow)
+			return d.resolveSync(ctx, api, *allow, take)
+		case len(take) > 0:
+			return chFail("usage", nil, "-take is for a sync that is waiting for its conflicts to be resolved")
 		}
-		return d.startSync(ctx, api)
+		return d.startSync(ctx, api, *msg)
 	})
 }
 
-func (d *chDir) targetChanges(base, tip map[string]chEntry) []string {
-	var out []string
-	for p, e := range tip {
-		if b, ok := base[p]; !ok || b != e {
-			out = append(out, p)
-		}
+func (d *chDir) startSync(ctx context.Context, api *chAPI, msg string) error {
+	s, saved, err := d.save(ctx, api, msg, nil, false)
+	if err != nil {
+		return fmt.Errorf("nothing was synced: saving your edits first failed: %w", err)
 	}
-	for p := range base {
-		if _, ok := tip[p]; !ok {
-			out = append(out, p)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-func dirtyOverlap(dirty []string, head, tip map[string]chEntry, changed []string) []string {
-	set := map[string]bool{}
-	for _, q := range changed {
-		h, hok := head[q]
-		t, tok := tip[q]
-		if hok == tok && h == t {
-			continue
-		}
-		set[q] = true
-	}
-	var out []string
-	for _, p := range dirty {
-		hit := set[p]
-		for q := range set {
-			if hit {
-				break
-			}
-			hit = strings.HasPrefix(q, p+"/") || strings.HasPrefix(p, q+"/")
-		}
-		if hit {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-func (d *chDir) startSync(ctx context.Context, api *chAPI) error {
 	for attempt := 0; attempt < 3; attempt++ {
 		ch, err := d.currentChange(ctx, api)
 		if err != nil {
 			return err
 		}
 		if ch.Status != nil && ch.Status.UpToDate {
-			return emit(map[string]any{"synced": false, "upToDate": true, "change": ch}, func(w io.Writer) {
+			return emit(map[string]any{"synced": false, "upToDate": true, "saved": saved != nil, "change": ch}, func(w io.Writer) {
+				if saved != nil {
+					fmt.Fprintf(w, "saved %d edit(s) as %s\n", len(s.changed()), short(saved.Change.Head))
+				}
 				fmt.Fprintf(w, "already on the tip of %s (%s)\n", ch.Target, short(ch.Base))
 				describeStatus(w, ch)
 			})
 		}
-		s, err := d.scanFresh(ctx, api, false, nil)
-		if err != nil {
-			return err
-		}
-		baseTree, _, err := api.tree(ctx, d.St.Repo, d.St.Change, "base")
-		if err != nil {
-			return err
-		}
-		tipTree, tip, err := api.tree(ctx, d.St.Repo, d.St.Change, "target")
-		if err != nil {
-			return err
-		}
-		local := s.changed()
-		for _, h := range s.Held {
-			local = append(local, h.Path)
-		}
-		for _, p := range s.Ignored {
-			local = append(local, strings.TrimSuffix(p, "/"))
-		}
-		if overlap := dirtyOverlap(local, d.St.Tree, tipTree, d.targetChanges(baseTree, tipTree)); len(overlap) > 0 {
-			return chFail("dirty", map[string]any{"paths": overlap},
-				"nothing was changed: %s changed these paths and this directory has unsaved local files there: %s; save them first (or move them aside)", ch.Target, strings.Join(overlap, ", "))
-		}
+		tip := ch.Status.Tip
 		key := "cli-" + randHex(12)
 		body, _ := json.Marshal(map[string]any{"expectedHead": d.St.Head, "expectedTip": tip, "idempotencyKey": key})
 		w := &chWrite{Kind: "sync", Key: key, Route: "sync", Body: string(body), ExpectedHead: d.St.Head, Puts: map[string]chLocal{}, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 		ans, err := d.sendWrite(ctx, api, w)
 		if err == nil {
-			return emit(map[string]any{"synced": true, "change": ans.Change, "previousHead": ans.PreviousHead, "head": ans.Change.Head}, func(w io.Writer) {
+			return emit(map[string]any{"synced": true, "saved": saved != nil, "change": ans.Change, "previousHead": ans.PreviousHead, "head": ans.Change.Head, "applied": d.applied}, func(w io.Writer) {
+				if saved != nil {
+					fmt.Fprintf(w, "saved %d edit(s) as %s\n", len(s.changed()), short(saved.Change.Head))
+				}
 				fmt.Fprintf(w, "synced onto %s at %s: the change is now %s and the directory is updated\n", ch.Target, short(ans.Change.Base), short(ans.Change.Head))
+				printAppliedAll(w, d)
 				describeStatus(w, &ans.Change)
 			})
 		}
@@ -200,7 +168,7 @@ func (d *chDir) startSync(ctx context.Context, api *chAPI) error {
 		case "target_moved":
 			continue
 		case "conflict":
-			done, err := d.writeConflicts(ctx, api, tip)
+			done, err := d.beginConflict(ctx, api, tip)
 			if err != nil || done {
 				return err
 			}
@@ -237,217 +205,22 @@ func (d *chDir) fetchConflicts(ctx context.Context, api *chAPI) (*chConflictsAns
 	return &cf, nil
 }
 
-var conflictSides = []string{"base", "change", "target"}
-
-func planConflicts(cf *chConflictsAnswer) *chConflict {
+func planConflicts(cf *chConflictsAnswer) (*chConflict, map[string][]byte) {
 	c := &chConflict{Tip: cf.Tip, Base: cf.Base, Head: cf.Head}
-	for _, ci := range cf.Conflicts {
-		cp := chConflictPath{Path: ci.Path, Base: sideEntry(ci.Base), Change: sideEntry(ci.Head), Target: sideEntry(ci.Target)}
+	markers := map[string][]byte{}
+	sorted := append([]chConflictInfo{}, cf.Conflicts...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
+	for i, ci := range sorted {
+		cp := chConflictPath{Path: ci.Path, Key: strconv.Itoa(i + 1), Base: sideEntry(ci.Base), Change: sideEntry(ci.Head), Target: sideEntry(ci.Target), Form: "choose"}
 		if ci.Merged != nil && ci.Merged.Text != nil && hasMarkers([]byte(*ci.Merged.Text)) && ci.Head != nil && ci.Target != nil {
 			cp.Form = "markers"
-		} else {
-			cp.Form = "sides"
-			for _, side := range conflictSides {
-				if cp.version(side) != nil {
-					cp.Sides = append(cp.Sides, ci.Path+"~"+side)
-				}
-			}
+			text := []byte(*ci.Merged.Text)
+			cp.Written = blobOID(text)
+			markers[ci.Path] = text
 		}
 		c.Paths = append(c.Paths, cp)
 	}
-	sort.Slice(c.Paths, func(i, j int) bool { return c.Paths[i].Path < c.Paths[j].Path })
-	return c
-}
-
-func (cp chConflictPath) version(side string) *chEntry {
-	switch side {
-	case "base":
-		return cp.Base
-	case "change":
-		return cp.Change
-	}
-	return cp.Target
-}
-
-func (d *chDir) writeConflicts(ctx context.Context, api *chAPI, expectTip string) (bool, error) {
-	cf, err := d.fetchConflicts(ctx, api)
-	if err != nil {
-		return false, err
-	}
-	if len(cf.Conflicts) == 0 || cf.Tip != expectTip {
-		return false, nil
-	}
-	c := planConflicts(cf)
-	if err := d.checkConflictPaths(c); err != nil {
-		return false, err
-	}
-	c.Writing = true
-	d.St.Conflict = c
-	if err := d.saveState(); err != nil {
-		return false, err
-	}
-	if err := d.materialize(ctx, api, cf, c); err != nil {
-		return false, fmt.Errorf("%w; run unbottle change sync %s again to finish writing the conflict files, or sync -abort", err, d.shown())
-	}
-	return true, d.emitConflicts(nil)
-}
-
-func (d *chDir) emitConflicts(kept []string) error {
-	c := d.St.Conflict
-	return emit(map[string]any{"synced": false, "conflict": c, "kept": nz(kept)}, func(w io.Writer) {
-		fmt.Fprintf(w, "%d file(s) conflict with %s at %s; nothing was synced yet\n", len(c.Paths), d.St.Target, short(c.Tip))
-		for _, k := range kept {
-			fmt.Fprintf(w, "  kept your edit as %s\n", k)
-		}
-		printConflictPending(w, d)
-	})
-}
-
-func (d *chDir) checkConflictPaths(c *chConflict) error {
-	var dirty []string
-	for _, cp := range c.Paths {
-		if rec, ok := d.St.Present[cp.Path]; ok {
-			if same, err := d.unchanged(cp.Path, rec, false); err != nil || !same {
-				dirty = append(dirty, cp.Path)
-			}
-		} else if _, err := d.root.Lstat(cp.Path); !absent(err) {
-			dirty = append(dirty, cp.Path)
-		}
-		for _, name := range cp.Sides {
-			if _, inTree := d.St.Tree[name]; inTree {
-				return chFail("path_collision", map[string]any{"path": name}, "%s exists in the change, so a version of %s can't be written beside it", name, cp.Path)
-			}
-			if _, err := d.root.Lstat(name); !absent(err) {
-				return chFail("path_collision", map[string]any{"path": name}, "%s is in the way of a version of %s; move it aside", name, cp.Path)
-			}
-		}
-	}
-	if len(dirty) > 0 {
-		return chFail("dirty", map[string]any{"paths": dirty}, "nothing was written: these conflicting files have unsaved local edits: %s", strings.Join(dirty, ", "))
-	}
-	return nil
-}
-
-func (d *chDir) materialize(ctx context.Context, api *chAPI, cf *chConflictsAnswer, c *chConflict) error {
-	merged := map[string]string{}
-	for _, ci := range cf.Conflicts {
-		if ci.Merged != nil && ci.Merged.Text != nil {
-			merged[ci.Path] = *ci.Merged.Text
-		}
-	}
-	revs := map[string]string{"base": c.Base, "change": c.Head, "target": c.Tip}
-	ats := map[string]string{"base": "base", "change": "head", "target": "target"}
-	need := map[string][]string{}
-	for i, cp := range c.Paths {
-		for _, side := range conflictSides {
-			if v := cp.version(side); v != nil {
-				if err := d.keepIfEdited(cp.Path+"~"+side, v.OID); err != nil {
-					return err
-				}
-			}
-		}
-		if cp.Form == "markers" {
-			text := []byte(merged[cp.Path])
-			if err := d.keepIfEdited(cp.Path, blobOID(text), d.St.Present[cp.Path].OID); err != nil {
-				return err
-			}
-			if _, err := d.writeFile(cp.Path, text, cp.Change.Mode, false); err != nil {
-				return err
-			}
-			c.Paths[i].Written = blobOID(text)
-			if err := d.saveState(); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := d.keepIfEdited(cp.Path, cp.versionOID("change"), d.St.Present[cp.Path].OID); err != nil {
-			return err
-		}
-		for _, side := range conflictSides {
-			if cp.version(side) != nil {
-				need[side] = append(need[side], cp.Path)
-			}
-		}
-		if cp.Change == nil {
-			if err := d.removeFile(cp.Path); err != nil {
-				return err
-			}
-		}
-	}
-	for _, side := range conflictSides {
-		if len(need[side]) == 0 {
-			continue
-		}
-		err := api.export(ctx, d.St.Repo, d.St.Change, ats[side], revs[side], need[side], func(x chExported) error {
-			if x.Skipped != "" {
-				return chFail("unsupported_conflict", map[string]any{"path": x.Path}, "the %s version of %s can't be downloaded (%s)", side, x.Path, x.Skipped)
-			}
-			if _, err := d.writeFile(x.Path+"~"+side, x.Data, x.Mode, false); err != nil {
-				return err
-			}
-			if side == "change" {
-				_, err := d.writeFile(x.Path, x.Data, x.Mode, false)
-				return err
-			}
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-	}
-	c.Writing = false
-	return d.saveState()
-}
-
-func (cp chConflictPath) versionOID(side string) string {
-	if v := cp.version(side); v != nil {
-		return v.OID
-	}
-	return ""
-}
-
-func (d *chDir) keepIfEdited(p string, oids ...string) error {
-	info, err := d.root.Lstat(p)
-	if absent(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return chFail("path_collision", map[string]any{"path": p}, "%s is in the way and isn't a regular file; move it aside", p)
-	}
-	cur, _, err := d.record(p)
-	if err != nil {
-		return err
-	}
-	for _, o := range oids {
-		if o != "" && cur.OID == o {
-			return nil
-		}
-	}
-	name, err := d.backup(p)
-	if err != nil {
-		return err
-	}
-	d.kept = append(d.kept, name)
-	return nil
-}
-
-func (d *chDir) finishConflicts(ctx context.Context, api *chAPI) error {
-	c := d.St.Conflict
-	cf, err := d.fetchConflicts(ctx, api)
-	if err != nil {
-		return err
-	}
-	if cf.Tip != c.Tip || !samePlan(planConflicts(cf), c) {
-		return chFail("target_moved", map[string]any{"tip": cf.Tip},
-			"%s moved before the conflict files were all written; run: unbottle change sync -abort %s (it keeps anything you edited), then sync again", d.St.Target, d.shown())
-	}
-	if err := d.materialize(ctx, api, cf, c); err != nil {
-		return err
-	}
-	return d.emitConflicts(d.kept)
+	return c, markers
 }
 
 func samePlan(a, b *chConflict) bool {
@@ -463,49 +236,187 @@ func samePlan(a, b *chConflict) bool {
 	return true
 }
 
+func (d *chDir) beginConflict(ctx context.Context, api *chAPI, expectTip string) (bool, error) {
+	cf, err := d.fetchConflicts(ctx, api)
+	if err != nil {
+		return false, err
+	}
+	if len(cf.Conflicts) == 0 || cf.Tip != expectTip {
+		return false, nil
+	}
+	c, markers := planConflicts(cf)
+	if err := d.saveVersions(ctx, api, c); err != nil {
+		return false, err
+	}
+	if err := d.meta.Mkdir(chObjects, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return false, err
+	}
+	var steps []chStep
+	for _, cp := range c.Paths {
+		if cp.Form != "markers" {
+			if _, present := d.St.Present[cp.Path]; !present && cp.Change != nil {
+				want := *cp.Change
+				steps = append(steps, chStep{Path: cp.Path, Want: &want})
+			}
+			continue
+		}
+		text := markers[cp.Path]
+		if err := replaceFile(d.meta, objectName(cp.Written), text, 0o600, false); err != nil {
+			return false, err
+		}
+		want := chEntry{Type: "blob", Mode: cp.Change.Mode, OID: cp.Written}
+		st := chStep{Path: cp.Path, Want: &want}
+		if rec, ok := d.St.Present[cp.Path]; ok {
+			r := rec
+			st.Expect = &r
+		}
+		steps = append(steps, st)
+	}
+	_, err = d.runApply(ctx, api, &chApply{Kind: "conflict", Head: d.St.Head, Base: d.St.Base, At: "head", Revision: d.St.Head, Tree: d.St.Tree, Steps: steps, Conflict: c})
+	if err != nil {
+		return false, err
+	}
+	return true, emit(map[string]any{"synced": false, "conflict": d.conflictView(), "applied": d.applied}, func(w io.Writer) {
+		fmt.Fprintf(w, "%d file(s) conflict with %s at %s; nothing was synced yet\n", len(c.Paths), d.St.Target, short(c.Tip))
+		printAppliedAll(w, d)
+		printConflictPending(w, d)
+	})
+}
+
+func (d *chDir) saveVersions(ctx context.Context, api *chAPI, c *chConflict) error {
+	d.meta.RemoveAll(chConflictDir)
+	if err := d.meta.Mkdir(chConflictDir, 0o700); err != nil {
+		return err
+	}
+	revs := map[string]string{"base": c.Base, "change": c.Head, "target": c.Tip}
+	ats := map[string]string{"base": "base", "change": "head", "target": "target"}
+	for _, side := range conflictSides {
+		byPath := map[string]chConflictPath{}
+		for _, cp := range c.Paths {
+			if cp.version(side) != nil {
+				byPath[cp.Path] = cp
+			}
+		}
+		if len(byPath) == 0 {
+			continue
+		}
+		err := api.export(ctx, d.St.Repo, d.St.Change, ats[side], revs[side], sortedKeys(byPath), func(x chExported) error {
+			cp, ok := byPath[x.Path]
+			if !ok {
+				return nil
+			}
+			if x.Skipped != "" {
+				return chFail("unsupported_conflict", map[string]any{"path": x.Path}, "the %s version of %s can't be downloaded (%s)", side, x.Path, x.Skipped)
+			}
+			return replaceFile(d.meta, versionFile(cp, side), x.Data, 0o600, false)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type chConflictView struct {
+	Path       string            `json:"path"`
+	Form       string            `json:"form"`
+	Markers    bool              `json:"markersLeft"`
+	Versions   map[string]string `json:"versions"`
+	Resolution string            `json:"resolution"`
+}
+
+func (d *chDir) conflictView() []chConflictView {
+	c := d.St.Conflict
+	if c == nil {
+		return nil
+	}
+	var out []chConflictView
+	for _, cp := range c.Paths {
+		v := chConflictView{Path: cp.Path, Form: cp.Form, Versions: map[string]string{}}
+		for _, side := range conflictSides {
+			if cp.version(side) != nil {
+				v.Versions[side] = path.Join(d.shown(), chMetaDir, versionFile(cp, side))
+			}
+		}
+		info, err := d.root.Lstat(cp.Path)
+		switch {
+		case absent(err):
+			v.Resolution = "delete"
+		case err == nil && info.Mode().IsRegular():
+			v.Resolution = "the file as it is"
+			if b, err := readNoFollow(d.root, cp.Path, 1<<30); err == nil && hasMarkers(b) {
+				v.Markers = true
+				v.Resolution = "unresolved: conflict markers left"
+			}
+		default:
+			v.Resolution = "unresolved: not a regular file"
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
 func printConflictPending(w io.Writer, d *chDir) {
 	c := d.St.Conflict
 	if c == nil {
 		return
 	}
-	if c.Writing {
-		fmt.Fprintf(w, "the conflict files against %s at %s aren't all written yet; run: unbottle change sync %s (or sync -abort)\n", d.St.Target, short(c.Tip), d.shown())
-		return
-	}
-	fmt.Fprintf(w, "sync waiting for resolution against %s at %s:\n", d.St.Target, short(c.Tip))
-	for _, p := range c.Paths {
-		if p.Form == "markers" {
-			fmt.Fprintf(w, "  %s: edit out the conflict markers (<<<<<<< target, >>>>>>> change)\n", p.Path)
-		} else {
-			fmt.Fprintf(w, "  %s: write the result there; the versions are beside it as %s (delete %s to resolve as a deletion)\n", p.Path, strings.Join(p.Sides, ", "), p.Path)
+	fmt.Fprintf(w, "sync waiting for resolution against %s at %s (save and watch leave these files alone until then):\n", d.St.Target, short(c.Tip))
+	for _, v := range d.conflictView() {
+		how := "edit out the conflict markers (<<<<<<< target, >>>>>>> change)"
+		if v.Form == "choose" {
+			how = "it holds the change's version; edit or replace it, delete it, or pick one with -take " + v.Path + "=target|change|base|delete"
+		}
+		fmt.Fprintf(w, "  %s: %s; now sends %s\n", v.Path, how, v.Resolution)
+		for _, side := range conflictSides {
+			if f, ok := v.Versions[side]; ok {
+				fmt.Fprintf(w, "      %s version: %s\n", side, f)
+			}
 		}
 	}
 	fmt.Fprintf(w, "then run: unbottle change sync %s   (or sync -abort)\n", d.shown())
 }
 
-func (d *chDir) dropSides() {
-	c := d.St.Conflict
-	if c == nil {
-		return
+func parseTakes(c *chConflict, takes []string) (map[string]string, error) {
+	out := map[string]string{}
+	paths := map[string]bool{}
+	for _, cp := range c.Paths {
+		paths[cp.Path] = true
 	}
-	for _, p := range c.Paths {
-		for _, side := range conflictSides {
-			if v := p.version(side); v != nil {
-				if d.keepIfEdited(p.Path+"~"+side, v.OID) == nil {
-					d.removeFile(p.Path + "~" + side)
-				}
-			}
+	for _, t := range takes {
+		p, side, ok := strings.Cut(t, "=")
+		p = strings.TrimPrefix(path.Clean("/"+p), "/")
+		if !ok || !paths[p] || (side != "base" && side != "change" && side != "target" && side != "delete") {
+			return nil, chFail("usage", map[string]any{"take": t}, "-take wants path=base|change|target|delete for a conflicting path; got %q", t)
 		}
+		out[p] = side
 	}
+	return out, nil
 }
 
-func (d *chDir) resolveSync(ctx context.Context, api *chAPI, allow bool) error {
+func (d *chDir) resolveSync(ctx context.Context, api *chAPI, allow bool, takes []string) error {
 	c := d.St.Conflict
-	key := "cli-" + randHex(12)
-	w := &chWrite{Kind: "sync", Key: key, Route: "sync", ExpectedHead: c.Head, Puts: map[string]chLocal{}, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	chosen, err := parseTakes(c, takes)
+	if err != nil {
+		return err
+	}
+	w := &chWrite{Kind: "sync", Route: "sync", Puts: map[string]chLocal{}, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 	var ops []chSaveOp
 	var unresolved []string
 	for _, cp := range c.Paths {
+		if side, ok := chosen[cp.Path]; ok {
+			v := cp.version(side)
+			if side == "delete" || v == nil {
+				ops = append(ops, chSaveOp{Op: "delete", Path: cp.Path})
+				continue
+			}
+			data, err := readNoFollow(d.meta, versionFile(cp, side), 1<<30)
+			if err != nil {
+				return err
+			}
+			ops = append(ops, putOp(cp.Path, data, v.Mode))
+			continue
+		}
 		info, err := d.root.Lstat(cp.Path)
 		if absent(err) {
 			ops = append(ops, chSaveOp{Op: "delete", Path: cp.Path})
@@ -533,31 +444,37 @@ func (d *chDir) resolveSync(ctx context.Context, api *chAPI, allow bool) error {
 		ops = append(ops, putOp(cp.Path, data, rec.Mode))
 	}
 	if len(unresolved) > 0 {
-		return chFail("unresolved", map[string]any{"paths": unresolved}, "these files still have conflict markers: %s; edit them (or pass -allow-markers if the markers are meant to stay)", strings.Join(unresolved, ", "))
+		return chFail("unresolved", map[string]any{"paths": unresolved}, "these files still have conflict markers: %s; edit them, pick a version with -take, or pass -allow-markers if the markers are meant to stay", strings.Join(unresolved, ", "))
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		body, _ := json.Marshal(map[string]any{"expectedHead": c.Head, "expectedTip": c.Tip, "idempotencyKey": w.Key, "resolutions": ops})
+		w.Key, w.ExpectedHead = "cli-"+randHex(12), d.St.Head
+		body, _ := json.Marshal(map[string]any{"expectedHead": d.St.Head, "expectedTip": c.Tip, "idempotencyKey": w.Key, "resolutions": ops})
 		w.Body = string(body)
 		ans, err := d.sendWrite(ctx, api, w)
 		if err == nil {
-			return emit(map[string]any{"synced": true, "change": ans.Change, "previousHead": ans.PreviousHead, "head": ans.Change.Head, "resolved": conflictPaths(c)}, func(w io.Writer) {
+			return emit(map[string]any{"synced": true, "change": ans.Change, "previousHead": ans.PreviousHead, "head": ans.Change.Head, "resolved": conflictPaths(c), "applied": d.applied}, func(w io.Writer) {
 				fmt.Fprintf(w, "resolved %d file(s) and synced onto %s at %s: the change is now %s\n", len(c.Paths), d.St.Target, short(ans.Change.Base), short(ans.Change.Head))
+				printAppliedAll(w, d)
 				describeStatus(w, &ans.Change)
 			})
 		}
-		if reasonOf(err) != "target_moved" {
+		switch reasonOf(err) {
+		case "target_moved":
+		case "conflict":
+			return chFail("conflict_changed", map[string]any{"paths": conflictPaths(c)},
+				"the change now conflicts in more paths than when its conflicts were written; nothing was synced. Run: unbottle change sync -abort %s, then sync again", d.shown())
+		default:
 			return err
 		}
 		cf, ferr := d.fetchConflicts(ctx, api)
 		if ferr != nil {
 			return ferr
 		}
-		if !samePlan(planConflicts(cf), c) {
+		if fresh, _ := planConflicts(cf); !samePlan(fresh, c) {
 			return chFail("target_moved", map[string]any{"tip": cf.Tip},
-				"%s moved to %s and changed the conflict while you resolved it; nothing was synced and your files are as you left them. Run: unbottle change sync -abort %s (it keeps your edited files as <path>~resolved), then sync again", d.St.Target, short(cf.Tip), d.shown())
+				"%s moved to %s and changed the conflict while you resolved it; nothing was synced and your files are as you left them. Run: unbottle change sync -abort %s (anything you edited is kept), then sync again", d.St.Target, short(cf.Tip), d.shown())
 		}
 		c.Tip = cf.Tip
-		w.Key = "cli-" + randHex(12)
 		if err := d.saveState(); err != nil {
 			return err
 		}
@@ -565,85 +482,30 @@ func (d *chDir) resolveSync(ctx context.Context, api *chAPI, allow bool) error {
 	return chFail("target_moving", nil, "%s kept moving during three attempts; try again", d.St.Target)
 }
 
-func (d *chDir) backup(p string) (string, error) {
-	data, err := readNoFollow(d.root, p, 1<<40)
-	if err != nil {
-		return "", err
-	}
-	info, err := d.root.Lstat(p)
-	if err != nil {
-		return "", err
-	}
-	for i := 0; i < 100; i++ {
-		name := p + "~resolved"
-		if i > 0 {
-			name = fmt.Sprintf("%s~resolved.%d", p, i)
-		}
-		if _, inTree := d.St.Tree[name]; inTree {
-			continue
-		}
-		err := replaceFile(d.root, name, data, info.Mode().Perm(), true)
-		if err == nil {
-			d.St.Kept = append(d.St.Kept, name)
-			return name, d.saveState()
-		}
-		if !errors.Is(err, fs.ErrExist) {
-			return "", err
-		}
-	}
-	return "", chFail("path_collision", map[string]any{"path": p}, "no free name to keep %s beside it", p)
-}
-
-func (d *chDir) restoreConflictPaths(ctx context.Context, api *chAPI, c *chConflict) error {
-	for _, cp := range c.Paths {
-		for _, side := range conflictSides {
-			if v := cp.version(side); v != nil {
-				if err := d.keepIfEdited(cp.Path+"~"+side, v.OID); err != nil {
-					return err
-				}
-				d.removeFile(cp.Path + "~" + side)
-			}
-		}
-		rec, hasRec := d.St.Present[cp.Path]
-		if err := d.keepIfEdited(cp.Path, rec.OID, cp.Written); err != nil {
-			return err
-		}
-		e, ok := d.St.Tree[cp.Path]
-		if !ok || e.Type != "blob" || !hasRec {
-			d.removeFile(cp.Path)
-			delete(d.St.Present, cp.Path)
-			continue
-		}
-		if same, _ := d.unchanged(cp.Path, rec, true); same {
-			continue
-		}
-		var data []byte
-		if err := api.export(ctx, d.St.Repo, d.St.Change, "head", d.St.Head, []string{cp.Path}, func(x chExported) error { data = x.Data; return nil }); err != nil {
-			return err
-		}
-		fresh, err := d.writeFile(cp.Path, data, e.Mode, false)
-		if err != nil {
-			return err
-		}
-		d.St.Present[cp.Path] = fresh
-	}
-	d.St.Conflict = nil
-	if err := d.saveState(); err != nil {
-		return err
-	}
-	kept := d.kept
-	return emit(map[string]any{"aborted": true, "restored": conflictPaths(c), "kept": nz(kept)}, func(w io.Writer) {
-		fmt.Fprintf(w, "dropped the waiting sync; %s are back to the change's version\n", strings.Join(conflictPaths(c), ", "))
-		for _, k := range kept {
-			fmt.Fprintf(w, "  kept your edit as %s; it is held back from saves until you delete it or name it with -include\n", k)
-		}
-	})
-}
-
 func (d *chDir) abortSync(ctx context.Context, api *chAPI) error {
 	c := d.St.Conflict
 	if c == nil {
 		return emit(map[string]any{"aborted": false}, func(w io.Writer) { fmt.Fprintln(w, "no sync is waiting") })
 	}
-	return d.restoreConflictPaths(ctx, api, c)
+	var steps []chStep
+	for _, cp := range c.Paths {
+		st := chStep{Path: cp.Path}
+		if rec, ok := d.St.Present[cp.Path]; ok {
+			r := rec
+			st.Expect = &r
+		}
+		if e, ok := d.St.Tree[cp.Path]; ok && e.Type == "blob" {
+			want := e
+			st.Want = &want
+		}
+		steps = append(steps, st)
+	}
+	res, err := d.runApply(ctx, api, &chApply{Kind: "abort", Head: d.St.Head, Base: d.St.Base, At: "head", Revision: d.St.Head, Tree: d.St.Tree, Steps: steps, ClearConflict: true})
+	if err != nil {
+		return err
+	}
+	return emit(map[string]any{"aborted": true, "restored": conflictPaths(c), "kept": nzk(res.Kept), "applied": d.applied}, func(w io.Writer) {
+		fmt.Fprintf(w, "dropped the waiting sync; %s are back to the change's version\n", strings.Join(conflictPaths(c), ", "))
+		printAppliedAll(w, d)
+	})
 }
