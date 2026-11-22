@@ -168,9 +168,9 @@ stored is refused; a push refusal names all 20 longest required checks in full;
 a PR whose head branch a land moved shows the checks of the new tip before the
 PR is refreshed; an outdated review shows the change head's checks, also when an
 older failure and a pass on the captured revision came before; a refusal from
-either land route and the PR status name the content moved and never the commit
-a report sits on (a pass on the change head and a failure on the captured
-revision); readiness reports interleaved between its reads never combine into a
+either land route and the PR status name no commit, while the structured list
+gives the commit a report sits on (a pass on the change head and a failure on
+the captured revision); readiness reports interleaved between its reads never combine into a
 state that did not exist; and
 `review_not_ready` names the required checks too. Without required checks
 (no rule, or a rule that requires none) the PR status while its head branch moved,
