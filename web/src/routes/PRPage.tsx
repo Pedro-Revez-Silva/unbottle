@@ -3,6 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ApiError, api, owns, type DiffManifest, type PR, type Proposal, type Range, type Section, type Walkthrough } from "../lib/api";
 import { useHunkLines } from "../lib/hunks";
+import type { ContentProblem } from "../lib/revisionBinding";
 import { ago, short, useKey, useMediaQuery, useStoredFlag } from "../lib/util";
 import { markdown } from "../lib/markdown";
 import { AccountMenu } from "../components/AppBar";
@@ -32,9 +33,11 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const media = useQuery({ queryKey: ["media", id], queryFn: () => api.media(id) });
   const status = useQuery({ queryKey: ["status", id], queryFn: () => api.status(id), enabled: !!head });
   const proposals = useQuery({ queryKey: ["proposals", id], queryFn: () => api.proposals(id) });
-  const shownHead = manifest.data && (manifest.data.files.length === 0 || wt.data) ? manifest.data.to : null;
-  const annotations = useMemo(() => (status.data && shownHead && status.data.headSha === shownHead ? status.data.checks.flatMap((c) => c.annotations ?? []) : []), [status.data, shownHead]);
-  const { lines, request } = useHunkLines(id, range, `${head}:${rangeKey}`);
+  const { lines, request, failed: failedLines, absent: absentLines, retry: retryLines } = useHunkLines(id, range, `${head}:${rangeKey}`);
+  const [linesWanted, setLinesWanted] = useState(false);
+  useEffect(() => {
+    if (linesWanted && manifest.data) request(manifest.data.files.flatMap((f) => f.hunks.map((h) => h.id)));
+  }, [linesWanted, manifest.data, request]);
 
   const [focus, setFocus] = useState<Focus | null>(null);
   const [activeSection, setActiveSection] = useState<string>("");
@@ -131,6 +134,9 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editing, previewing, wt.data, manifest.data]);
+  const placesEveryHunk = !!manifest.data && placesAll(manifest.data, sections);
+  const revisionOnScreen = manifest.data && (manifest.data.files.length === 0 || placesEveryHunk) ? manifest.data.to : null;
+  const annotations = useMemo(() => (status.data && revisionOnScreen && status.data.headSha === revisionOnScreen ? status.data.checks.flatMap((c) => c.annotations ?? []) : []), [status.data, revisionOnScreen]);
 
   // Writes go out one at a time, so the server applies them in click order. A write that
   // fails drops only its own pending entry, so the checkbox falls back to the last state
@@ -263,6 +269,30 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const viewedCount = allHunks.filter((h) => viewed.has(h)).length;
 
   const hasFiles = !!manifest.data && manifest.data.files.length > 0;
+  const changedLinesLoaded = !!manifest.data && manifest.data.files.every((f) => f.hunks.every((h) => h.id.startsWith("file:") || lines.has(h.id)));
+  const shownHead = revisionOnScreen && (!hasFiles || changedLinesLoaded) ? revisionOnScreen : null;
+  const refetchComparison = () => {
+    void manifest.refetch();
+    void wt.refetch();
+  };
+  const linesProblem: ContentProblem = {
+    message: `Some changed lines of ${short(manifest.data?.to ?? head ?? "")} couldn't load.`,
+    retry: () => {
+      if (absentLines.size) refetchComparison();
+      retryLines();
+    },
+    retrying: false,
+  };
+  const contentProblem: ContentProblem | null =
+    !manifest.data || !hasFiles
+      ? null
+      : !placesEveryHunk && wt.isError
+        ? { message: `The walkthrough of ${short(manifest.data.to)} couldn't load, so its changed lines aren't on screen.`, retry: refetchComparison, retrying: wt.isFetching }
+        : !placesEveryHunk && wt.data && !wt.isFetching && !manifest.isFetching
+          ? { message: `The walkthrough of ${short(manifest.data.to)} doesn't match its diff, so some changed lines aren't on screen.`, retry: refetchComparison, retrying: false }
+          : manifest.data.files.some((f) => f.hunks.some((h) => failedLines.has(h.id)))
+            ? linesProblem
+            : null;
   const diffError = manifest.error && (
     <div className="diff-status" role="alert">
       <span className="warn">Couldn't compute the diff: {manifest.error.message}</span>
@@ -412,7 +442,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           )}
         </div>
         <GitHubNotice refreshOn={p.id} />
-        <ReviewBar pr={p} me={myId} comments={comments.data ?? []} canMerge={canWrite} shown={shownHead} />
+        <ReviewBar pr={p} me={myId} comments={comments.data ?? []} canMerge={canWrite} content={{ revision: revisionOnScreen, head: shownHead, problem: contentProblem, wantLines: setLinesWanted }} />
         <StackBar prId={id} headSha={p.headSha} />
         {sinceRev && (
           <div className="since-banner">
@@ -590,7 +620,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             onViewed={setViewed}
             comments={comments.data ?? []}
             onComment={async (c) => {
-              await addComment.mutateAsync(c.line && shownHead ? { ...c, expectedHeadSha: shownHead } : c);
+              await addComment.mutateAsync(c.line && manifest.data ? { ...c, expectedHeadSha: manifest.data.to } : c);
             }}
             onReply={async (parentId, body) => {
               await reply.mutateAsync({ parentId, body });
@@ -685,6 +715,11 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
     </div>
     </CommentProvider>
   );
+}
+
+function placesAll(manifest: DiffManifest, sections: Section[]) {
+  const placed = new Set(sections.flatMap((s) => s.hunks.map((h) => h.hunkId)));
+  return manifest.files.every((f) => (f.hunks.length ? f.hunks.every((h) => placed.has(h.id)) : placed.has(`file:${f.path}`)));
 }
 
 const NO_DIFF: DiffManifest = { from: "", to: "", adds: 0, dels: 0, lines: 0, files: [] };

@@ -24,8 +24,13 @@ func New(headSHA string) *Fake {
 // SetHead changes the head SHA the fake reports, simulating a push GitHub has seen.
 func (f *Fake) SetHead(sha string) {
 	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, pr := range f.prs {
+		if head, ok := pr["head"].(map[string]any); ok && pr["state"] == "open" && head["sha"] == f.headSHA {
+			head["sha"] = sha
+		}
+	}
 	f.headSHA = sha
-	f.mu.Unlock()
 }
 
 // AddPR simulates a PR opened on github.com rather than through Unbottle.

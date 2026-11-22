@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, api, owns, type Check, type Comment, type NativeMergeMethod, type NativeMergeStatus, type PR, type Status } from "../lib/api";
 import { short } from "../lib/util";
 import { useKeepOnScreen } from "../lib/util";
-import { useRevisionBinding, type RevisionBinding } from "../lib/revisionBinding";
-import { LandPopover, ReviewedChange, RevisionMoved } from "./ReviewedChange";
+import { useRevisionBinding, type ContentProblem, type RevisionBinding, type ShownContent } from "../lib/revisionBinding";
+import { LandPopover, ReviewedChange, RevisionMoved, StatusBehind, type StatusCheck } from "./ReviewedChange";
 import { ChecksList } from "./Checks";
 
 // Merge-readiness in the header: reviewers, CI, blockers, and the review/merge actions.
@@ -13,14 +13,22 @@ type Verdict = "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
 type Draft = { body: string; event: Verdict };
 const emptyDraft: Draft = { body: "", event: "COMMENT" };
 
-type ReviewBarProps = { pr: PR; me: number; comments: Comment[]; canMerge: boolean; shown: string | null };
+type ReviewBarProps = { pr: PR; me: number; comments: Comment[]; canMerge: boolean; content: ShownContent };
 
-export function ReviewBar({ pr, me, comments, canMerge, shown }: ReviewBarProps) {
+export function ReviewBar({ pr, me, comments, canMerge, content }: ReviewBarProps) {
+  const shown = content.head;
   const status = useQuery({ queryKey: ["status", pr.id], queryFn: () => api.status(pr.id), refetchInterval: (q) => (q.state.data?.checkSummary.pending ? 15_000 : false) });
   const [open, setOpen] = useState<Pop | null>(null);
   const [landed, setLanded] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const verdictRevision = useRevisionBinding(pr.headSha, shown, false);
+  const acting = open === "review" || open === "merge";
+  const problem = content.problem && <ContentProblemNote problem={content.problem} />;
+  const { wantLines } = content;
+  useEffect(() => {
+    wantLines(acting);
+    return () => wantLines(false);
+  }, [acting, wantLines]);
   const startVerdict = () => {
     if (open === "review") return;
     if (draft.body === emptyDraft.body && draft.event === emptyDraft.event) verdictRevision.clear();
@@ -28,7 +36,13 @@ export function ReviewBar({ pr, me, comments, canMerge, shown }: ReviewBarProps)
   };
   const pending = comments.filter((c) => c.pending && owns(me, c.authorId)).length;
   const st = status.data;
-  const checkSt = st && shown && st.headSha === shown ? st : undefined;
+  const statusCheck: StatusCheck = { error: status.error, checking: status.isFetching, check: () => void status.refetch() };
+
+  const checkSt = st && content.revision && st.headSha === content.revision ? st : undefined;
+  const canReview = pr.state === "open";
+  const offersMerge = pr.state === "open" && canMerge && (pr.githubNumber > 0 || !!st?.native);
+  const reviewShown = canReview && open === "review";
+  const mergeShown = offersMerge && open === "merge" && !!st;
   const ref = useRef<HTMLDivElement>(null);
   const triggers = useRef<Partial<Record<Pop, HTMLButtonElement | null>>>({});
   // Escape and finishing close the popover and return focus to the button that opened it;
@@ -76,7 +90,7 @@ export function ReviewBar({ pr, me, comments, canMerge, shown }: ReviewBarProps)
         </span>
       )}
       {st && st.unresolved > 0 && <span className="muted small">{st.unresolved} unresolved</span>}
-      {pr.state === "open" && (
+      {canReview && (
         <span className="popover-anchor">
           <button
             ref={(b) => void (triggers.current.review = b)}
@@ -92,7 +106,7 @@ export function ReviewBar({ pr, me, comments, canMerge, shown }: ReviewBarProps)
               </span>
             )}
           </button>
-          {open === "review" && (
+          {reviewShown && (
             <ReviewPopover
               pr={pr}
               me={me}
@@ -100,6 +114,7 @@ export function ReviewBar({ pr, me, comments, canMerge, shown }: ReviewBarProps)
               draft={draft}
               setDraft={setDraft}
               revision={verdictRevision}
+              notice={problem}
               onDone={() => {
                 setDraft(emptyDraft);
                 verdictRevision.clear();
@@ -110,7 +125,15 @@ export function ReviewBar({ pr, me, comments, canMerge, shown }: ReviewBarProps)
         </span>
       )}
       {/* GitHub PRs merge on GitHub; PRs in hosted repositories merge here (status.native). */}
-      {pr.state === "open" && canMerge && (pr.githubNumber > 0 || !!st?.native) && (
+      {pr.state === "open" && canMerge && !st && status.isError && (
+        <p className="status-failed warn small" role="alert">
+          Couldn't load the merge status: {status.error.message}. {pr.change ? "Landing" : "Merging"} waits for it.{" "}
+          <button type="button" className="small" disabled={statusCheck.checking} onClick={statusCheck.check}>
+            {statusCheck.checking ? "Checking…" : "Check again"}
+          </button>
+        </p>
+      )}
+      {offersMerge && (
         <span className="popover-anchor">
           <button
             ref={(b) => void (triggers.current.merge = b)}
@@ -121,11 +144,29 @@ export function ReviewBar({ pr, me, comments, canMerge, shown }: ReviewBarProps)
           >
             {st?.autoMerge?.enabled ? "Auto-merge on ⏱" : pr.change ? "Land…" : "Merge…"}
           </button>
-          {open === "merge" && st && (st.native ? (pr.change ? <LandPopover pr={pr} change={pr.change} n={st.native} shown={shown} onLanded={setLanded} onDone={() => close(true)} /> : <NativeMergePopover pr={pr} n={st.native} onDone={() => close(true)} />) : <MergePopover pr={pr} st={st} onDone={() => close(true)} />)}
+          {mergeShown && st && (st.native ? (pr.change ? <LandPopover pr={pr} change={pr.change} n={st.native} shown={shown} notice={problem} onLanded={setLanded} onDone={() => close(true)} /> : <NativeMergePopover pr={pr} n={st.native} shown={shown} notice={problem} status={statusCheck} onDone={() => close(true)} />) : <MergePopover pr={pr} st={st} shown={shown} notice={problem} status={statusCheck} onDone={() => close(true)} />)}
         </span>
       )}
       {pr.state === "merged" && <span className="state state-merged">Merged</span>}
+      {!(reviewShown || mergeShown) && problem}
     </div>
+  );
+}
+
+function RevisionGate({ revision, what, verb, onConfirm }: { revision: RevisionBinding; what: string; verb: string; onConfirm: () => void }) {
+  if (revision.moved) return <RevisionMoved what={what} binding={revision} onConfirm={onConfirm} />;
+  if (revision.waiting) return <p className="muted small">{verb} is available once every changed line of {short(revision.latest)} is on screen.</p>;
+  return null;
+}
+
+function ContentProblemNote({ problem }: { problem: ContentProblem }) {
+  return (
+    <p className="content-problem warn small" role="alert">
+      {problem.message} Reviewing, merging and landing wait until they load.{" "}
+      <button type="button" className="small" disabled={problem.retrying} onClick={problem.retry}>
+        {problem.retrying ? "Retrying…" : "Retry"}
+      </button>
+    </p>
   );
 }
 
@@ -165,11 +206,14 @@ function ChecksPopover({ checks, error, labelled }: { checks: Check[]; error?: s
     </div>
   );
 }
+const movedRefusal = (what: string, e: Error) =>
+  `${what}: the pull request moved to ${short(String((e as ApiError).data.actual ?? ""))} after the version on screen. Check it, then try again.`;
+
 const headMoved = (e: unknown) => e instanceof ApiError && e.data.reason === "head_changed";
 
-type ReviewPopoverProps = { pr: PR; me: number; pending: number; draft: Draft; setDraft: (d: Draft) => void; revision: RevisionBinding; onDone: () => void };
+type ReviewPopoverProps = { pr: PR; me: number; pending: number; draft: Draft; setDraft: (d: Draft) => void; revision: RevisionBinding; notice: ReactNode; onDone: () => void };
 
-function ReviewPopover({ pr, me, pending, draft, setDraft, revision, onDone }: ReviewPopoverProps) {
+function ReviewPopover({ pr, me, pending, draft, setDraft, revision, notice, onDone }: ReviewPopoverProps) {
   const pop = useRef<HTMLDivElement>(null);
   useKeepOnScreen(pop);
   const qc = useQueryClient();
@@ -216,8 +260,9 @@ function ReviewPopover({ pr, me, pending, draft, setDraft, revision, onDone }: R
         </button>
       </div>
       {revision.ready && <p className="muted small">Applies to {short(revision.bound!)}, the revision on screen.</p>}
-      {revision.waiting && <p className="muted small">Submit is available once the diff of {short(revision.latest)} is on screen.</p>}
+      {revision.waiting && <p className="muted small">Submit is available once every changed line of {short(revision.latest)} is on screen.</p>}
       {revision.moved && <RevisionMoved what="This draft" binding={revision} onConfirm={() => (submit.reset(), revision.rebind())} />}
+      {notice}
       {submit.error && (
         <p className="field-error" role="alert">
           {headMoved(submit.error)
@@ -229,25 +274,32 @@ function ReviewPopover({ pr, me, pending, draft, setDraft, revision, onDone }: R
   );
 }
 
-function MergePopover({ pr, st, onDone }: { pr: PR; st: Status; onDone: () => void }) {
+type MergeProps = { pr: PR; shown: string | null; notice: ReactNode; status: StatusCheck; onDone: () => void };
+
+function MergePopover({ pr, st, shown, notice, status, onDone }: MergeProps & { st: Status }) {
   const pop = useRef<HTMLDivElement>(null);
   useKeepOnScreen(pop);
   const qc = useQueryClient();
   const [method, setMethod] = useState<"squash" | "merge" | "rebase">("squash");
   const [title, setTitle] = useState(`${pr.title} (#${pr.githubNumber})`);
+  const refreshOnMove = (e: Error) => headMoved(e) && qc.invalidateQueries({ queryKey: ["status", pr.id] });
   const merge = useMutation({
-    mutationFn: () => api.merge(pr.id, method, method === "squash" ? title : undefined),
+    mutationFn: (head: string) => api.merge(pr.id, method, head, method === "squash" ? title : undefined),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["pr", pr.id] });
       qc.invalidateQueries({ queryKey: ["status", pr.id] });
       onDone();
     },
+    onError: refreshOnMove,
   });
   const update = useMutation({ mutationFn: () => api.updateBranch(pr.id) });
   const auto = useMutation({
-    mutationFn: (enabled: boolean) => api.setAutoMerge(pr.id, enabled, method, method === "squash" ? title : undefined),
+    mutationFn: ({ enabled, head }: { enabled: boolean; head?: string }) => api.setAutoMerge(pr.id, enabled, method, method === "squash" ? title : undefined, head),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["status", pr.id] }),
+    onError: refreshOnMove,
   });
+  const revision = useRevisionBinding(pr.headSha, shown, true);
+  const seen = revision.ready && revision.bound === st.headSha;
   const am = st.autoMerge;
   const behind = st.merge?.mergeableState === "behind";
   return (
@@ -282,7 +334,7 @@ function MergePopover({ pr, st, onDone }: { pr: PR; st: Status; onDone: () => vo
           <span>
             Auto-merge ({am.method?.toLowerCase()}) enabled by @{am.enabledBy}. GitHub merges when reviews and checks pass.
           </span>
-          <button className="link danger" disabled={auto.isPending} onClick={() => auto.mutate(false)}>
+          <button className="link danger" disabled={auto.isPending} onClick={() => auto.mutate({ enabled: false })}>
             Disable
           </button>
         </div>
@@ -290,19 +342,22 @@ function MergePopover({ pr, st, onDone }: { pr: PR; st: Status; onDone: () => vo
         st.blockers.length > 0 && (
           <div className="auto-merge">
             <span className="small">Not ready yet? Let GitHub merge it when requirements are met.</span>
-            <button className="small" disabled={auto.isPending} onClick={() => auto.mutate(true)}>
+            <button className="small" disabled={auto.isPending || !seen} onClick={() => auto.mutate({ enabled: true, head: revision.bound! })}>
               Enable auto-merge
             </button>
           </div>
         )
       )}
-      {auto.error && <p className="warn small">{auto.error.message}</p>}
+      {auto.error && <p className="warn small">{headMoved(auto.error) ? movedRefusal("Auto-merge wasn't enabled", auto.error) : auto.error.message}</p>}
       <div className="row-end">
         <span className="muted small spacer">Merges exactly {st.headSha.slice(0, 7)}, the head you reviewed.</span>
-        <button className={st.blockers.length ? "danger-btn" : "primary"} disabled={!st.canMerge || merge.isPending} onClick={() => merge.mutate()}>
+        <button className={st.blockers.length ? "danger-btn" : "primary"} disabled={!st.canMerge || !seen || merge.isPending} onClick={() => merge.mutate(revision.bound!)}>
           {st.blockers.length ? "Merge anyway" : "Merge"}
         </button>
       </div>
+      <RevisionGate revision={revision} what="This merge" verb="Merge" onConfirm={() => (merge.reset(), revision.rebind())} />
+      {notice}
+      <StatusBehind pr={pr} status={st.headSha} revision={revision} check={status} />
       {!st.canMerge && <p className="muted small">{st.mergeError ? `GitHub's merge state is unknown right now (${st.mergeError}).` : "GitHub won't accept a merge right now."}</p>}
       {st.syncPending + st.syncBlocked > 0 && (
         <p className="muted small">
@@ -311,7 +366,7 @@ function MergePopover({ pr, st, onDone }: { pr: PR; st: Status; onDone: () => vo
       )}
       {merge.error && (
         <p className="field-error" role="alert">
-          Couldn't merge: {merge.error.message}
+          {headMoved(merge.error) ? movedRefusal("Nothing was merged", merge.error) : `Couldn't merge: ${merge.error.message}`}
         </p>
       )}
       {update.error && (
@@ -327,7 +382,7 @@ const METHOD_LABEL: Record<NativeMergeMethod, string> = { merge: "Merge commit",
 
 // Merges a PR of a repository hosted by Unbottle: exactly the head and base shown here. If
 // either moved, nothing is merged and the status refreshes. Protection rules have no bypass.
-function NativeMergePopover({ pr, n, onDone }: { pr: PR; n: NativeMergeStatus; onDone: () => void }) {
+function NativeMergePopover({ pr, n, shown, notice, status, onDone }: MergeProps & { n: NativeMergeStatus }) {
   const pop = useRef<HTMLDivElement>(null);
   useKeepOnScreen(pop);
   const qc = useQueryClient();
@@ -335,6 +390,7 @@ function NativeMergePopover({ pr, n, onDone }: { pr: PR; n: NativeMergeStatus; o
   const [method, setMethod] = useState<NativeMergeMethod>(() => (n.methods.includes("merge") ? "merge" : n.methods[0] ?? "merge"));
   const defaultTitle = (m: NativeMergeMethod) => (m === "squash" ? `${pr.title} (PR #${pr.id})` : `Merge PR #${pr.id}: ${pr.title}`);
   const [title, setTitle] = useState("");
+  const revision = useRevisionBinding(pr.headSha, shown, true);
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["pr", pr.id] });
     qc.invalidateQueries({ queryKey: ["status", pr.id] });
@@ -345,7 +401,7 @@ function NativeMergePopover({ pr, n, onDone }: { pr: PR; n: NativeMergeStatus; o
     mutationFn: () =>
       api.mergeNative(pr.id, {
         method,
-        expectedHeadSha: n.headSha,
+        expectedHeadSha: revision.bound!,
         expectedBaseSha: n.baseSha,
         title: method === "fast-forward" ? undefined : title.trim() || defaultTitle(method),
       }),
@@ -356,6 +412,7 @@ function NativeMergePopover({ pr, n, onDone }: { pr: PR; n: NativeMergeStatus; o
     onError: (e) => e instanceof ApiError && e.status === 409 && refresh(),
   });
   const available = n.methods.includes(method);
+  const seen = revision.ready && revision.bound === n.headSha;
   const why = (m: NativeMergeMethod) =>
     n.conflicts && m !== "fast-forward"
       ? "conflicts with the base branch"
@@ -405,10 +462,13 @@ function NativeMergePopover({ pr, n, onDone }: { pr: PR; n: NativeMergeStatus; o
         <span className="muted small spacer">
           Merges exactly {short(n.headSha)} into {n.baseRef} at {short(n.baseSha)}.
         </span>
-        <button className="primary" disabled={!n.canMerge || !available || merge.isPending} onClick={() => merge.mutate()}>
+        <button className="primary" disabled={!n.canMerge || !available || !seen || merge.isPending} onClick={() => merge.mutate()}>
           {merge.isPending ? "Merging…" : "Merge"}
         </button>
       </div>
+      <RevisionGate revision={revision} what="This merge" verb="Merge" onConfirm={() => (merge.reset(), revision.rebind())} />
+      {notice}
+      <StatusBehind pr={pr} status={n.headSha} revision={revision} check={status} />
       {n.conflicts && <p className="muted small">The branch conflicts with {n.baseRef}. Merge or rebase it in a checkout and push again.</p>}
       {merge.error && (
         <p className="field-error" role="alert">

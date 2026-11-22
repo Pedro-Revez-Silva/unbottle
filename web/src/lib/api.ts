@@ -640,15 +640,15 @@ export const api = {
   submitReview: (id: number, event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT", body: string, headSha: string) =>
     req<Review>("POST", `/api/prs/${id}/reviews`, { event, body, headSha }),
   status: (id: number) => req<Status>("GET", `/api/prs/${id}/status`),
-  merge: (id: number, method: "merge" | "squash" | "rebase", title?: string, message?: string) =>
-    req<{ sha: string }>("POST", `/api/prs/${id}/merge`, { method, title, message }),
+  merge: (id: number, method: "merge" | "squash" | "rebase", expectedHeadSha: string, title?: string, message?: string) =>
+    req<{ sha: string }>("POST", `/api/prs/${id}/merge`, { method, title, message, expectedHeadSha }),
   // Merges exactly the head and base the person saw; either moving refuses it (409).
   mergeNative: (id: number, body: { method: NativeMergeMethod; expectedHeadSha: string; expectedBaseSha: string; title?: string }) =>
     req<{ sha: string; method: NativeMergeMethod; baseRef: string; previousBaseSha: string; headSha: string; pr: PR }>("POST", `/api/prs/${id}/merge`, body),
   landReview: (id: number, expectedHeadSha: string) =>
     req<{ sha: string; change: { id: string; target: string; landedCommit?: string } }>("POST", `/api/prs/${id}/merge`, { method: "land", expectedHeadSha }),
-  setAutoMerge: (id: number, enabled: boolean, method?: string, title?: string) =>
-    req<{ enabled: boolean; method?: string; enabledBy?: string }>("PUT", `/api/prs/${id}/auto-merge`, { enabled, method, title }),
+  setAutoMerge: (id: number, enabled: boolean, method?: string, title?: string, expectedHeadSha?: string) =>
+    req<{ enabled: boolean; method?: string; enabledBy?: string }>("PUT", `/api/prs/${id}/auto-merge`, { enabled, method, title, expectedHeadSha }),
   updateBranch: (id: number) => req<{ status: string }>("POST", `/api/prs/${id}/update-branch`),
   syncComments: (id: number) => req<{ imported: number }>("POST", `/api/prs/${id}/sync-comments`),
   prSync: (id: number) => req<PRSync>("GET", `/api/prs/${id}/sync`),

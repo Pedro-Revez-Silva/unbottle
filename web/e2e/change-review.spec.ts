@@ -291,7 +291,7 @@ test("dialogs opened before the first diff arrives stay usable through successiv
     await bob.locator(".review-bar").getByRole("button", { name: "Review", exact: true }).click();
     const verdict = bob.getByRole("dialog", { name: "Finish your review" });
     const submit = verdict.getByRole("button", { name: "Submit review" });
-    await expect(verdict).toContainText(`Submit is available once the diff of ${s7(a)} is on screen.`);
+    await expect(verdict).toContainText(`Submit is available once every changed line of ${s7(a)} is on screen.`);
     await expect(submit).toBeDisabled();
     await verdict.getByLabel("Review summary").fill("The scale reads right.");
     await verdict.getByRole("radio", { name: /Approve/ }).check();
@@ -329,7 +329,7 @@ test("dialogs opened before the first diff arrives stay usable through successiv
     await page.locator(".review-bar").getByRole("button", { name: "Land…" }).click();
     const landing = page.getByRole("dialog", { name: "Land on main" });
     const landButton = landing.getByRole("button", { name: "Land on main" });
-    await expect(landing).toContainText(`Land is available once the diff of ${s7(d)} is on screen.`);
+    await expect(landing).toContainText(`Land is available once every changed line of ${s7(d)} is on screen.`);
     await expect(landButton).toBeDisabled();
     const e = await move("1:5000\n");
     await expect(page.getByText(`head ${s7(e)}`).first()).toBeVisible();

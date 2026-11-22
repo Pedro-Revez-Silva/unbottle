@@ -42,6 +42,23 @@ with `-race`, review updates racing saves and two lands racing a review update.
 `server/internal/db/migrate20_test.go` covers the migration.
 `server/cmd/unbottle-changes-load` measures a running server.
 
+`web/e2e/review-actions-wait.spec.ts` checks that a verdict, a merge or a land is
+offered only when the changed lines of the range on screen have loaded: with a
+line batch failing on an ordinary PR, on a PR that reviews a change, and with the
+walkthrough failing on first load, the actions stay disabled, the page shows the
+failure with a Retry, nothing is recorded on the server, and after a successful
+Retry the kept draft is submitted at the head on screen. A revision the
+walkthrough doesn't place shows no checks pill until the Retry places it. A
+binary, a pure rename and a mode-only comparison count as shown only once the
+walkthrough places each file. When a push lands and the status refresh then
+fails, the native and GitHub merge dialogs say the status is for an earlier
+revision and show the error, and Check again enables merge and auto-merge for the
+new one. A failed first status read says why Merge isn't offered, on a
+GitHub-linked and a hosted pull request, and Check again brings it back. Each of
+those Check again buttons reads the status only: with the PR's details made to
+fail, none starts a read of them and the verdict draft is intact. A status for a
+newer head than the page shows points at the page's Refresh instead.
+
 `web/e2e/changes.spec.ts` drives the Changes tab against the real server with
 `UNBOTTLE_CHANGES=on`, creating changes through the API: each state in words,
 overlaps on both rows and by file, the target picker and filters; By file

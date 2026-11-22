@@ -123,6 +123,88 @@ republished at the old position against the new revision. Line comments saved
 at once already state their head (`expectedHeadSha`) and are refused when the
 pull request moved.
 
+### Review page: a failed PR refresh discards the verdict draft
+
+A reviewer fills in a review summary and picks Approve on revision A. The pull
+request moves to B, the reviewer submits, and the server refuses the stale verdict
+with `head_changed`. If the refetch of the PR details that follows fails, the page
+shows its error screen and unmounts `ReviewBar` in `web/src/components/ReviewBar.tsx`,
+which owns the draft and its revision binding. After "Try again" succeeds, the
+review opens blank with Comment selected. Pending comments are not lost: the
+server refuses before publishing them. `main` behaves the same way (found in
+review on 2026-11-22). Every read of the PR's details that can fail reaches the
+same path; the triggers on `main` are the refusal of a stale verdict, the page's
+explicit Refresh, the land dialog's "Check again" (it refreshes the PR's details
+and its status) and any live `pr` event. The recovery controls the review bar and
+the merge dialogs add read the status only, so they don't reach it. Moving the
+draft and its revision binding above the error screen fixes every trigger at
+once; it is part of the next entry.
+
+### Review page: keep a loaded review through a transient failure, safely
+
+Any failed read of a pull request's details replaces the review page with its
+error screen, which drops open dialogs and the verdict draft (previous entry).
+Keeping a loaded review on screen through a failure that is only transient is
+the fix, but it is safe only when the page can tell a transient failure from one
+about access, and when every read path that learns of a revoked grant tells the
+page. Both need the server, so pick these up as one design:
+
+- Typed reasons on every route for failures about access: `permission` in
+  `server/internal/api/access.go` answers `503 can't verify your access …` when
+  GitHub is unreachable and the stored grant is older than the access lease; the
+  session middleware computes `identity_unverified` but sends it only on
+  `/api/me`; a non-rate-limit `403` from GitHub's repository permission lookup is
+  returned untyped and serialized as a generic `500`.
+- A user-targeted `access` event whenever a read on any path finds that a grant
+  the viewer could read is now denied, so the page resets and drops the review
+  even when the denial was learnt by a read other than the details.
+
+The sequences found in review on 2026-11-22 that the design must handle:
+
+1. A refused GitHub merge or auto-merge (`409 head_changed`) followed by a failed
+   refetch of the PR details loses the verdict draft the same way as a refused
+   verdict, if the refusal refreshes the details.
+2. A details refetch answered by Unbottle's `503 can't verify your access` must
+   remove the review, so a page that keeps itself on 503 needs the typed reason.
+   Separately, with running checks, remove the viewer's GitHub permission, keep
+   the workspace session valid and wait for the five-minute permission cache to
+   expire: the next 15-second status poll, or a read of a hunk not yet loaded,
+   answers `404` and deletes the cached grant, but no `access` event is
+   published and the rendered review stays on screen. `main` behaves this way.
+3. After a refusal (403, or a 503 about access) has removed the review, a later
+   attempt answered by a gateway 502, a 504 or no answer at all must not bring
+   the cached review back; nor may the single automatic retry turn a 503 or 404
+   refusal into a 504 or a network error that keeps the review mounted. Only a
+   later successful details read may show the review again.
+
+A diff revision that is simply missing is a different `404` and should keep
+showing a comparison error.
+
+### Review bar: a failed later status read is silent when the cached status matches
+
+Found in review on 2026-11-22; `main` behaves the same way. On a GitHub pull
+request, load a status for head A with a running check and a merge conflict.
+Resolve the conflict by advancing the base while the pull request's head stays
+A. Let the next status poll and its retry fail while the details and the diff of
+A stay readable. The merge dialog keeps the cached conflict and a disabled Merge,
+and nothing says the status read failed or offers a retry: the review bar's
+status alert shows only when there is no status at all, and the merge dialogs'
+mismatch note only when the status is for another head. In a case that was
+mergeable before, the action stays available on that cached status. Show a failed
+status refresh with a status-only retry even when the cached status is for the
+head on screen, and mark the blockers shown as coming from the last status read
+that succeeded while it is retried.
+
+### GitHub-only head movement on merge and auto-merge
+
+When a pull request's head moves only on GitHub (a push Unbottle hasn't seen yet),
+a merge or an auto-merge request pinned to the head on screen is refused by
+GitHub, and Unbottle answers a generic `409` (merge) or `422` (auto-merge) instead
+of `head_changed`, so the page doesn't refresh and ask for the new head until the
+PR is refreshed. Nothing unseen can be merged through it: GitHub checks the pinned
+head. Distinguish that refusal by the provider's head and carry it through the
+same refresh flow as `head_changed`.
+
 ### Phase-two slice: public repositories
 
 Implemented on the server only, off by default (`UNBOTTLE_PUBLIC_REPOS`, effective

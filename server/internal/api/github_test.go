@@ -241,7 +241,12 @@ func TestGitHubReviewFlow(t *testing.T) {
 
 	// Auto-merge: enabled with the reviewed head pinned, visible in status, disabled again.
 	var am gh.AutoMerge
-	if code := author.do("PUT", base+"/auto-merge", map[string]any{"enabled": true, "method": "squash"}, &am); code != 200 || !am.Enabled || am.Method != "SQUASH" || am.EnabledBy != "author" {
+	var shown PR
+	author.do("GET", base, nil, &shown)
+	if code := author.do("PUT", base+"/auto-merge", map[string]any{"enabled": true, "method": "squash", "expectedHeadSha": strings.Repeat("ab", 20)}, nil); code != 409 {
+		t.Fatalf("auto-merge for a head the caller didn't see: %d", code)
+	}
+	if code := author.do("PUT", base+"/auto-merge", map[string]any{"enabled": true, "method": "squash", "expectedHeadSha": shown.HeadSHA}, &am); code != 200 || !am.Enabled || am.Method != "SQUASH" || am.EnabledBy != "author" {
 		t.Fatalf("enable auto-merge: %d %+v", code, am)
 	}
 	author.do("GET", base+"/status", nil, &st)

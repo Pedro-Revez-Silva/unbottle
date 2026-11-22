@@ -557,9 +557,10 @@ func (s *Server) setAutoMerge(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	var in struct {
-		Enabled bool   `json:"enabled"`
-		Method  string `json:"method"`
-		Title   string `json:"title"`
+		Enabled         bool   `json:"enabled"`
+		Method          string `json:"method"`
+		Title           string `json:"title"`
+		ExpectedHeadSHA string `json:"expectedHeadSha"`
 	}
 	if err := decode(r, &in); err != nil {
 		return err
@@ -567,6 +568,9 @@ func (s *Server) setAutoMerge(w http.ResponseWriter, r *http.Request) error {
 	c := s.ghc(r.Context(), repo)
 	if c == nil || p.GitHubNumber == 0 {
 		return errf(400, "PR isn't on GitHub")
+	}
+	if in.Enabled && in.ExpectedHeadSHA != "" && in.ExpectedHeadSHA != p.HeadSHA {
+		return errReason(409, "head_changed", map[string]any{"expected": in.ExpectedHeadSHA, "actual": p.HeadSHA}, "the PR head moved to %.12s; review it before enabling auto-merge", p.HeadSHA)
 	}
 	if in.Enabled {
 		if in.Method == "" {

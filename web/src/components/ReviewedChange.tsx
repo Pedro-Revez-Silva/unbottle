@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { ApiError, api, type NativeMergeStatus, type PR, type PRChange } from "../lib/api";
 import { changesApi } from "../lib/changes";
 import { useRevisionBinding, type RevisionBinding } from "../lib/revisionBinding";
@@ -131,9 +131,31 @@ function landRefusal(e: Error, target: string) {
   return `${e.message}. ${untouched}`;
 }
 
-type LandProps = { pr: PR; change: PRChange; n: NativeMergeStatus; shown: string | null; onLanded: (sha: string) => void; onDone: () => void };
+export type StatusCheck = { error: Error | null; checking: boolean; check: () => void };
 
-export function LandPopover({ pr, change, n, shown, onLanded, onDone }: LandProps) {
+export function StatusBehind({ pr, status, revision, check }: { pr: PR; status: string; revision: RevisionBinding; check: StatusCheck }) {
+  if (!revision.ready || status === revision.bound) return null;
+  const pageBehind = !(pr.revisions ?? []).some((r) => r.headSha === status);
+  if (pageBehind)
+    return (
+      <p className="muted small status-behind">
+        The status is for {short(status)}, a newer revision than this page shows ({short(revision.bound!)}). Press Refresh at the top of the page to load it.
+      </p>
+    );
+  return (
+    <p className="muted small status-behind">
+      The status is for {short(status)}, an earlier revision than the one shown ({short(revision.bound!)}).
+      {check.error && ` It couldn't be refreshed: ${check.error.message}.`}{" "}
+      <button type="button" className="link" disabled={check.checking} onClick={check.check}>
+        {check.checking ? "Checking…" : "Check again"}
+      </button>
+    </p>
+  );
+}
+
+type LandProps = { pr: PR; change: PRChange; n: NativeMergeStatus; shown: string | null; notice: ReactNode; onLanded: (sha: string) => void; onDone: () => void };
+
+export function LandPopover({ pr, change, n, shown, notice, onLanded, onDone }: LandProps) {
   const pop = useRef<HTMLDivElement>(null);
   useKeepOnScreen(pop);
   const refresh = useRefreshReview(pr);
@@ -167,7 +189,7 @@ export function LandPopover({ pr, change, n, shown, onLanded, onDone }: LandProp
               Lands {short(revision.bound!)}, the revision shown, through the change queue: one commit on {change.target}'s tip.
             </>
           ) : (
-            `Land is available once the diff of ${short(revision.latest)} is on screen.`
+            `Land is available once every changed line of ${short(revision.latest)} is on screen.`
           )}
         </span>
         <button className="primary" disabled={!n.canMerge || !statusAgrees || land.isPending} onClick={() => land.mutate()}>
@@ -175,6 +197,7 @@ export function LandPopover({ pr, change, n, shown, onLanded, onDone }: LandProp
         </button>
       </div>
       {revision.moved && <RevisionMoved what="This confirmation" binding={revision} onConfirm={() => (land.reset(), revision.rebind())} />}
+      {notice}
       {revision.ready && n.headSha !== revision.bound && (
         <p className="muted small">
           The status is for {short(n.headSha)}, not the revision shown.{" "}

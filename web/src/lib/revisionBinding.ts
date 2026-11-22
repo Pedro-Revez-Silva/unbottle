@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 
+export type ContentProblem = { message: string; retry: () => void; retrying: boolean };
+export type ShownContent = { revision: string | null; head: string | null; problem: ContentProblem | null; wantLines: (want: boolean) => void };
+
 type Binding = { openedAt: string; bound: string | null };
 
 const begin = (latest: string, shown: string | null): Binding => ({ openedAt: latest, bound: shown === latest ? shown : null });

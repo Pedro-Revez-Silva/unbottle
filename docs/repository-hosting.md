@@ -206,6 +206,21 @@ its base and head branches. Other authorized members review through the same
 discussion and diff UI. Native merge supports merge commits, squash and
 fast-forward when applicable; rebase merge is not supported.
 
+The review page offers a verdict, a merge or a land only once every changed
+line of the range on screen has loaded (lines still load lazily for reading;
+opening one of those dialogs loads the rest). If a batch of lines or the
+walkthrough fails to load, the page says so and offers Retry, and a verdict draft
+is kept. Each of those requests names the head on screen, so a push meanwhile is
+refused rather than acted on; enabling auto-merge takes the same
+`expectedHeadSha`. The revision on screen is the one whose every hunk, or every
+file without text hunks, the walkthrough places; the checks pill and inline
+findings are shown only for it. When a writer's first status read fails, the
+review bar says merging or landing waits for it and offers Check again. When the
+merge dialog's status is for an earlier revision than the one shown, its Check
+again reads the status again; when it is for a newer revision than the page
+shows, the dialog says so and points at the page's Refresh. These controls read
+only the status.
+
 The merge dialog identifies its head and base. The server rechecks permissions,
 current refs and target protection before moving the base. A changed head or
 expected base requires a refresh. Approvals name the exact head they reviewed;
