@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -264,19 +263,12 @@ func landBlocker(rules []protection, target string) (string, *protection) {
 	return "", nil
 }
 
-func (s *Server) changeOverlaps(ctx context.Context, q execer, repo Repo, ch changeRow, extra []string) ([]changeOverlap, bool, error) {
-	if extra == nil {
-		extra = []string{}
-	}
-	extraJSON, err := json.Marshal(extra)
-	if err != nil {
-		return nil, false, err
-	}
-	rows, err := q.QueryContext(ctx, `WITH mine(path) AS (SELECT path FROM change_paths WHERE change_id=? UNION SELECT value FROM json_each(?))
-		SELECT o.change_id, o.path, c.title, c.owner_id, COALESCE(u.login, ''), COALESCE(u.name, '')
-		FROM mine JOIN change_paths o ON o.repo_id=? AND o.target=? AND o.path=mine.path AND o.change_id<>?
+func (s *Server) changeOverlaps(ctx context.Context, q execer, repo Repo, ch changeRow) ([]changeOverlap, bool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT o.change_id, o.path, c.title, c.owner_id, COALESCE(u.login, ''), COALESCE(u.name, '')
+		FROM change_paths mine JOIN change_paths o ON o.repo_id=? AND o.target=? AND o.path=mine.path AND o.change_id<>mine.change_id
 		JOIN changes c ON c.id=o.change_id LEFT JOIN users u ON u.id=c.owner_id
-		ORDER BY o.change_id, o.path LIMIT ?`, ch.ID, string(extraJSON), repo.ID, ch.Target, ch.ID, changeMaxOverlapRows+1)
+		WHERE mine.change_id=?
+		ORDER BY o.change_id, o.path LIMIT ?`, repo.ID, ch.Target, ch.ID, changeMaxOverlapRows+1)
 	if err != nil {
 		return nil, false, err
 	}
@@ -319,7 +311,7 @@ func (s *Server) changeOverlaps(ctx context.Context, q execer, repo Repo, ch cha
 	return out, truncated, nil
 }
 
-func (s *Server) computeStatus(ctx context.Context, st *changes.Store, repo Repo, ch changeRow, extra []string) (*changeStatus, error) {
+func (s *Server) mergeStatus(ctx context.Context, st *changes.Store, repo Repo, ch changeRow) (*changeStatus, error) {
 	out := &changeStatus{Conflicts: []string{}, Overlaps: []changeOverlap{}, Blockers: []string{}}
 	tip, err := st.Tip(ctx, ch.Target)
 	switch {
@@ -329,25 +321,33 @@ func (s *Server) computeStatus(ctx context.Context, st *changes.Store, repo Repo
 		return nil, err
 	default:
 		out.Tip, out.TargetExists, out.UpToDate = tip, true, tip == ch.Base
+		merged := ""
 		if out.UpToDate {
 			out.Mergeable = true
+			if merged, err = st.TreeOf(ctx, ch.Head); err != nil {
+				return nil, err
+			}
 		} else {
 			res, err := st.Merge(ctx, ch.Base, tip, ch.Head, changeMaxConflicts)
 			if err != nil {
 				return nil, err
 			}
-			out.Mergeable = res.Clean
+			out.Mergeable, merged = res.Clean, res.Tree
 			if res.Conflicts != nil {
 				out.Conflicts = res.Conflicts
 			}
 			out.ConflictsTruncated = res.Truncated
 		}
-		if !out.Mergeable {
-			out.Blockers = append(out.Blockers, "conflict")
+		tipTree, err := st.TreeOf(ctx, tip)
+		if err != nil {
+			return nil, err
 		}
-	}
-	if out.Overlaps, out.OverlapsTruncated, err = s.changeOverlaps(ctx, s.DB, repo, ch, extra); err != nil {
-		return nil, err
+		switch {
+		case !out.Mergeable:
+			out.Blockers = append(out.Blockers, "conflict")
+		case merged == tipTree:
+			out.Blockers = append(out.Blockers, "no_edits")
+		}
 	}
 	rules, err := loadProtections(ctx, s.DB, repo)
 	if err != nil {
@@ -356,19 +356,27 @@ func (s *Server) computeStatus(ctx context.Context, st *changes.Store, repo Repo
 	if b, _ := landBlocker(rules, ch.Target); b != "" {
 		out.Blockers = append(out.Blockers, b)
 	}
-	if ch.Head == ch.Base {
-		out.Blockers = append(out.Blockers, "no_edits")
-	}
 	out.Landable = len(out.Blockers) == 0
 	return out, nil
 }
 
-func (s *Server) changeWithStatus(ctx context.Context, st *changes.Store, c changeCtx, ch changeRow, extra []string) (changeOut, error) {
+func (s *Server) computeStatus(ctx context.Context, st *changes.Store, repo Repo, ch changeRow) (*changeStatus, error) {
+	out, err := s.mergeStatus(ctx, st, repo, ch)
+	if err != nil {
+		return nil, err
+	}
+	if out.Overlaps, out.OverlapsTruncated, err = s.changeOverlaps(ctx, s.DB, repo, ch); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Server) changeWithStatus(ctx context.Context, st *changes.Store, c changeCtx, ch changeRow) (changeOut, error) {
 	out := changeView(ctx, s.DB, c.repo, c.uid, ch)
 	if ch.State != "open" {
 		return out, nil
 	}
-	status, err := s.computeStatus(ctx, st, c.repo, ch, extra)
+	status, err := s.computeStatus(ctx, st, c.repo, ch)
 	if err != nil {
 		return out, err
 	}
@@ -462,8 +470,18 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request) error {
 		next = list[limit-1].ID
 	}
 	out := make([]changeOut, 0, len(list))
-	for _, ch := range list {
-		out = append(out, changeView(ctx, s.DB, c.repo, c.uid, ch))
+	if len(list) > 0 {
+		st, err := s.changeStore(ctx, c.eng, c.repo, false)
+		if err != nil {
+			return err
+		}
+		for _, ch := range list {
+			v, err := s.changeWithStatus(ctx, st, c, ch)
+			if err != nil {
+				return err
+			}
+			out = append(out, v)
+		}
 	}
 	return ok(w, map[string]any{"changes": out, "nextBefore": next})
 }
@@ -473,7 +491,7 @@ func (s *Server) getChange(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	out, err := s.changeWithStatus(r.Context(), st, c, ch, nil)
+	out, err := s.changeWithStatus(r.Context(), st, c, ch)
 	if err != nil {
 		return err
 	}
@@ -496,24 +514,36 @@ func (s *Server) changeRevision(ctx context.Context, st *changes.Store, ch chang
 	return "", errReason(400, "invalid_input", nil, "at must be head, base or target")
 }
 
-func (s *Server) changeTreeAt(r *http.Request) (*changes.Store, changeRow, string, string, error) {
-	_, st, ch, err := s.openChange(r, permRead)
+type changeRead struct {
+	st     *changes.Store
+	rev    string
+	tree   string
+	status *changeStatus
+}
+
+func (s *Server) changeTreeAt(r *http.Request) (changeRead, error) {
+	c, st, ch, err := s.openChange(r, permRead)
 	if err != nil {
-		return nil, ch, "", "", err
+		return changeRead{}, err
 	}
 	rev, err := s.changeRevision(r.Context(), st, ch, r.URL.Query().Get("at"))
 	if err != nil {
-		return nil, ch, "", "", err
+		return changeRead{}, err
 	}
 	tree, err := st.TreeOf(r.Context(), rev)
-	return st, ch, rev, tree, err
+	if err != nil {
+		return changeRead{}, err
+	}
+	v, err := s.changeWithStatus(r.Context(), st, c, ch)
+	return changeRead{st: st, rev: rev, tree: tree, status: v.Status}, err
 }
 
 func (s *Server) getChangeTree(w http.ResponseWriter, r *http.Request) error {
-	st, _, rev, tree, err := s.changeTreeAt(r)
+	cr, err := s.changeTreeAt(r)
 	if err != nil {
 		return err
 	}
+	st, rev, tree := cr.st, cr.rev, cr.tree
 	ctx, cancel := context.WithTimeout(r.Context(), browseTimeout)
 	defer cancel()
 	p, err := cleanPath(r.URL.Query().Get("path"))
@@ -548,7 +578,7 @@ func (s *Server) getChangeTree(w http.ResponseWriter, r *http.Request) error {
 	if truncated {
 		out = out[:maxTreeEntries]
 	}
-	return ok(w, map[string]any{"revision": rev, "path": p, "entries": out, "truncated": truncated})
+	return ok(w, map[string]any{"revision": rev, "path": p, "entries": out, "truncated": truncated, "status": cr.status})
 }
 
 type changeFileOut struct {
@@ -565,10 +595,11 @@ type changeFileOut struct {
 }
 
 func (s *Server) getChangeFiles(w http.ResponseWriter, r *http.Request) error {
-	st, _, rev, tree, err := s.changeTreeAt(r)
+	cr, err := s.changeTreeAt(r)
 	if err != nil {
 		return err
 	}
+	st, rev, tree := cr.st, cr.rev, cr.tree
 	ctx, cancel := context.WithTimeout(r.Context(), browseTimeout)
 	defer cancel()
 	paths := r.URL.Query()["path"]
@@ -589,7 +620,7 @@ func (s *Server) getChangeFiles(w http.ResponseWriter, r *http.Request) error {
 		}
 		files = append(files, f)
 	}
-	return ok(w, map[string]any{"revision": rev, "files": files})
+	return ok(w, map[string]any{"revision": rev, "files": files, "status": cr.status})
 }
 
 func (s *Server) readChangeFile(ctx context.Context, st *changes.Store, tree, p string, budget *int64) (changeFileOut, error) {
@@ -644,12 +675,16 @@ func (s *Server) readChangeFile(ctx context.Context, st *changes.Store, tree, p 
 }
 
 func (s *Server) getChangeChanged(w http.ResponseWriter, r *http.Request) error {
-	_, st, ch, err := s.openChange(r, permRead)
+	c, st, ch, err := s.openChange(r, permRead)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), browseTimeout)
 	defer cancel()
+	v, err := s.changeWithStatus(ctx, st, c, ch)
+	if err != nil {
+		return err
+	}
 	from, err := st.TreeOf(ctx, ch.Base)
 	if err != nil {
 		return err
@@ -662,7 +697,7 @@ func (s *Server) getChangeChanged(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
-	return ok(w, map[string]any{"base": ch.Base, "head": ch.Head, "paths": list, "truncated": truncated})
+	return ok(w, map[string]any{"base": ch.Base, "head": ch.Head, "paths": list, "truncated": truncated, "status": v.Status})
 }
 
 func (s *Server) changeRoutes(h func(string, func(http.ResponseWriter, *http.Request) error)) {

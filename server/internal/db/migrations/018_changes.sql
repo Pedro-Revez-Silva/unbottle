@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS changes (
   head          TEXT NOT NULL,
   saves         INTEGER NOT NULL DEFAULT 0,
   landing       TEXT NOT NULL DEFAULT '',
+  landing_by    INTEGER NOT NULL DEFAULT 0,
   landed_commit TEXT NOT NULL DEFAULT '',
   created_at    TEXT NOT NULL,
   updated_at    TEXT NOT NULL,
@@ -44,3 +45,9 @@ CREATE TABLE IF NOT EXISTS change_idempotency (
   created_at   TEXT NOT NULL,
   PRIMARY KEY (repo_id, user_id, key)
 );
+
+CREATE TABLE IF NOT EXISTS change_refreshes (
+  repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+  target  TEXT NOT NULL,
+  PRIMARY KEY (repo_id, target)
+) WITHOUT ROWID;

@@ -55,8 +55,9 @@ long-lived `git cat-file` processes; status and sync use a long-lived
 `git merge-tree --stdin`; landing moves the branch through a long-lived
 `git update-ref --stdin`. No Git process is forked per save.
 
-**Status** is computed on every answer that returns an open change (create, get,
-save, sync), never stored, so it reflects the target as it is now:
+**Status** is computed on every answer about an open change (create, get, list,
+save, sync, directory, files, changed paths), never stored, so it reflects the
+target as it is now:
 
 - `mergeable`: whether a three-way merge of `base`, the target's tip and `head`
   is clean; `conflicts` lists the conflicting paths when not (at most 500,
@@ -67,10 +68,12 @@ save, sync), never stored, so it reflects the target as it is now:
   Touched paths are every path a save operation or sync resolution named; they
   are indexed per change and dropped when the change lands or is abandoned.
   Pairs of changes are never merged against each other.
+  The overlaps on a save's answer are read in the same transaction that records
+  its paths, so of two concurrent saves of one path the later one names the
+  other.
 - `landable` and `blockers`: `conflict`, `protected_branch`,
-  `target_not_found` or `no_edits` (the head is still the base).
-
-`GET` lists of changes carry no status; get a change for it.
+  `target_not_found` or `no_edits` (merging the change onto the tip would not
+  change the tip's content, exactly when a land would answer `no_edits`).
 
 ## Access
 
@@ -98,18 +101,20 @@ guaranteed against power loss or an operating-system crash: the last
 transactions and unsynced object files can be lost. The stricter alternative,
 SQLite at `synchronous=FULL`, measured about 160 small transactions per second
 on the development machine against 4,000 to 7,000 with the normal settings (and
-fsync of every object file would add to that), so it is not offered. The changes store lives under the
-data directory and must be backed up with the database, like the repositories
-it borrows from.
+fsync of every object file would add to that), so it is not offered. The changes
+store lives under the data directory and must be backed up with the database,
+like the repositories it borrows from.
 
 ## What landing guarantees
 
 Lands are processed by one serial queue per repository and target branch; a
 client never retries. For each queued land the server:
 
-1. checks again that the change is open and its head is the expected one, and
-   that no protection rule matching the target requires a pull request or
-   approvals (`409 protected_branch`: changes can't be reviewed yet);
+1. authenticates the caller again and checks they still have write access
+   (a caller who lost it while waiting gets the usual `404`/`403` and no detail),
+   that the change is open with the expected head, and that no protection rule
+   matching the target requires a pull request or approvals
+   (`409 protected_branch`: changes can't be reviewed yet);
 2. merges `base`, the tip and `head` (`409 conflict` with the paths, leaving the
    change open and the branch untouched; `409 no_edits` when the result equals
    the tip);
@@ -121,23 +126,33 @@ client never retries. For each queued land the server:
    before parents, and checks the store has each of them before anything moves.
    A copy that fails halfway leaves only unreferenced objects; the branch does
    not move and a later land succeeds;
-5. records a landing intent on the change, then, under the repository's ref
-   lock and inside one transaction that re-checks the caller's grant and the
-   protection, moves the branch by compare-and-swap from the tip and marks the
-   change `landed` with its commit. The lock is held only for that.
+5. records a landing intent on the change (its commit and who landed it), then,
+   under the repository's ref lock and inside one transaction that re-checks the
+   caller's grant and the protection, moves the branch by compare-and-swap from
+   the tip and marks the change `landed` with its commit. The lock is held only
+   for that.
 
 A push or merge that moves the branch meanwhile makes the queue redo that one
-land against the new tip, at most 5 times (`409 target_moving` after). If the
-process stops after the branch moved but before the change was recorded, the
-intent is resolved on the next start (or the next land of that change): landed
-when the branch contains the commit, cleared otherwise.
+land against the new tip, at most 5 times (`409 target_moving` after). While an
+intent is recorded the change's head can't move: saves and syncs answer
+`409 landing`. If the process stops, or recording fails, after the branch moved,
+the intent is settled on the next start or the next land of that change: landed
+when the branch contains the commit (audited as `change.landed` and
+`repo.refs_updated` with `"recovered": true`, in the repository's workspace),
+cleared otherwise.
 
-Landing does not refresh open pull requests while holding the ref lock. Lands
-schedule one coalesced background refresh per branch: while one runs, any number
-of further lands cause exactly one more. Pushes and PR merges keep refreshing as
-before. Each land and each state change (create, land, abandon) publishes one
-`changes` event to the workspace's live stream, with no repository or change
-detail; saves publish nothing.
+Landing does not refresh open pull requests while holding the land's lock. The
+transaction that records a land also records that the branch's pull requests
+need a refresh; a background worker refreshes them, one pull request at a time
+under the repository's ref lock so a push's own refresh can't be overwritten by
+an older one, and clears the record when every refresh succeeded. While one
+refresh runs, any number of further lands cause exactly one more; a record left
+by a crash or a failed refresh is picked up on the next start or the next land
+of that branch. Pushes and PR merges keep refreshing as before.
+
+Each land and each state change (create, land, abandon) publishes one `changes`
+event, without repository or change detail, to the live streams of users who can
+read the repository; saves publish nothing.
 
 Audit events: `change.created`, `change.synced`, `change.landed` (plus
 `repo.refs_updated` with `source: change`, like every other ref write) and
@@ -149,12 +164,12 @@ Audit events: `change.created`, `change.synced`, `change.landed` (plus
 |---|---|
 | file content per put | 8 MiB |
 | operations per save or sync | 1000 |
-| request body | 32 MiB (read with a limit; larger answers `413 too_large` while reading) |
+| request body | 32 MiB, one JSON object (read with a limit; larger answers `413 too_large` while reading); `/mcp` requests 33 MiB |
 | path | 4096 bytes, segments 255 bytes |
 | files per read request | 100, 1 MiB each, 8 MiB together |
 | directory listing | 5000 entries |
 | changed-paths listing | 5000 entries |
-| conflicts reported | 500 |
+| conflicts reported | 500 in a status or land answer; a sync resolves up to 1000 |
 | overlaps reported | 50 changes, 20 paths each |
 | title / description / save message | 200 / 10000 / 2000 bytes |
 | lands waiting per branch | 10000 (`503 busy` beyond) |
@@ -171,8 +186,13 @@ byte. `GET /api/changes` returns the limits.
 
 ## REST
 
-Under `/api/repos/{repo}/changes`, with an API token or a session. Errors carry
-`error` and a machine-readable `reason`.
+Under `/api/repos/{repo}/changes`, with an API token or a session. Access is
+checked before a request body is read. Errors carry `error`, a machine-readable
+`reason` and the fields named below, for example:
+
+```json
+{"error": "the change's head moved; expected 9f1c…, now 4b0e…", "reason": "stale_head", "currentHead": "4b0e…"}
+```
 
 **Create** `POST /api/repos/notes/changes`
 
@@ -209,7 +229,9 @@ Under `/api/repos/{repo}/changes`, with an API token or a session. Errors carry
  "previousHead": "9f1c…", "replayed": false}
 ```
 
-A head other than `expectedHead` answers `409 stale_head` with `currentHead`.
+A head other than `expectedHead` answers `409 stale_head` with `currentHead`;
+a change being landed answers `409 landing`; a closed one `409 change_closed`
+with `state`; someone else's `403 not_owner`.
 The same `idempotencyKey` (per repository and caller) with the same body returns
 the first answer with `"replayed": true`; with a different body it answers
 `409 idempotency_mismatch`. A refused batch changes nothing. Edit errors:
@@ -223,11 +245,27 @@ the first answer with `"replayed": true`; with a different body it answers
  "resolutions": [{"op": "put", "path": "README.md", "content": "# merged\n"}]}
 ```
 
-`201` with `"synced": true` and the new head and base; `200` with
-`"synced": false` when the base already is the tip. A conflicting merge without
-a resolution for every conflicting path answers `409 conflict` with `conflicts`
-and `unresolved` and changes nothing. A resolution for a path that doesn't
-conflict is refused (`400`).
+`201`:
+
+```json
+{"change": {"id": "ch_3k…", "base": "77aa…", "head": "e01f…", "status": {"upToDate": true, "mergeable": true, "…": "…"}, "…": "…"},
+ "previousHead": "4b0e…", "synced": true, "replayed": false}
+```
+
+When the base already is the tip the answer is `200` with `"synced": false` and
+nothing changes; it is remembered under its key like any other answer. A
+conflicting merge without a resolution for every conflicting path answers:
+
+```json
+{"error": "2 path(s) conflict with main and 1 have no resolution", "reason": "conflict",
+ "conflicts": ["README.md", "src/app.go"], "unresolved": ["src/app.go"]}
+```
+
+and changes nothing. Resolutions must cover every conflicting path and may also
+name other paths, which a file/directory conflict needs: Git reports the file
+moved aside (for example `collision~3fa1…`), and the resolution deletes it and the
+directory's files and puts the file back. More than 1000 conflicting paths
+answer `409 conflict` with `"conflictsTruncated": true`.
 
 **Land** `POST /api/repos/notes/changes/{id}/land` `{"expectedHead": "4b0e…"}`
 
@@ -240,20 +278,32 @@ Landing a change that already landed at that head returns the same with
 abandoned change. Repeating it answers the same; a landed change answers
 `409 change_closed`, one being landed `409 landing`.
 
-**Get** `GET /api/repos/notes/changes/{id}`: the change with its status.
+**Get** `GET /api/repos/notes/changes/{id}`: the change with its status, as in
+the create answer, for example after the target moved onto it:
+
+```json
+{"id": "ch_3k…", "state": "open", "base": "9f1c…", "head": "4b0e…", "…": "…",
+ "status": {"tip": "77aa…", "targetExists": true, "upToDate": false, "mergeable": false, "conflicts": ["README.md"],
+            "conflictsTruncated": false, "overlaps": [], "overlapsTruncated": false, "landable": false, "blockers": ["conflict"]}}
+```
+
+Landed and abandoned changes carry no `status`.
 
 **List** `GET /api/repos/notes/changes?state=open&target=main&owner=me&limit=50&before=<id>`:
-`{"changes": [...], "nextBefore": "ch_…"}`, newest first, without status. `state`
-is `open` (default), `landed`, `abandoned` or `all`; `limit` 1 to 200.
+`{"changes": [{"id": "ch_3k…", "state": "open", "status": {…}, "…": "…"}], "nextBefore": "ch_…"}`,
+newest first, each open change with its status. `state` is `open` (default),
+`landed`, `abandoned` or `all`; `limit` 1 to 200; `nextBefore` is `null` on the
+last page.
 
 **Directory** `GET /api/repos/notes/changes/{id}/tree?path=src&at=head`:
-`{"revision": "4b0e…", "path": "src", "entries": [{"name": "app.go", "path": "src/app.go", "type": "blob", "mode": "100644", "oid": "…"}], "truncated": false}`.
-`at` is `head` (default), `base` or `target` (the target's tip now).
+`{"revision": "4b0e…", "path": "src", "entries": [{"name": "app.go", "path": "src/app.go", "type": "blob", "mode": "100644", "oid": "…"}], "truncated": false, "status": {…}}`.
+`at` is `head` (default), `base` or `target` (the target's tip now). Errors:
+`path_not_found`, `not_a_tree`, `target_not_found`.
 
 **Files** `GET /api/repos/notes/changes/{id}/files?path=README.md&path=bin/logo.png&at=head`:
 
 ```json
-{"revision": "4b0e…", "files": [
+{"revision": "4b0e…", "status": {…}, "files": [
   {"path": "README.md", "kind": "text", "mode": "100644", "oid": "…", "size": 9, "text": "# notes\n", "truncated": false},
   {"path": "bin/logo.png", "kind": "binary", "mode": "100644", "oid": "…", "size": 120, "contentBase64": "iVBOR…", "truncated": false},
   {"path": "missing.txt", "truncated": false, "error": "path_not_found"}]}
@@ -263,28 +313,70 @@ Symlinks return `target`, submodules only their metadata, and files over 1 MiB
 (or beyond the 8 MiB budget) return metadata with `"truncated": true`.
 
 **Changed paths** `GET /api/repos/notes/changes/{id}/changed`:
-`{"base": "9f1c…", "head": "4b0e…", "paths": [{"path": "docs/notes.md", "status": "added", "newMode": "100644", "newOid": "…"}], "truncated": false}`,
-with `status` `added`, `modified` or `deleted`.
+`{"base": "9f1c…", "head": "4b0e…", "paths": [{"path": "docs/notes.md", "status": "added", "newMode": "100644", "newOid": "…"}], "truncated": false, "status": {…}}`,
+with each path's `status` `added`, `modified` or `deleted`.
 
 **Capabilities** `GET /api/changes`: `{"enabled": true, "limits": {…}}`.
 
 ## MCP tools
 
-The `/mcp` endpoint has one tool per operation, each running the REST handler
-with the caller's identity, so access, limits and errors are identical:
-`create_change`, `get_change`, `list_changes`, `list_change_tree`,
-`read_change_files`, `list_changed_paths`, `save_change`, `sync_change`,
-`land_change` and `abandon_change`. Arguments use the REST field names, plus
-`repo` and `change`; `read_change_files` takes `paths` as a list. For example:
+The `/mcp` endpoint has one tool per operation. Each runs the REST handler with
+the caller's identity, so access, limits and answers are identical: a tool's
+result is the REST answer's JSON, and a refusal is an error result whose text is
+the REST error body (`error`, `reason`, `status` and the same extra fields, such
+as `conflicts`, `unresolved` or `currentHead`). A retry with the same
+idempotency key replays across REST and MCP.
+
+| tool | arguments | answer |
+|---|---|---|
+| `create_change` | `repo`, `title`, `target`?, `description`? | the change with its status |
+| `get_change` | `repo`, `change` | the change with its status |
+| `list_changes` | `repo`, `state`?, `target`?, `mine`? (REST `owner=me`), `limit`?, `before`? | `{"changes": [...], "nextBefore": …}` |
+| `list_change_tree` | `repo`, `change`, `path`?, `at`? | the directory answer |
+| `read_change_files` | `repo`, `change`, `paths` (list), `at`? | the files answer |
+| `list_changed_paths` | `repo`, `change` | the changed-paths answer |
+| `save_change` | `repo`, `change`, `expectedHead`, `idempotencyKey`, `operations`, `message`? | the save answer |
+| `sync_change` | `repo`, `change`, `expectedHead`, `idempotencyKey`, `resolutions`? | the sync answer |
+| `land_change` | `repo`, `change`, `expectedHead` | the land answer |
+| `abandon_change` | `repo`, `change` | the abandoned change |
+
+For example:
 
 ```json
-{"name": "save_change", "arguments": {"repo": "notes", "change": "ch_3k…", "expectedHead": "9f1c…",
- "idempotencyKey": "agent-7-save-1", "operations": [{"op": "put", "path": "docs/notes.md", "content": "hello\n"}]}}
+{"name": "read_change_files", "arguments": {"repo": "notes", "change": "ch_3k…", "paths": ["README.md"], "at": "target"}}
 ```
 
-returns the same JSON as the REST save. A typical agent loop: `create_change`,
-`read_change_files`, `save_change` repeatedly (watching `status`),
-`sync_change` when the status says it no longer merges, then `land_change`.
+```json
+{"revision": "77aa…", "files": [{"path": "README.md", "kind": "text", "mode": "100644", "oid": "…", "size": 9, "text": "# carol\n", "truncated": false}], "status": {…}}
+```
+
+```json
+{"name": "sync_change", "arguments": {"repo": "notes", "change": "ch_3k…", "expectedHead": "4b0e…", "idempotencyKey": "agent-7-sync-2",
+ "resolutions": [{"op": "put", "path": "README.md", "content": "# both\n"}]}}
+```
+
+```json
+{"change": {"id": "ch_3k…", "head": "e01f…", "base": "77aa…", "status": {"mergeable": true, "…": "…"}, "…": "…"}, "previousHead": "4b0e…", "synced": true, "replayed": false}
+```
+
+```json
+{"name": "land_change", "arguments": {"repo": "notes", "change": "ch_3k…", "expectedHead": "e01f…"}}
+```
+
+```json
+{"change": {"id": "ch_3k…", "state": "landed", "landedCommit": "c7d2…", "…": "…"}, "commit": "c7d2…", "replayed": false}
+```
+
+and a refused one, as an error result:
+
+```json
+{"error": "1 path(s) conflict with main; sync the change first", "reason": "conflict", "status": 409,
+ "conflicts": ["README.md"], "conflictsTruncated": false, "tip": "77aa…"}
+```
+
+A typical agent loop: `create_change`, `read_change_files`, `save_change`
+repeatedly (watching `status`), `sync_change` when the status says it no longer
+merges, then `land_change`.
 
 ## Load measurements
 
@@ -360,6 +452,8 @@ Reading them:
 - No web UI.
 - No parallelism across lands of one branch: about 170 lands per second per
   branch on the machine above. Different branches have separate queues.
+- No timed retry of a failed pull-request refresh after a land: it is retried
+  on the next land of that branch or the next start.
 - No clean-up of old change objects: saves of abandoned and landed changes stay
   in the changes store. Do not prune the repository's own store either: change
   bases are borrowed from it.

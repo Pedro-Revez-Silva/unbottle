@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +18,7 @@ type changeRepoArgs struct {
 	Target string `json:"target,omitempty" jsonschema:"only changes targeting this branch"`
 	Mine   bool   `json:"mine,omitempty" jsonschema:"only your own changes"`
 	Before string `json:"before,omitempty" jsonschema:"nextBefore from the previous page"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"changes per page, 1 to 200 (default 50)"`
 }
 
 type createChangeArgs struct {
@@ -103,6 +105,23 @@ func (s *Server) mcpChangeCall(ctx context.Context, method string, fn func(http.
 	return out, nil
 }
 
+func changeToolResult(out any, err error) (*mcp.CallToolResult, any, error) {
+	var he *httpError
+	if err == nil || !errors.As(withReason(err), &he) || he.reason == "" {
+		return nil, out, err
+	}
+	body := map[string]any{}
+	for k, v := range he.extra {
+		body[k] = v
+	}
+	body["error"], body["reason"], body["status"] = he.msg, he.reason, he.code
+	b, merr := json.Marshal(body)
+	if merr != nil {
+		return nil, nil, err
+	}
+	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil, nil
+}
+
 func changeOps(in []changeOpArg) []labOp {
 	out := make([]labOp, 0, len(in))
 	for _, o := range in {
@@ -115,23 +134,24 @@ func (s *Server) addChangeMCPTools(srv *mcp.Server) {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_changes",
-		Description: "List changes of a repository hosted by Unbottle, newest first (no status; use get_change for it).",
+		Description: "List changes of a repository hosted by Unbottle, newest first, each open one with its status.",
 		Annotations: ro,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in changeRepoArgs) (*mcp.CallToolResult, any, error) {
 		q := url.Values{"state": {in.State}, "target": {in.Target}, "before": {in.Before}}
 		if in.Mine {
 			q.Set("owner", "me")
 		}
-		out, err := s.mcpChangeCall(ctx, http.MethodGet, s.listChanges, in.Repo, "", q, nil)
-		return nil, out, err
+		if in.Limit > 0 {
+			q.Set("limit", itoa(int64(in.Limit)))
+		}
+		return changeToolResult(s.mcpChangeCall(ctx, http.MethodGet, s.listChanges, in.Repo, "", q, nil))
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "create_change",
 		Description: "Start a change on a branch of a repository hosted by Unbottle. You edit it with save_change and read it with read_change_files, without a clone. " +
 			"The answer's head is the expectedHead of your first save.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createChangeArgs) (*mcp.CallToolResult, any, error) {
-		out, err := s.mcpChangeCall(ctx, http.MethodPost, s.createChange, in.Repo, "", nil, map[string]any{"target": in.Target, "title": in.Title, "description": in.Description})
-		return nil, out, err
+		return changeToolResult(s.mcpChangeCall(ctx, http.MethodPost, s.createChange, in.Repo, "", nil, map[string]any{"target": in.Target, "title": in.Title, "description": in.Description}))
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "get_change",
@@ -139,64 +159,56 @@ func (s *Server) addChangeMCPTools(srv *mcp.Server) {
 			"which other open changes touched the same paths, and whether it can land.",
 		Annotations: ro,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in changeArgs) (*mcp.CallToolResult, any, error) {
-		out, err := s.mcpChangeCall(ctx, http.MethodGet, s.getChange, in.Repo, in.Change, nil, nil)
-		return nil, out, err
+		return changeToolResult(s.mcpChangeCall(ctx, http.MethodGet, s.getChange, in.Repo, in.Change, nil, nil))
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_change_tree",
 		Description: "List a directory of a change at its head, at its base, or on the target branch now.",
 		Annotations: ro,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in changeTreeArgs) (*mcp.CallToolResult, any, error) {
-		out, err := s.mcpChangeCall(ctx, http.MethodGet, s.getChangeTree, in.Repo, in.Change, url.Values{"path": {in.Path}, "at": {in.At}}, nil)
-		return nil, out, err
+		return changeToolResult(s.mcpChangeCall(ctx, http.MethodGet, s.getChangeTree, in.Repo, in.Change, url.Values{"path": {in.Path}, "at": {in.At}}, nil))
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "read_change_files",
 		Description: "Read up to 100 files of a change in one call, at its head (default), its base or the target branch now. Text comes as text, binary as contentBase64, up to 1 MiB each and 8 MiB in all.",
 		Annotations: ro,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in changeFilesArgs) (*mcp.CallToolResult, any, error) {
-		out, err := s.mcpChangeCall(ctx, http.MethodGet, s.getChangeFiles, in.Repo, in.Change, url.Values{"path": in.Paths, "at": {in.At}}, nil)
-		return nil, out, err
+		return changeToolResult(s.mcpChangeCall(ctx, http.MethodGet, s.getChangeFiles, in.Repo, in.Change, url.Values{"path": in.Paths, "at": {in.At}}, nil))
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_changed_paths",
 		Description: "List the paths a change added, modified or deleted relative to its base.",
 		Annotations: ro,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in changeArgs) (*mcp.CallToolResult, any, error) {
-		out, err := s.mcpChangeCall(ctx, http.MethodGet, s.getChangeChanged, in.Repo, in.Change, nil, nil)
-		return nil, out, err
+		return changeToolResult(s.mcpChangeCall(ctx, http.MethodGet, s.getChangeChanged, in.Repo, in.Change, nil, nil))
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "save_change",
 		Description: "Save file operations to your change atomically (all or none). Pass the head you edited as expectedHead; a different head answers stale_head with currentHead. " +
 			"The answer carries the new head and the change's status (mergeable, conflicts, overlaps with other open changes). Deletes apply before puts, so a file can become a directory in one save.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in saveChangeArgs) (*mcp.CallToolResult, any, error) {
-		out, err := s.mcpChangeCall(ctx, http.MethodPost, s.saveChange, in.Repo, in.Change, nil,
-			changeSaveIn{ExpectedHead: in.ExpectedHead, IdempotencyKey: in.IdempotencyKey, Message: in.Message, Operations: changeOps(in.Operations)})
-		return nil, out, err
+		return changeToolResult(s.mcpChangeCall(ctx, http.MethodPost, s.saveChange, in.Repo, in.Change, nil,
+			changeSaveIn{ExpectedHead: in.ExpectedHead, IdempotencyKey: in.IdempotencyKey, Message: in.Message, Operations: changeOps(in.Operations)}))
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "sync_change",
 		Description: "Bring your change onto the target branch's current tip. A clean merge moves the base to the tip. A conflicting one answers the conflicting paths and changes nothing, " +
 			"unless resolutions give a put or delete for every conflicting path.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in syncChangeArgs) (*mcp.CallToolResult, any, error) {
-		out, err := s.mcpChangeCall(ctx, http.MethodPost, s.syncChange, in.Repo, in.Change, nil,
-			changeSyncIn{ExpectedHead: in.ExpectedHead, IdempotencyKey: in.IdempotencyKey, Resolutions: changeOps(in.Resolutions)})
-		return nil, out, err
+		return changeToolResult(s.mcpChangeCall(ctx, http.MethodPost, s.syncChange, in.Repo, in.Change, nil,
+			changeSyncIn{ExpectedHead: in.ExpectedHead, IdempotencyKey: in.IdempotencyKey, Resolutions: changeOps(in.Resolutions)}))
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "land_change",
 		Description: "Land a change on its target branch as one commit whose parent is the branch tip. Lands on a branch run one at a time on the server; you never retry. " +
 			"A conflict answers the paths and leaves the change open; sync it and land again.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in landChangeArgs) (*mcp.CallToolResult, any, error) {
-		out, err := s.mcpChangeCall(ctx, http.MethodPost, s.landChange, in.Repo, in.Change, nil, map[string]any{"expectedHead": in.ExpectedHead})
-		return nil, out, err
+		return changeToolResult(s.mcpChangeCall(ctx, http.MethodPost, s.landChange, in.Repo, in.Change, nil, map[string]any{"expectedHead": in.ExpectedHead}))
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "abandon_change",
 		Description: "Abandon a change you own (administrators can abandon anyone's). It stays readable and stops counting as an overlap.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in changeArgs) (*mcp.CallToolResult, any, error) {
-		out, err := s.mcpChangeCall(ctx, http.MethodPost, s.abandonChange, in.Repo, in.Change, nil, nil)
-		return nil, out, err
+		return changeToolResult(s.mcpChangeCall(ctx, http.MethodPost, s.abandonChange, in.Repo, in.Change, nil, nil))
 	})
 }

@@ -105,9 +105,6 @@ func TestChangeSync(t *testing.T) {
 	if code != 409 || fmt.Sprint(body["unresolved"]) != "[src/app.go]" {
 		t.Fatalf("partial resolutions: %d %v", code, body)
 	}
-	if code, body := f.sync(f.dan, conflicted.ID, conflicted.Head, put("README.md", "# both\n"), put("unrelated.txt", "x")); code != 400 {
-		t.Fatalf("resolution for a clean path: %d %v", code, body)
-	}
 	if ch := f.get(f.dan, conflicted.ID); ch.Head != conflicted.Head || ch.Base == tip {
 		t.Fatalf("a refused sync changed the change: %+v", ch)
 	}

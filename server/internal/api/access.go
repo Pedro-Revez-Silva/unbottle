@@ -508,24 +508,43 @@ func (s *Server) prVisibility(r *http.Request) func(int64) bool {
 			Scan(&repo.ID, &repo.TenantID, &repo.Authority, &repo.GitHubOwner); err != nil {
 			return false
 		}
-		if repo.TenantID != id.Tenant.ID {
-			return false
-		}
-		if s.Auth == nil || s.Auth.CurrentMode() == auth.ModeDev {
-			return true
-		}
-		if repo.Authority == "local" {
-			return s.localGrant(context.Background(), id, repo) >= permRead
-		}
-		if id.User.GitHubID == 0 {
-			return false
-		}
-		if e, ok := s.perms.get(permKey{id.Tenant.ID, id.User.ID, id.User.GitHubID, repo.ID}); ok {
-			return e.p >= permRead
-		}
-		p, at, ok := s.storedGrant(context.Background(), id, repo)
-		return ok && p >= permRead && s.accessGrace() > 0 && time.Since(at) < s.accessGrace()
+		return s.streamCanRead(id, repo)
 	}
+}
+
+func (s *Server) repoVisibility(r *http.Request) func(int64) bool {
+	id, ok := auth.FromContext(r.Context())
+	if !ok {
+		return func(int64) bool { return false }
+	}
+	return func(repoID int64) bool {
+		var repo Repo
+		if err := s.DB.QueryRow(`SELECT id, tenant_id, authority, github_owner FROM repos WHERE id=?`, repoID).
+			Scan(&repo.ID, &repo.TenantID, &repo.Authority, &repo.GitHubOwner); err != nil {
+			return false
+		}
+		return s.streamCanRead(id, repo)
+	}
+}
+
+func (s *Server) streamCanRead(id *auth.Identity, repo Repo) bool {
+	if repo.TenantID != id.Tenant.ID {
+		return false
+	}
+	if s.Auth == nil || s.Auth.CurrentMode() == auth.ModeDev {
+		return true
+	}
+	if repo.Authority == "local" {
+		return s.localGrant(context.Background(), id, repo) >= permRead
+	}
+	if id.User.GitHubID == 0 {
+		return false
+	}
+	if e, ok := s.perms.get(permKey{id.Tenant.ID, id.User.ID, id.User.GitHubID, repo.ID}); ok {
+		return e.p >= permRead
+	}
+	p, at, ok := s.storedGrant(context.Background(), id, repo)
+	return ok && p >= permRead && s.accessGrace() > 0 && time.Since(at) < s.accessGrace()
 }
 
 // onRevoked is called by auth when a user's access in a tenant ends.

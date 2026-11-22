@@ -94,6 +94,7 @@ func (s *Server) Routes() http.Handler {
 		return -1
 	}
 	s.Events.CanSee = s.prVisibility
+	s.Events.CanSeeRepo = s.repoVisibility
 	s.Events.Alive = s.streamAlive
 	s.initSync()
 	if s.Auth != nil {

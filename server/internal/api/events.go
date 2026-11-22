@@ -19,7 +19,8 @@ type Hub struct {
 	Tenant func(*http.Request) int64
 	// CanSee reports whether the subscriber may learn about a PR; events for PRs they can't
 	// read are dropped. It is evaluated per event, so revoked access stops events at once.
-	CanSee func(r *http.Request) func(prID int64) bool
+	CanSee     func(r *http.Request) func(prID int64) bool
+	CanSeeRepo func(r *http.Request) func(repoID int64) bool
 	// Alive re-authenticates a long-lived stream; when it fails the stream ends, so a
 	// revoked session or membership can't keep listening.
 	Alive func(*http.Request) bool
@@ -28,9 +29,10 @@ type Hub struct {
 }
 
 type sub struct {
-	user   string
-	tenant int64
-	see    func(int64) bool
+	user    string
+	tenant  int64
+	see     func(int64) bool
+	seeRepo func(int64) bool
 }
 
 func NewHub() *Hub { return &Hub{subs: map[chan []byte]*sub{}} }
@@ -39,6 +41,7 @@ type Event struct {
 	Type   string `json:"type"` // pr | comments | media | walkthrough | repos | sync
 	PR     int64  `json:"pr,omitempty"`
 	Tenant int64  `json:"-"` // for events without a PR: only this tenant's subscribers
+	Repo   int64  `json:"-"`
 }
 
 func (h *Hub) Publish(e Event) {
@@ -71,6 +74,9 @@ func (h *Hub) send(e Event, user string) {
 		if e.PR != 0 && sb.see != nil && !sb.see(e.PR) {
 			continue
 		}
+		if e.Repo != 0 && (sb.seeRepo == nil || !sb.seeRepo(e.Repo)) {
+			continue
+		}
 		select {
 		case ch <- b:
 		default: // slow client; it will catch up on the next refetch
@@ -97,6 +103,9 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.CanSee != nil {
 		sb.see = h.CanSee(r)
+	}
+	if h.CanSeeRepo != nil {
+		sb.seeRepo = h.CanSeeRepo(r)
 	}
 	h.mu.Lock()
 	h.subs[ch] = sb

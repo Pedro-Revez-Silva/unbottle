@@ -26,15 +26,21 @@ To comment on a line, call get_diff_hunks for line numbers, then add_comment wit
 
 propose_walkthrough never changes the author's walkthrough; it stores a proposal the PR author can preview, accept or dismiss in Unbottle.`
 
+const mcpMaxRequestBytes = changeMaxRequestBytes + 1<<20
+
 func (s *Server) mcpHandler() http.Handler {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "unbottle", Title: "Unbottle", Version: "0.1.0"}, &mcp.ServerOptions{Instructions: mcpInstructions})
 	s.addMCPTools(srv)
-	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
+	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
 		Stateless:    true,
 		JSONResponse: true,
 		// With sign-in every request carries a token, so a rebinding page gains nothing;
 		// in dev mode (no sign-in) keep the SDK's protection for loopback listeners.
 		DisableLocalhostProtection: s.Auth.Enabled(),
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, mcpMaxRequestBytes)
+		h.ServeHTTP(w, r)
 	})
 }
 

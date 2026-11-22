@@ -376,3 +376,20 @@ func (s *Store) MoveBranch(ctx context.Context, branch, newOID, oldOID string) e
 	}
 	return err
 }
+
+func (s *Store) FirstParent(ctx context.Context, commit string) (string, error) {
+	typ, data, err := s.ReadObject(ctx, commit, maxTreeBytes)
+	if err != nil {
+		return "", err
+	}
+	if typ != "commit" {
+		return "", fmt.Errorf("%w: %s is a %s, not a commit", ErrCorrupt, commit, typ)
+	}
+	header, _, _ := strings.Cut(string(data), "\n\n")
+	for _, line := range strings.Split(header, "\n") {
+		if p, ok := strings.CutPrefix(line, "parent "); ok && IsOID(p) {
+			return p, nil
+		}
+	}
+	return "", nil
+}

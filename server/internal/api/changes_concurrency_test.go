@@ -47,7 +47,20 @@ func (f *changeFixture) linearHistory(t *testing.T, from string) []string {
 	if merges := gitIn(t, main, "rev-list", "--merges", from+"..main"); merges != "" {
 		t.Fatalf("history has merges:\n%s", merges)
 	}
-	return strings.Split(gitIn(t, main, "rev-list", "--first-parent", from+"..main"), "\n")
+	lines := strings.Split(gitIn(t, main, "rev-list", "--parents", from+"..main"), "\n")
+	commits := make([]string, 0, len(lines))
+	for i, line := range lines {
+		f := strings.Fields(line)
+		want := from
+		if i+1 < len(lines) {
+			want = strings.Fields(lines[i+1])[0]
+		}
+		if len(f) != 2 || f[1] != want {
+			t.Fatalf("commit %s has parents %v, want only %s", f[0], f[1:], want)
+		}
+		commits = append(commits, f[0])
+	}
+	return commits
 }
 
 func TestChangeConcurrentAgents(t *testing.T) {

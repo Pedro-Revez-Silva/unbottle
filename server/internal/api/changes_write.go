@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -126,7 +127,7 @@ func (s *Server) personSignature(ctx context.Context, uid int64, when time.Time)
 }
 
 func (s *Server) publishChanges(repo Repo) {
-	s.Events.Publish(Event{Type: "changes", Tenant: repo.TenantID})
+	s.Events.Publish(Event{Type: "changes", Tenant: repo.TenantID, Repo: repo.ID})
 }
 
 func (s *Server) createChange(w http.ResponseWriter, r *http.Request) error {
@@ -139,7 +140,7 @@ func (s *Server) createChange(w http.ResponseWriter, r *http.Request) error {
 		Title       string `json:"title"`
 		Description string `json:"description"`
 	}
-	if err := labDecode(w, r, 64<<10, &in); err != nil {
+	if err := changeDecode(w, r, 64<<10, &in); err != nil {
 		return err
 	}
 	if err := checkTitle(in.Title, in.Description); err != nil {
@@ -192,7 +193,7 @@ func (s *Server) createChange(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	out, err := s.changeWithStatus(ctx, st, c, ch, nil)
+	out, err := s.changeWithStatus(ctx, st, c, ch)
 	if err != nil {
 		return err
 	}
@@ -224,7 +225,37 @@ type ownerWrite struct {
 	body                 any
 }
 
-func (s *Server) beginOwnerWrite(w http.ResponseWriter, r *http.Request, wr ownerWrite) (changeCtx, *changes.Store, changeRow, string, bool, error) {
+func changeDecode(w http.ResponseWriter, r *http.Request, n int64, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, n))
+	dec.DisallowUnknownFields()
+	tooLarge := func(err error) bool {
+		var mb *http.MaxBytesError
+		return errors.As(err, &mb)
+	}
+	if err := dec.Decode(v); err != nil {
+		switch {
+		case tooLarge(err):
+			return errReason(413, "too_large", map[string]any{"limit": n}, "the request is larger than %d bytes", n)
+		case errors.Is(err, io.EOF):
+			return errReason(400, "invalid_input", nil, "a JSON body is required")
+		}
+		return errReason(400, "invalid_input", nil, "invalid JSON: %v", err)
+	}
+	var extra json.RawMessage
+	switch err := dec.Decode(&extra); {
+	case errors.Is(err, io.EOF):
+		return nil
+	case tooLarge(err):
+		return errReason(413, "too_large", map[string]any{"limit": n}, "the request is larger than %d bytes", n)
+	}
+	return errReason(400, "invalid_input", nil, "the body must be a single JSON object")
+}
+
+func errLanding(ch changeRow) error {
+	return errReason(409, "landing", nil, "change %s is being landed; land it again to settle an interrupted land, or wait", ch.ID)
+}
+
+func (s *Server) beginOwnerWrite(w http.ResponseWriter, r *http.Request, decode func() (ownerWrite, error)) (changeCtx, *changes.Store, changeRow, string, bool, error) {
 	c, st, ch, err := s.openChange(r, permWrite)
 	if err != nil {
 		return c, st, ch, "", false, err
@@ -232,23 +263,37 @@ func (s *Server) beginOwnerWrite(w http.ResponseWriter, r *http.Request, wr owne
 	if ch.Owner != c.uid {
 		return c, st, ch, "", false, errNotOwner(ch)
 	}
+	wr, err := decode()
+	if err != nil {
+		return c, st, ch, "", false, err
+	}
 	if !validIdemKey(wr.key) {
 		return c, st, ch, "", false, errReason(400, "invalid_input", nil, "idempotencyKey is required: 1-%d of A-Z a-z 0-9 . _ : -", labMaxIdempotencyKB)
 	}
 	hash := labRequestHash(wr.route, ch.ID, wr.body)
-	if ch.State == "open" && ch.Head == wr.expected {
+	if ch.State == "open" && ch.Head == wr.expected && ch.Landing == "" {
 		return c, st, ch, hash, false, nil
 	}
-	rp, err := s.changeIdempotent(r.Context(), s.DB, c.repo, c.uid, wr.key, hash)
+	return c, st, ch, hash, true, s.ownerWriteRefused(r.Context(), w, c, ch, wr.key, hash, wr.expected)
+}
+
+func (s *Server) ownerWriteRefused(ctx context.Context, w http.ResponseWriter, c changeCtx, ch changeRow, key, hash, expected string) error {
+	rp, err := s.changeIdempotent(ctx, s.DB, c.repo, c.uid, key, hash)
 	switch {
 	case err != nil:
-		return c, st, ch, hash, false, err
+		return err
 	case rp != nil:
-		return c, st, ch, hash, true, writeReplay(w, rp)
+		return writeReplay(w, rp)
+	case ch.Owner != c.uid:
+		return errNotOwner(ch)
 	case ch.State != "open":
-		return c, st, ch, hash, false, errChangeClosed(ch)
+		return errChangeClosed(ch)
+	case ch.Head != expected:
+		return errStaleHead(ch, expected)
+	case ch.Landing != "":
+		return errLanding(ch)
 	}
-	return c, st, ch, hash, false, errStaleHead(ch, wr.expected)
+	return errStaleHead(ch, expected)
 }
 
 type headMove struct {
@@ -262,23 +307,11 @@ type headMove struct {
 }
 
 func (s *Server) headMoveRefused(ctx context.Context, w http.ResponseWriter, c changeCtx, id string, mv headMove) error {
-	rp, err := s.changeIdempotent(ctx, s.DB, c.repo, c.uid, mv.key, mv.hash)
+	cur, err := loadChange(ctx, s.DB, c.repo, id)
 	if err != nil {
 		return err
 	}
-	if rp != nil {
-		return writeReplay(w, rp)
-	}
-	cur, err := loadChange(ctx, s.DB, c.repo, id)
-	switch {
-	case err != nil:
-		return err
-	case cur.Owner != c.uid:
-		return errNotOwner(cur)
-	case cur.State != "open":
-		return errChangeClosed(cur)
-	}
-	return errStaleHead(cur, mv.expected)
+	return s.ownerWriteRefused(ctx, w, c, cur, mv.key, mv.hash, mv.expected)
 }
 
 func (s *Server) commitHeadMove(ctx context.Context, w http.ResponseWriter, c changeCtx, ch changeRow, mv headMove) error {
@@ -287,10 +320,6 @@ func (s *Server) commitHeadMove(ctx context.Context, w http.ResponseWriter, c ch
 	next.Head, next.Base, next.Saves, next.UpdatedAt = mv.newHead, mv.newBase, ch.Saves+1, now
 	out := changeWriteOut{Change: changeView(ctx, s.DB, c.repo, c.uid, next), PreviousHead: mv.expected, Synced: mv.synced}
 	out.Change.Status = mv.status
-	remembered, err := json.Marshal(out)
-	if err != nil {
-		return err
-	}
 	touched, err := json.Marshal(mv.touched)
 	if err != nil {
 		return err
@@ -303,7 +332,7 @@ func (s *Server) commitHeadMove(ctx context.Context, w http.ResponseWriter, c ch
 	if _, err := s.stillWriter(ctx, tx, c.repo, permWrite); err != nil {
 		return withReason(err)
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE changes SET head=?, base=?, saves=saves+1, updated_at=? WHERE id=? AND repo_id=? AND head=? AND state='open' AND owner_id=?`,
+	res, err := tx.ExecContext(ctx, `UPDATE changes SET head=?, base=?, saves=saves+1, updated_at=? WHERE id=? AND repo_id=? AND head=? AND state='open' AND owner_id=? AND landing=''`,
 		mv.newHead, mv.newBase, now, ch.ID, c.repo.ID, mv.expected, c.uid)
 	if err != nil {
 		return err
@@ -316,11 +345,15 @@ func (s *Server) commitHeadMove(ctx context.Context, w http.ResponseWriter, c ch
 		ch.ID, ch.RepoID, ch.Target, string(touched)); err != nil {
 		return err
 	}
+	if out.Change.Status != nil {
+		if out.Change.Status.Overlaps, out.Change.Status.OverlapsTruncated, err = s.changeOverlaps(ctx, tx, c.repo, next); err != nil {
+			return err
+		}
+	}
 	if mv.audit != "" {
 		s.auditTx(ctx, tx, mv.audit, changeAuditTarget(c.repo), mv.auditDetail)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO change_idempotency(repo_id, user_id, key, request_hash, status, response, created_at) VALUES(?,?,?,?,?,?,?)`,
-		c.repo.ID, c.uid, mv.key, mv.hash, http.StatusCreated, string(remembered), now); err != nil {
+	if err := s.rememberWrite(ctx, tx, c, mv.key, mv.hash, http.StatusCreated, out); err != nil {
 		tx.Rollback()
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return s.headMoveRefused(ctx, w, c, ch.ID, mv)
@@ -336,16 +369,31 @@ func (s *Server) commitHeadMove(ctx context.Context, w http.ResponseWriter, c ch
 	return writeJSON(w, http.StatusCreated, out)
 }
 
-func (s *Server) saveChange(w http.ResponseWriter, r *http.Request) error {
-	var in changeSaveIn
-	if err := labDecode(w, r, changeMaxRequestBytes, &in); err != nil {
+func (s *Server) rememberWrite(ctx context.Context, tx *sql.Tx, c changeCtx, key, hash string, status int, out any) error {
+	b, err := json.Marshal(out)
+	if err != nil {
 		return err
 	}
-	if len(in.Message) > labMaxMessage {
-		return errReason(400, "invalid_input", nil, "message is at most %d bytes", labMaxMessage)
-	}
-	c, st, ch, hash, replayed, err := s.beginOwnerWrite(w, r, ownerWrite{route: "change.save", key: in.IdempotencyKey, expected: in.ExpectedHead, body: in})
-	if err != nil || replayed {
+	_, err = tx.ExecContext(ctx, `INSERT INTO change_idempotency(repo_id, user_id, key, request_hash, status, response, created_at) VALUES(?,?,?,?,?,?,?)`,
+		c.repo.ID, c.uid, key, hash, status, string(b), labNow())
+	return err
+}
+
+func (s *Server) saveChange(w http.ResponseWriter, r *http.Request) error {
+	var in changeSaveIn
+	c, st, ch, hash, done, err := s.beginOwnerWrite(w, r, func() (ownerWrite, error) {
+		if err := changeDecode(w, r, changeMaxRequestBytes, &in); err != nil {
+			return ownerWrite{}, err
+		}
+		if len(in.Message) > labMaxMessage {
+			return ownerWrite{}, errReason(400, "invalid_input", nil, "message is at most %d bytes", labMaxMessage)
+		}
+		if in.Operations == nil {
+			in.Operations = []labOp{}
+		}
+		return ownerWrite{route: "change.save", key: in.IdempotencyKey, expected: in.ExpectedHead, body: in}, nil
+	})
+	if err != nil || done {
 		return err
 	}
 	ops, err := decodeChangeOps(in.Operations, false)
@@ -375,22 +423,64 @@ func (s *Server) saveChange(w http.ResponseWriter, r *http.Request) error {
 	}
 	next := ch
 	next.Head = head
-	touched := opPaths(ops)
-	status, err := s.computeStatus(ctx, st, c.repo, next, touched)
+	status, err := s.mergeStatus(ctx, st, c.repo, next)
 	if err != nil {
 		return err
 	}
 	return s.commitHeadMove(ctx, w, c, ch, headMove{key: in.IdempotencyKey, hash: hash, expected: in.ExpectedHead, newHead: head, newBase: ch.Base,
-		touched: touched, status: status})
+		touched: opPaths(ops), status: status})
+}
+
+func (s *Server) rememberNoopSync(ctx context.Context, w http.ResponseWriter, c changeCtx, st *changes.Store, ch changeRow, key, hash string) error {
+	status, err := s.computeStatus(ctx, st, c.repo, ch)
+	if err != nil {
+		return err
+	}
+	synced := false
+	out := changeWriteOut{Change: changeView(ctx, s.DB, c.repo, c.uid, ch), PreviousHead: ch.Head, Synced: &synced}
+	out.Change.Status = status
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := s.stillWriter(ctx, tx, c.repo, permWrite); err != nil {
+		return withReason(err)
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM changes WHERE id=? AND head=? AND base=? AND state='open' AND owner_id=? AND landing=''`,
+		ch.ID, ch.Head, ch.Base, c.uid).Scan(&n); err != nil {
+		return err
+	}
+	if n != 1 {
+		tx.Rollback()
+		return s.headMoveRefused(ctx, w, c, ch.ID, headMove{key: key, hash: hash, expected: ch.Head})
+	}
+	if err := s.rememberWrite(ctx, tx, c, key, hash, http.StatusOK, out); err != nil {
+		tx.Rollback()
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return s.headMoveRefused(ctx, w, c, ch.ID, headMove{key: key, hash: hash, expected: ch.Head})
+		}
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return ok(w, out)
 }
 
 func (s *Server) syncChange(w http.ResponseWriter, r *http.Request) error {
 	var in changeSyncIn
-	if err := labDecode(w, r, changeMaxRequestBytes, &in); err != nil {
-		return err
-	}
-	c, st, ch, hash, replayed, err := s.beginOwnerWrite(w, r, ownerWrite{route: "change.sync", key: in.IdempotencyKey, expected: in.ExpectedHead, body: in})
-	if err != nil || replayed {
+	c, st, ch, hash, done, err := s.beginOwnerWrite(w, r, func() (ownerWrite, error) {
+		if err := changeDecode(w, r, changeMaxRequestBytes, &in); err != nil {
+			return ownerWrite{}, err
+		}
+		if in.Resolutions == nil {
+			in.Resolutions = []labOp{}
+		}
+		return ownerWrite{route: "change.sync", key: in.IdempotencyKey, expected: in.ExpectedHead, body: in}, nil
+	})
+	if err != nil || done {
 		return err
 	}
 	resolutions, err := decodeChangeOps(in.Resolutions, true)
@@ -409,39 +499,26 @@ func (s *Server) syncChange(w http.ResponseWriter, r *http.Request) error {
 		if len(resolutions) > 0 {
 			return errReason(400, "invalid_input", nil, "%s is already based on the tip of %s; there is nothing to resolve", ch.ID, ch.Target)
 		}
-		status, err := s.computeStatus(ctx, st, c.repo, ch, nil)
-		if err != nil {
-			return err
-		}
-		synced := false
-		out := changeWriteOut{Change: changeView(ctx, s.DB, c.repo, c.uid, ch), PreviousHead: ch.Head, Synced: &synced}
-		out.Change.Status = status
-		return ok(w, out)
+		return s.rememberNoopSync(ctx, w, c, st, ch, in.IdempotencyKey, hash)
 	}
-	res, err := st.Merge(ctx, ch.Base, tip, ch.Head, changeMaxConflicts)
+	res, err := st.Merge(ctx, ch.Base, tip, ch.Head, changeMaxOps)
 	if err != nil {
 		return err
 	}
 	tree := res.Tree
 	if !res.Clean {
 		if res.Truncated {
-			return errReason(409, "conflict", map[string]any{"conflicts": res.Conflicts, "conflictsTruncated": true}, "more than %d paths conflict; sync in smaller steps", changeMaxConflicts)
+			return errReason(409, "conflict", map[string]any{"conflicts": res.Conflicts, "conflictsTruncated": true},
+				"more than %d paths conflict with %s, more than one sync can resolve", changeMaxOps, ch.Target)
 		}
 		resolved := map[string]bool{}
 		for _, op := range resolutions {
 			resolved[op.Path] = true
 		}
-		conflicting := map[string]bool{}
 		var unresolved []string
 		for _, p := range res.Conflicts {
-			conflicting[p] = true
 			if !resolved[p] {
 				unresolved = append(unresolved, p)
-			}
-		}
-		for _, op := range resolutions {
-			if !conflicting[op.Path] {
-				return errReason(400, "invalid_input", map[string]any{"paths": []string{op.Path}}, "%s doesn't conflict; resolutions may only name conflicting paths", op.Path)
 			}
 		}
 		if len(unresolved) > 0 {
@@ -463,14 +540,13 @@ func (s *Server) syncChange(w http.ResponseWriter, r *http.Request) error {
 	}
 	next := ch
 	next.Head, next.Base = head, tip
-	touched := opPaths(resolutions)
-	status, err := s.computeStatus(ctx, st, c.repo, next, touched)
+	status, err := s.mergeStatus(ctx, st, c.repo, next)
 	if err != nil {
 		return err
 	}
 	synced := true
 	return s.commitHeadMove(ctx, w, c, ch, headMove{key: in.IdempotencyKey, hash: hash, expected: in.ExpectedHead, newHead: head, newBase: tip,
-		touched: touched, status: status, synced: &synced, audit: "change.synced",
+		touched: opPaths(resolutions), status: status, synced: &synced, audit: "change.synced",
 		auditDetail: map[string]any{"change": ch.ID, "target": ch.Target, "from": ch.Base, "to": tip, "head": head, "resolved": len(resolutions)}})
 }
 
