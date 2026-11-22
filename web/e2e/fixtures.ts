@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { allocatePort } from "./ports";
+import { allocatePort, handOver } from "./ports";
 
 type PR = { id: number; title: string; headSha: string; githubNumber: number };
 type App = {
@@ -18,12 +18,22 @@ type App = {
   setGitHubDown: (down: boolean) => Promise<void>;
 };
 
-// A loopback port for one test server, leased for the whole run so no other fixture, in any
-// worker, is given it too (see ports.ts). The leases live with the run's binaries.
+function scope() {
+  try {
+    return base.info().testId;
+  } catch {
+    return "";
+  }
+}
+
 export async function port() {
-  const bin = process.env.UNBOTTLE_E2E_BIN;
-  if (!bin) throw new Error("Run this suite with the Playwright global setup");
-  return allocatePort(resolve(bin, "ports"));
+  return allocatePort({ scope: scope() });
+}
+
+function boundPort(args: string[], env: NodeJS.ProcessEnv) {
+  const addr = args[args.indexOf("-addr") + 1] ?? "";
+  const match = /:(\d+)$/.exec(args.includes("-addr") ? addr : (env.UNBOTTLE_ADDR ?? ""));
+  return match ? Number(match[1]) : undefined;
 }
 
 export async function stop(child: ChildProcess) {
@@ -37,7 +47,9 @@ export async function stop(child: ChildProcess) {
 
 export function start(binary: string, args: string[], env: NodeJS.ProcessEnv, log: string) {
   const fd = openSync(log, "w");
-  const child = spawn(binary, args, { env, stdio: ["ignore", fd, fd] });
+  const bound = boundPort(args, env);
+  const locks = bound === undefined ? [] : handOver(bound);
+  const child = spawn(binary, args, { env, stdio: ["ignore", fd, fd, ...locks] });
   closeSync(fd);
   let failure: Error | undefined;
   child.on("error", (err) => { failure = err; });
@@ -46,7 +58,11 @@ export function start(binary: string, args: string[], env: NodeJS.ProcessEnv, lo
     async ready(url: string) {
       const until = Date.now() + 15_000;
       while (Date.now() < until) {
-        if (failure || child.exitCode !== null || child.signalCode !== null) break;
+        if (failure || child.exitCode !== null || child.signalCode !== null) {
+          const taken = /listen tcp [^\s]*:(\d+): bind: address already in use/.exec(readFileSync(log, "utf8"));
+          if (taken) throw new Error(`Port ${taken[1]} was taken by another program after this run reserved it; rerun the test.`);
+          break;
+        }
         try {
           if ((await fetch(url, { signal: AbortSignal.timeout(1_000) })).ok) return;
         } catch { /* The process may still be starting. */ }

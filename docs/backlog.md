@@ -487,6 +487,30 @@ Non-blocking findings left from the visibility screens (decision of 2026-11-22):
   without exercising that order. A hook that reports a waiting request would make them
   exact.
 
+### Browser test ports
+
+Left from the browser test port reservation (decision of 2026-11-22; the allocator was
+accepted on eight paired whole-suite runs with no collision):
+
+- In `web/unit/ports.test.ts`, the five-process race and the different-ephemeral-readings
+  test hold their locks for a fixed 1.5 s, assuming every child starts allocating before
+  its peers exit; a child whose start is stalled longer than that can legally reuse a port
+  a finished peer released, and the uniqueness assertion fails. Low likelihood in ordinary
+  runs, higher under heavy load. A barrier (each child waits until all have allocated)
+  would make it exact.
+- The test that checks a server keeps its lock after its worker is killed uses a child
+  that holds the lock for a fixed 2 s; a parent stalled for about that long checks after
+  the child has exited and the port is correctly free again, failing the test. Same
+  likelihood, same remedy (the child holds until told to exit).
+- Each port unit-test run reserves one of five 2000-port slots in 10000-19999 before
+  checking that its blocks fit there. If unrelated programs listen inside the chosen slot
+  at points that leave no contiguous 800 ports for the descriptor-limit test, the run fails
+  with "no free block for the test" after about 30 seconds even when other slots are
+  empty; with such a layout a run picks that slot one time in five. Practically never on a
+  CI runner, where nothing listens in that range; possible but uncommon on a shared
+  development machine. It affects only the port unit tests, never a browser suite. Fix:
+  when a block doesn't fit, take another slot and keep the first one reserved.
+
 ## P3: evaluate after the pilot
 
 - Optional external permission providers beyond GitHub inheritance and native grants.

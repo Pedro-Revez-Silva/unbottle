@@ -1,24 +1,5 @@
-// Loopback ports for the test servers each fixture starts (the Unbottle server and its fake
-// GitHub and WorkOS), chosen so two fixtures can never be handed the same port.
-//
-// Asking the OS for port 0 and closing it returns a released port from the ephemeral range:
-// until the server binds it, any outgoing connection (HTTP, Git, the browser) or another
-// worker asking the same way can receive that same port, and the server then fails with
-// "address already in use". Instead, ports come from a block outside the OS's ephemeral range,
-// and each one is leased with an exclusive file (O_EXCL) in a directory shared by every worker
-// of the run; a lease is never handed out twice in that run (the directory is removed with the
-// run's binaries). A leased port is also checked to be bindable now, so one held by another
-// listener is skipped rather than returned.
-//
-// Limits: the check is a probe, not a handoff, so an unrelated process could still bind the
-// port between the check and the server's own bind (unlikely outside the ephemeral range,
-// where nothing is assigned automatically). Leases are per run directory: two separate
-// Playwright runs on one machine don't see each other's leases.
-//
-// Nothing here retries a server start: a server that fails to bind still fails at once.
-import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
-import { createServer } from "node:net";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { createServer, type Server } from "node:net";
 
 export type PortRange = { from: number; to: number }; // inclusive from, exclusive to
 
@@ -53,41 +34,74 @@ export function bindable(port: number): Promise<boolean> {
   });
 }
 
-// Takes the lease for port in dir; false if anyone in this run already has it.
-function lease(dir: string, port: number) {
-  let fd: number;
-  try {
-    fd = openSync(join(dir, `${port}.lease`), "wx");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
-    throw err;
-  }
-  try {
-    writeSync(fd, `${process.pid}\n`);
-  } finally {
-    closeSync(fd);
-  }
-  return true;
+type Lock = { server?: Server; scope: string };
+
+const locks = new Map<number, Lock>();
+
+function take(port: number): Promise<Server | undefined> {
+  return new Promise((resolve) => {
+    const server = createServer();
+    server.once("error", () => resolve(undefined));
+    server.listen({ port, host: "127.0.0.1", exclusive: true }, () => resolve(server.unref()));
+  });
 }
 
-// A port leased in dir for the rest of the run and free to bind now. Bounded: gives up with
-// a clear error after `attempts` candidates (all leased or all occupied).
-export async function allocatePort(dir: string, opts: { range?: PortRange; attempts?: number; start?: number } = {}) {
-  const range = opts.range ?? safeRange();
-  const size = range.to - range.from;
+export function lockPort(port: number, range: PortRange = DEFAULT_RANGE) {
+  return port + Math.floor((range.to - range.from) / 2);
+}
+
+const inside = (port: number, r?: PortRange) => !!r && port >= r.from && port < r.to;
+
+function fdOf(server: Server) {
+  return (server as unknown as { _handle?: { fd?: number } })._handle?.fd;
+}
+
+function closeOtherScopes(scope: string) {
+  for (const held of locks.values()) {
+    if (held.scope !== scope && held.server) {
+      held.server.close();
+      held.server = undefined;
+    }
+  }
+}
+
+export function handOver(port: number) {
+  const server = locks.get(port)?.server;
+  const fd = server && fdOf(server);
+  return fd === undefined || fd < 0 ? [] : [fd];
+}
+
+export function openLocks() {
+  return [...locks.values()].filter((held) => held.server).length;
+}
+
+export async function allocatePort(opts: { range?: PortRange; attempts?: number; start?: number; ephemeral?: PortRange; scope?: string } = {}) {
+  const range = opts.range ?? DEFAULT_RANGE;
+  const ephemeral = "ephemeral" in opts ? opts.ephemeral : ephemeralRange();
+  const scope = opts.scope ?? "";
+  closeOtherScopes(scope);
+  const size = Math.floor((range.to - range.from) / 2);
   const attempts = Math.min(opts.attempts ?? 200, size);
-  mkdirSync(dir, { recursive: true });
-  // Start somewhere random so concurrent workers rarely contend for the same leases.
   const start = opts.start ?? Math.floor(Math.random() * size);
   const busy: number[] = [];
-  for (let i = 0; i < attempts; i++) {
+  let tried = 0;
+  for (let i = 0; i < size && tried < attempts; i++) {
     const port = range.from + ((start + i) % size);
-    if (!lease(dir, port)) continue;
-    // The lease is kept even when the port is occupied, so nobody in this run tries it again.
-    if (await bindable(port)) return port;
+    const lock = lockPort(port, range);
+    if (inside(port, ephemeral)) continue;
+    tried++;
+    if (locks.has(port)) continue;
+    const server = await take(lock);
+    if (!server) continue;
+    if (await bindable(port)) {
+      locks.set(port, { server, scope });
+      return port;
+    }
+    server.close();
     busy.push(port);
   }
+  if (tried === 0) throw new Error(`No test port block outside the OS ephemeral range ${ephemeral?.from}-${(ephemeral?.to ?? 0) - 1}; set a narrower ip_local_port_range`);
   throw new Error(
-    `No free test port after ${attempts} candidates in ${range.from}-${range.to - 1} (leases in ${dir}${busy.length ? `; occupied by other processes: ${busy.slice(0, 10).join(", ")}` : ""})`,
+    `No free test port after ${tried} candidates in ${range.from}-${range.from + size - 1}, locked through ${range.from + size}-${range.from + 2 * size - 1}${busy.length ? `; occupied by other processes: ${busy.slice(0, 10).join(", ")}` : ""}`,
   );
 }

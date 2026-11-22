@@ -171,10 +171,35 @@ emulation does not establish real-device or Safari compatibility.
 `lab_account_claim_test.go` and the parent account-claim acceptance test cover
 private workspace access and editing after a verified legacy-account claim,
 ownership and event visibility, idempotent replay, unchanged content/receipts,
-and atomic refusal when request histories would collide. The browser fixture
-uses exclusive per-run port leases outside the outgoing ephemeral range;
-`web/unit/ports.test.ts` checks cross-process allocation, occupied ports and
-bounded exhaustion without retrying failed application servers.
+and atomic refusal when request histories would collide.
+
+The browser fixtures choose their servers' ports from 20000-26383 and reserve each port
+P with a lock that every process on the machine respects: a loopback listener on P + 6384.
+The mapping is fixed, so every process agrees on it whatever it can read of the system's
+settings, and a port is skipped when it falls in the OS ephemeral range (its lock may sit
+anywhere; a lock port already in use just skips that candidate). The
+kernel owns the lock, so it needs no files, works the same for every user, worktree and
+cache setting, and is gone the moment nothing holds it, so a killed run leaves nothing
+stale behind. The worker holds the lock for the whole test that allocated the port, and
+when the fixture starts a server it hands that server its own copy of the lock for the
+port it binds (an inherited file descriptor), so the reservation lasts as long as the
+server even if the worker is killed, and nothing is released between a server's exit and
+its restart in the same test. The worker's copies are closed at the next test's first
+allocation, so it holds only the current test's locks.
+A reserved port that another program already holds is skipped. What remains is a program
+outside the suite binding a reserved port between the reservation and the test server's
+own bind: the server then stops at once and the test fails with "Port N was taken by
+another program after this run reserved it; rerun the test." Runs from a checkout without
+this change don't take these locks. `web/unit/ports.test.ts` checks, with real processes,
+allocation at the same time from the same starting point, a killed holder freeing its
+port and a live one keeping it, release on exit, a reservation kept by the server after
+its worker is killed, processes with different ephemeral readings agreeing on each lock,
+an ephemeral range covering every lock port, 300 allocations under a limit of 64
+descriptors, a port another process can't take between its server's exit (through the
+real `start()` and `stop()`) and a restart, occupied ports and bounded exhaustion. Its own ports come from one of five 2000-port
+slots in 10000-19999, each reserved for a whole run by a listener on 9990-9994, so
+port unit tests running at the same time never share ports, and they never probe the
+browser suite's block.
 
 `published_branches_test.go` covers workspace-readable repositories: the REST, MCP
 and Git surface of a member without a grant compared with responses for things that
