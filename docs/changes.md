@@ -75,6 +75,17 @@ target as it is now:
   `target_not_found` or `nothing_to_land` (merging the change onto the tip
   gives the tip's own tree, exactly when a land would refuse).
 
+Most status checks need no merge. When the paths the target changed since the
+change's base and the paths the change itself altered are disjoint (no path in
+both, and no path a parent directory of one on the other side), neither side
+deletes a file while the other adds one (so no rename, including a directory
+rename, can move a file into the other side's way), neither differs only by
+empty directories, and neither list exceeds 5,000 paths, the merge is clean and
+the change has something to land; otherwise the server runs `git merge-tree` as
+before. Answers are remembered per base, tip and head, so a status asked again
+after nothing moved costs a lookup. A test compares this against
+`git merge-tree` on random and hand-picked trees.
+
 ## Access
 
 | | read | create | save, sync | land | abandon |

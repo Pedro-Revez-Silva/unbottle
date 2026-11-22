@@ -27,12 +27,13 @@ type Store struct {
 	Main string
 	Dir  string
 
-	cat     *pool
-	mainCat *pool
-	merge   *pool
-	refs    *pool
-	trees   treeCache
-	hook    atomic.Pointer[func(stage string) error]
+	cat      *pool
+	mainCat  *pool
+	merge    *pool
+	refs     *pool
+	trees    treeCache
+	verdicts verdictCache
+	hook     atomic.Pointer[func(stage string) error]
 }
 
 type treeCache struct {

@@ -20,7 +20,10 @@ with real Git's, save semantics and limits, merge and overlap status, sync with
 and without resolutions, landing and its recovery, a failed object copy, an
 authorization matrix over every route and MCP tool, hundreds of concurrent
 agents (run with `-race`) including a racing `git push`, and coalesced PR
-refreshes. `server/cmd/unbottle-changes-load` measures a running server.
+refreshes. `server/internal/changes/verdict_test.go` checks the status shortcut
+against `git merge-tree` on random trees and on named cases (file and directory
+swaps, string-prefix paths, mode-only changes, deletions, renames, empty
+directories). `server/cmd/unbottle-changes-load` measures a running server.
 
 Managed-directory tests exercise checkout, add/edit/delete/mode sync, ignored
 files, pending requests after a lost response, pull/restart, symlink refusal,
