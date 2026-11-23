@@ -24,7 +24,9 @@ type chWatcher struct {
 
 func (wt *chWatcher) emit(ev chEvent, human string) {
 	ev["time"] = time.Now().UTC().Format(time.RFC3339)
-	ev["change"] = wt.d.St.Change
+	if wt.d != nil {
+		ev["change"] = wt.d.St.Change
+	}
 	if chJSON {
 		b, _ := json.Marshal(ev)
 		fmt.Fprintln(chOut, string(b))
@@ -51,13 +53,25 @@ func chWatchCmd(ctx context.Context, args []string) error {
 	for _, p := range include {
 		inc[strings.TrimPrefix(path.Clean("/"+p), "/")] = true
 	}
-	d, err := openDir(pos[0])
-	if err != nil {
-		return err
+	wt := &chWatcher{held: map[string]string{}}
+	for wt.d == nil {
+		d, err := openDir(pos[0])
+		if err == nil {
+			wt.d, wt.api = d, newAPI(d.St.Server)
+			break
+		}
+		if !(startupTemporary(err) && wt.transient(err)) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			wt.emit(chEvent{"event": "stopped"}, "watch stopped")
+			return nil
+		case <-time.After(*interval):
+		}
 	}
-	defer d.Close()
-	wt := &chWatcher{d: d, api: newAPI(d.St.Server), held: map[string]string{}}
-	if err := wt.step(ctx, inc, *settle); err != nil && !((serverTransient(err) || reasonOf(err) == "file_busy") && wt.transient(err)) {
+	defer wt.d.Close()
+	if err := wt.step(ctx, inc, *settle); err != nil && !(startupTemporary(err) && wt.transient(err)) {
 		return err
 	}
 	if err := wt.pollServer(ctx); err != nil && !(serverTransient(err) && wt.transient(err)) {

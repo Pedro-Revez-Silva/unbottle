@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -99,7 +100,7 @@ func TestChangeCLIReportsAServerThatStaysBusyAsRetryable(t *testing.T) {
 	}
 }
 
-func TestOnlyServerFailuresCountAsServerTransient(t *testing.T) {
+func TestWatchStartupTreatsServerFailuresAndDirectoryChurnAsTemporaryAndNothingElse(t *testing.T) {
 	for _, c := range []struct {
 		err  error
 		want bool
@@ -107,11 +108,17 @@ func TestOnlyServerFailuresCountAsServerTransient(t *testing.T) {
 		{&chAPIError{Status: 503, Reason: "busy"}, true},
 		{&chAPIError{Status: 500}, true},
 		{&chNetErr{errors.New("connection refused")}, true},
+		{chFail("file_busy", map[string]any{"path": "README.md"}, "README.md changed while being read; try again"), true},
+		{chFail("file_busy", map[string]any{"path": "state.json"}, "state.json was replaced while being read; try again"), true},
+		{&fs.PathError{Op: "statat", Path: "README.md", Err: fs.ErrNotExist}, true},
 		{&chAPIError{Status: 409, Reason: "stale_head"}, false},
+		{chFail("head_moved", nil, "the change moved on the server; one writer per change"), false},
+		{chFail("not_a_change_dir", nil, "/work has no .unbottle-change/ folder"), false},
+		{chFail("metadata_unsafe", nil, "state.json is incomplete or from another version"), false},
 		{errors.New("unexpected EOF reading the journal"), false},
 	} {
-		if got := serverTransient(c.err); got != c.want {
-			t.Errorf("serverTransient(%v) = %v, want %v", c.err, got, c.want)
+		if got := startupTemporary(c.err); got != c.want {
+			t.Errorf("startupTemporary(%v) = %v, want %v", c.err, got, c.want)
 		}
 	}
 }

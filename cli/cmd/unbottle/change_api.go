@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -190,6 +191,14 @@ func serverTransient(err error) bool {
 	var ae *chAPIError
 	var ne *chNetErr
 	return errors.As(err, &ae) && ae.Status >= 500 || errors.As(err, &ne)
+}
+
+func directoryChurn(err error) bool {
+	return reasonOf(err) == "file_busy" || errors.Is(err, fs.ErrNotExist)
+}
+
+func startupTemporary(err error) bool {
+	return serverTransient(err) || directoryChurn(err)
 }
 
 func definite(err error) bool {

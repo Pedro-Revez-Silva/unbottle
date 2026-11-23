@@ -22,7 +22,13 @@ import (
 
 var chLockHeld atomic.Pointer[func()]
 
-var chRecordRead atomic.Pointer[func(path string)]
+var chReadHook atomic.Pointer[func(stage, path string)]
+
+func readHook(stage, path string) {
+	if hook := chReadHook.Load(); hook != nil {
+		(*hook)(stage, path)
+	}
+}
 
 var chLockWait = 10 * time.Second
 
@@ -398,6 +404,7 @@ func readNoFollow(r *os.Root, name string, limit int64) ([]byte, error) {
 	if !before.Mode().IsRegular() {
 		return nil, chFail("unsupported_file", map[string]any{"path": name}, "%s isn't a regular file", name)
 	}
+	readHook("open", name)
 	f, err := r.Open(name)
 	if err != nil {
 		return nil, err
@@ -425,9 +432,7 @@ func (d *chDir) record(p string) (chLocal, []byte, error) {
 	if err != nil {
 		return chLocal{}, nil, err
 	}
-	if hook := chRecordRead.Load(); hook != nil {
-		(*hook)(p)
-	}
+	readHook("read", p)
 	info, err := d.root.Lstat(p)
 	if err != nil {
 		return chLocal{}, nil, err

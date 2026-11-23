@@ -409,10 +409,17 @@ goes on to that conflict, and `-abort` sends the waiting sync, then reports
 `{"aborted": false}` (no sync is waiting) and exits 0. `watch` reports a busy answer as an `error` event with
 `"retrying": true` and keeps going, from its first round on; it sends the
 journaled write again on its next round. A file that changes while it is being read is an edit
-still in progress: `save` and `sync` stop with `file_busy` ("changed while being read;
-try again") and send nothing, and `watch` reports it as an `error` event with
-`"reason": "file_busy"` and `"retrying": true`, from its first round on, and reads the
-file again on its next round, saving it once it has stayed the same for `-settle`.
+still in progress. `save` and `sync` stop with `file_busy` ("changed while being read;
+try again") without sending their own write; a journaled write left by an earlier
+interrupted command may already have been sent before the scan stopped. `watch`
+treats the directory being edited the same way from start-up on: a file that changes
+or disappears while it is read, or the directory's `state.json` replaced by another
+command, is an `error` event with `"retrying": true`, and the next round reads the
+directory again. What it then saves is what it reads when it builds the save, which
+can be a newer finished edit than the one that settled; that edit is not held back for
+another `-settle`. Anything else at start-up still ends `watch`: a directory that is not
+a change directory, metadata it cannot trust, a head the server refuses or a journal it
+cannot read.
 
 | command | what it does |
 |---|---|
