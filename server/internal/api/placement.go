@@ -156,16 +156,20 @@ type mappedLine struct {
 }
 
 func mapLine(d *diff.Diff, path string, line int) mappedLine {
-	if !utf8.ValidString(path) || strings.ContainsRune(path, utf8.RuneError) {
-		return mappedLine{reason: placeUnavailable}
+	m := followLine(d, path, line)
+	for _, p := range []string{path, m.path} {
+		if !utf8.ValidString(p) || strings.ContainsRune(p, utf8.RuneError) {
+			return mappedLine{reason: placeUnavailable}
+		}
 	}
+	return m
+}
+
+func followLine(d *diff.Diff, path string, line int) mappedLine {
 	for _, f := range d.Files {
 		old := f.Path
 		if f.OldPath != "" {
 			old = f.OldPath
-		}
-		if !utf8.ValidString(old) && strings.ToValidUTF8(old, string(utf8.RuneError)) == path {
-			return mappedLine{reason: placeUnavailable}
 		}
 		if old != path || f.Status == "added" {
 			continue

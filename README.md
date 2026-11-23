@@ -427,7 +427,8 @@ In the walkthrough panel, each proposal shows as a banner ("@bot proposed a walk
   screen when its line changed in a renamed file, and `writtenText`). A path that
   isn't valid UTF-8 is never placed (`unavailable`). Placing costs one cached
   diff per earlier revision and one file read per file quoted (a changed line is
-  quoted from the diff), at most 16 of these not already remembered per request.
+  quoted from the diff when the diff holds its text, otherwise from one file
+  read), at most 16 of these not already remembered per request.
   A comment whose diff is past that limit is `not_placed`, and the page reads the
   comments again, up to three times. A quote past it is left out until a later
   read of the comments.
