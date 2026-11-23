@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
@@ -88,7 +87,7 @@ func TestLabCheckoutAgainstTheRealServer(t *testing.T) {
 
 	// The proxy: drops the answer to the next save after the server has committed it.
 	var dropNextSave atomic.Bool
-	rp := httputil.NewSingleHostReverseProxy(upstream)
+	rp := newBufferedProxy(upstream)
 	rp.ModifyResponse = func(resp *http.Response) error {
 		if resp.Request.Method == "POST" && strings.HasSuffix(resp.Request.URL.Path, "/saves") && resp.StatusCode == 201 && dropNextSave.CompareAndSwap(true, false) {
 			return fmt.Errorf("dropping the answer")

@@ -19,10 +19,23 @@ import (
 	"time"
 )
 
+func newBufferedProxy(upstream *url.URL) *httputil.ReverseProxy {
+	rp := httputil.NewSingleHostReverseProxy(upstream)
+	direct := rp.Director
+	rp.Director = func(r *http.Request) {
+		direct(r)
+		if r.Body != nil {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+	}
+	return rp
+}
+
 func (e *ctEnv) busyFront(busy func(r *http.Request) bool) string {
 	e.t.Helper()
 	upstream, _ := url.Parse(e.server)
-	rp := httputil.NewSingleHostReverseProxy(upstream)
+	rp := newBufferedProxy(upstream)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if busy(r) {
 			w.Header().Set("Content-Type", "application/json")
@@ -126,7 +139,7 @@ func TestChangeCLIWatchKeepsGoingThroughABusyServerAndSavesWithTheSameKey(t *tes
 	var mu sync.Mutex
 	var keys []string
 	upstream, _ := url.Parse(e.server)
-	rp := httputil.NewSingleHostReverseProxy(upstream)
+	rp := newBufferedProxy(upstream)
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isSave(r) {
 			body, _ := io.ReadAll(r.Body)

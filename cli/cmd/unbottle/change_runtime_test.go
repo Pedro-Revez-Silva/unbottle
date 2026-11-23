@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
@@ -573,7 +572,7 @@ func TestChangeCLIReplaysAJournaledSaveAfterAKill(t *testing.T) {
 	upstream, _ := url.Parse(e.server)
 	hold := make(chan struct{})
 	committed := make(chan struct{}, 1)
-	rp := httputil.NewSingleHostReverseProxy(upstream)
+	rp := newBufferedProxy(upstream)
 	var holding sync.Once
 	rp.ModifyResponse = func(resp *http.Response) error {
 		if resp.Request.Method == "POST" && strings.HasSuffix(resp.Request.URL.Path, "/saves") {
