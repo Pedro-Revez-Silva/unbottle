@@ -559,8 +559,11 @@ and production frontend. It exercises:
 - the not-found state for an unknown PR;
 - a conversation comment saved while the fake GitHub is down, marked as waiting
   to sync, kept across reload, with a status notice on the PR and inbox that GitHub
-  isn't answering, and synced from the PR's sync panel once GitHub is back (the
-  notice then clears and the indicator reads "All changes copied to GitHub");
+  isn't answering, and copied to GitHub exactly once after GitHub is back (the
+  notice then clears and the indicator reads "All changes copied to GitHub"). The
+  test retries the waiting jobs through the sync API and accepts the answer for a
+  job the worker already took, so it passes whoever retries first; the sync panel's
+  "Retry now" button itself is not covered by a browser test;
 - a comment on a PR not yet on GitHub shown as held, then copied when the PR is
   opened on GitHub from the browser.
 - WorkOS mode (`workos.spec.ts`, against `unbottle-fakeworkos`): sign-in through the

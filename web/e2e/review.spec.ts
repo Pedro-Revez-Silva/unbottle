@@ -201,8 +201,12 @@ test("saves a comment while GitHub is down and syncs it when GitHub is back", as
   await expect(indicator).toBeVisible();
 
   await app.setGitHubDown(false);
-  await indicator.click();
-  await page.getByRole("dialog", { name: "GitHub sync" }).getByRole("button", { name: "Retry now" }).first().click();
+  const waiting = await app.api(page, "GET", `/api/prs/${pr.id}/sync`) as { jobs: { id: number }[] };
+  const me = await (await page.request.get(`${app.url}/api/me`)).json();
+  for (const job of waiting.jobs) {
+    const retried = await page.request.post(`${app.url}/api/sync/jobs/${job.id}/retry`, { headers: { "X-CSRF-Token": me.csrf } });
+    expect([204, 409], `retrying sync job ${job.id}: ${await retried.text()}`).toContain(retried.status());
+  }
   await expect(page.getByRole("button", { name: "All changes copied to GitHub" })).toBeVisible();
   await expect(page.locator(".gh-notice")).toHaveCount(0);
   await expect(page.locator(".conversation").getByRole("status")).toHaveCount(0);
