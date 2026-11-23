@@ -49,9 +49,12 @@ func safeEnv(extra ...string) []string {
 // safeArgs prefixes every invocation: hooks off, no external diff/filters, no automatic
 // maintenance.
 func (m *Mirror) safeArgs(args ...string) []string {
-	return append([]string{"-C", m.Dir, "-c", "core.hooksPath=" + os.DevNull, "-c", "gc.auto=0",
-		"-c", "maintenance.auto=false", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never"}, args...)
+	prefix := append([]string{"-C", m.Dir, "-c", "core.hooksPath=" + os.DevNull}, noBackgroundMaintenance...)
+	prefix = append(prefix, "-c", "core.fsmonitor=false", "-c", "protocol.allow=never")
+	return append(prefix, args...)
 }
+
+var noBackgroundMaintenance = []string{"-c", "gc.auto=0", "-c", "maintenance.auto=false"}
 
 // SafeCmd builds a git command in this repository with the fixed environment.
 func (m *Mirror) SafeCmd(ctx context.Context, env []string, args ...string) *exec.Cmd {

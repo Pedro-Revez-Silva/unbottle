@@ -157,7 +157,7 @@ func (m *Mirror) run(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 func (m *Mirror) runEnv(ctx context.Context, env []string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", m.Dir}, args...)...)
+	cmd := exec.CommandContext(ctx, "git", append(append([]string{"-C", m.Dir}, noBackgroundMaintenance...), args...)...)
 	cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
