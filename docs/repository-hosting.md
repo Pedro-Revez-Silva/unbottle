@@ -296,9 +296,10 @@ those that could (its fetches into mirrors) run with `gc.auto=0` and
 `maintenance.auto=false`, as do the commands it runs through its hardened wrapper.
 Repacking and garbage collection of repository storage are therefore the operator's
 job until a maintenance job exists (source-storage maintenance is in the
-[backlog](backlog.md#p3-evaluate-after-the-pilot)); only what a repository's own
-configuration asks a command to do itself, such as `fetch.writeCommitGraph`, still
-happens during that command.
+[backlog](backlog.md#p3-evaluate-after-the-pilot)); only what the Git configuration
+in effect (the repository's own, or the server user's global or system configuration)
+asks a command to do itself, such as `fetch.writeCommitGraph`, still happens during
+that command.
 
 Migration 024 adds each protection rule's required checks
 (`required_checks`, a JSON list); existing rules require none.
