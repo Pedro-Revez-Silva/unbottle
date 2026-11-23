@@ -395,6 +395,58 @@ plain("change page and land dialog: a change waits for its required checks, and 
   }
 });
 
+plain("change page: conflicting files and required checks each sit under their own heading, and either one alone shows as it did", async ({ browser }, info) => {
+  plain.setTimeout(120_000);
+  const H = await hosted(info, browser);
+  try {
+    const { page } = H;
+    const CH = "/api/repos/atlas/changes";
+    const make = async (title: string, path: string, content: string) => {
+      const c = (await H.call("POST", CH, { title })).body;
+      return (await H.call("POST", `${CH}/${c.id}/saves`, { expectedHead: c.head, idempotencyKey: randomBytes(6).toString("hex"), operations: [{ op: "put", path, content }] })).body.change as { id: string; head: string };
+    };
+    const standingParts = () => page.locator(".ch-standing > *").evaluateAll((els) => els.map((e) => e.className));
+    const conflicting = await make("Bump the version to 3", "src/app.ts", "export const version = 3;\n");
+    H.push({ "src/app.ts": "export const version = 4;\nexport const name = \"atlas\";\n" }, "Bump the version to 4");
+
+    await page.goto(`${H.url}/repos/atlas/changes/${conflicting.id}`);
+    await expect(page.locator("[data-standing]")).toHaveText(/Conflicts with main/);
+    await expect(page.getByTestId("standing")).toContainText("conflicts with main in 1 file.");
+    expect(await standingParts(), "a conflict alone: the sentence, then its files").toEqual(["ch-sentence", "ch-conflicts"]);
+    await expect(page.getByLabel("Conflicting paths").getByRole("listitem")).toHaveText(["src/app.ts"]);
+    await expect(page.locator(".ch-standing")).not.toContainText("Conflicts with main in");
+
+    await H.session("POST", "/api/repos/atlas/protections", { pattern: "main", requirePullRequest: false, requiredApprovals: 0, requiredChecks: ["tests"] });
+    await page.reload();
+    await expect(page.getByTestId("standing")).toContainText("conflicts with main in 1 file, but main's protection rule requires checks that haven't passed on this version.");
+    expect(await standingParts(), "both: the conflicting files under their heading, then the required checks under theirs").toEqual(["ch-sentence", "ch-conflict-group", "required-checks"]);
+    const conflictGroup = page.locator(".ch-conflict-group");
+    await expect(conflictGroup.locator("p")).toHaveText("Conflicts with main in 1 file:");
+    await expect(conflictGroup.getByRole("listitem")).toHaveText(["src/app.ts"]);
+    const checksGroup = page.locator(".ch-standing .required-checks");
+    await expect(checksGroup.locator("p")).toHaveText("1 of 1 required check not passed:");
+    await expect(checksGroup.getByRole("listitem")).toHaveText(["tests no passing result"]);
+    await expect(page.locator(".ch-standing").getByRole("listitem")).toHaveCount(2);
+
+    expect((await H.report({ commit: conflicting.head, name: "tests", status: "passed" })).status).toBe(201);
+    await page.reload();
+    await expect(page.getByTestId("standing")).toContainText("conflicts with main in 1 file.");
+    await expect(page.locator(".ch-standing .required-checks p")).toHaveText("Every required check passed:");
+    expect(await standingParts(), "a conflict alone, with every required check passed: as before, the checks then the files").toEqual(["ch-sentence", "required-checks", "ch-conflicts"]);
+    await expect(page.locator(".ch-standing")).not.toContainText("Conflicts with main in");
+
+    const clean = await make("Add a README line", "README.md", "# Atlas\n\nMaps.\n");
+    await page.goto(`${H.url}/repos/atlas/changes/${clean.id}`);
+    await expect(page.locator("[data-standing]")).toHaveText(/Waiting for required checks/);
+    expect(await standingParts(), "checks alone: the sentence, then the required checks").toEqual(["ch-sentence", "required-checks"]);
+    await expect(page.locator(".ch-standing .required-checks p")).toHaveText("1 of 1 required check not passed:");
+    await expect(page.getByLabel("Conflicting paths")).toHaveCount(0);
+    expect(H.errors).toEqual([]);
+  } finally {
+    await H.close();
+  }
+});
+
 plain("a reviewed change: the land dialog names its required checks, and a pass on the captured revision makes Land available live", async ({ browser }, info) => {
   plain.setTimeout(120_000);
   const H = await hosted(info, browser);

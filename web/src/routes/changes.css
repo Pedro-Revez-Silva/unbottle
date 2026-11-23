@@ -73,6 +73,7 @@
 .ch-standing { display: flex; flex-direction: column; gap: 6px; }
 .ch-sentence { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
 .ch-conflicts { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; }
+.ch-conflict-group p { margin: 4px 0 2px; }
 .ch-conflicts code { overflow-wrap: anywhere; }
 .ch-actions { display: flex; flex-direction: column; gap: 8px; }
 .ch-actions .inline-panel { max-width: 640px; min-width: 0; }

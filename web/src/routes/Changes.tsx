@@ -737,21 +737,32 @@ function WhereItStands({ r, ch }: { r: RepoInfo; ch: Change }) {
     );
   const s = ch.status;
   if (!s) return null;
+  const conflicts = !s.mergeable && s.conflicts.length > 0 && (
+    <ul className="ch-conflicts" aria-label="Conflicting paths">
+      {s.conflicts.map((p) => (
+        <li key={p}>
+          <code>{p}</code>
+        </li>
+      ))}
+    </ul>
+  );
+  const conflictsAndChecks = conflicts && s.blockers.includes("checks_required");
   return (
     <div className="ch-standing">
       <p className="ch-sentence" data-testid="standing">
         {standsSentence(ch)}
       </p>
-      <RequiredChecksList checks={s.requiredChecks} />
-      {!s.mergeable && s.conflicts.length > 0 && (
-        <ul className="ch-conflicts" aria-label="Conflicting paths">
-          {s.conflicts.map((p) => (
-            <li key={p}>
-              <code>{p}</code>
-            </li>
-          ))}
-        </ul>
+      {conflictsAndChecks && (
+        <div className="ch-conflict-group">
+          <p className="small">
+            Conflicts with {ch.target} in {s.conflictsTruncated ? "more than " : ""}
+            {plural(s.conflicts.length, "file")}:
+          </p>
+          {conflicts}
+        </div>
       )}
+      <RequiredChecksList checks={s.requiredChecks} />
+      {!conflictsAndChecks && conflicts}
     </div>
   );
 }
