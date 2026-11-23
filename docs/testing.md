@@ -19,8 +19,12 @@ Publishing a review's pending comments is covered by
 revision and submitted after the PR moved keeps that revision, path, line and side
 in Unbottle and on GitHub; a review whose comments were all written on the
 submitted head queues the same jobs and payloads as before; a review mixing both
-sends each on its own commit; an unlinked PR keeps the revision too; and a
-pending comment with no recorded revision is published on the submitted head.
+sends each on its own commit; an unlinked PR keeps the revision too; a pending
+comment with no recorded revision is published on the submitted head; an
+earlier-revision comment without a sync marker reaches GitHub once after a lost
+answer and a restart; discarding an accepted but unconfirmed review keeps it; and
+one whose commit left the PR becomes a linked conversation comment naming that
+revision.
 
 PR text revisions are covered by `server/internal/api/pr_text_revision_test.go`
 and `server/internal/db/migrate23_test.go`: the revision rises on every title or

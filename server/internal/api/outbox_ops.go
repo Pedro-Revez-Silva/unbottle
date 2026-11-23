@@ -215,7 +215,7 @@ func (s *Server) syncCommentCreate(ctx context.Context, j *job) (func(*sql.Tx) e
 		}
 	case "line":
 		gc, err = client.ReviewComment(ctx, o, n, num, c.CommitSHA, c.FilePath, c.Line, c.Side, out(pl.Body))
-		if err != nil && gh.IsPlacementError(err) {
+		if err != nil && (gh.IsPlacementError(err) || gh.IsCommitOutsidePR(err)) {
 			// Lines outside GitHub's (possibly truncated) diff become a linked conversation comment.
 			gc, err = client.IssueComment(ctx, o, n, num, out(s.githubBody(ctx, p.ID, c, "issue", pl.Body)))
 		}

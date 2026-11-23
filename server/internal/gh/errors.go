@@ -190,6 +190,31 @@ func IsPlacementError(err error) bool {
 	return false
 }
 
+func IsCommitOutsidePR(err error) bool {
+	var er *github.ErrorResponse
+	if !errors.As(err, &er) || er.Response == nil || er.Response.StatusCode != 422 {
+		return false
+	}
+	texts := []string{er.Message}
+	for _, e := range er.Errors {
+		field := e.Field
+		if i := strings.LastIndex(field, "."); i >= 0 {
+			field = field[i+1:]
+		}
+		if (field == "commit_id" || field == "end_commit_oid" || field == "start_commit_oid") && strings.Contains(strings.ToLower(e.Resource), "pullrequestreviewcomment") {
+			return true
+		}
+		texts = append(texts, e.Message)
+	}
+	for _, t := range texts {
+		t = strings.ToLower(t)
+		if strings.Contains(t, "not part of the pull request") && (strings.Contains(t, "commit_id") || strings.Contains(t, "commit_oid")) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsNotFound reports a definitive 404 (or GraphQL NOT_FOUND).
 func IsNotFound(err error) bool {
 	if err == nil {

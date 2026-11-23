@@ -270,7 +270,8 @@ on (only reviews show theirs). `DiffView.tsx` places a thread in three ways:
   shown revision.
 
 On GitHub a comment keeps its commit, so GitHub shows it where it was written,
-or as outdated.
+or as outdated, or, where GitHub can't place it, as a linked conversation
+comment that names the file, line and revision.
 
 ### Review page: a failed PR refresh discards the verdict draft
 

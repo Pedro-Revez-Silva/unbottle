@@ -194,9 +194,8 @@ func TestAReviewMixingTheHeadAndAnEarlierRevisionPublishesEachOnItsOwn(t *testin
 
 	rv := f.submit(f.rev, "COMMENT", "Mixed.", moved)
 
-	review := fmt.Sprintf("review:%d", rv.ID)
 	jobs := f.jobsAfter(before)
-	if len(jobs) != 2 || jobs[0].Kind != jobReviewSubmit || jobs[1].Kind != jobCommentCreate || jobs[1].Entity != fmt.Sprintf("comment:%d", earlier.ID) {
+	if len(jobs) != 2 || jobs[0].Kind != jobReviewSubmit || jobs[0].Entity != fmt.Sprintf("review:%d", rv.ID) || jobs[1].Kind != jobCommentCreate || jobs[1].Entity != fmt.Sprintf("comment:%d", earlier.ID) {
 		t.Fatalf("queued jobs: %v", jobs)
 	}
 	var pl reviewPayload
@@ -204,7 +203,7 @@ func TestAReviewMixingTheHeadAndAnEarlierRevisionPublishesEachOnItsOwn(t *testin
 	if pl.Commit != moved || len(pl.Comments) != 1 || pl.Comments[0].ID != current.ID {
 		t.Fatalf("the review carries %+v, want only the comment written on %s", pl, moved)
 	}
-	if jobs[1].Payload != mustJSON(t, commentCreatePayload{Mode: "line", Body: "Written on the first revision."}) || fmt.Sprint(jobs[1].Keys) != fmt.Sprint(sorted("dep "+review, fmt.Sprintf("subj comment:%d", earlier.ID))) {
+	if jobs[1].Payload != mustJSON(t, commentCreatePayload{Mode: "line", Body: "Written on the first revision."}) || fmt.Sprint(jobs[1].Keys) != fmt.Sprint(sorted(fmt.Sprintf("subj comment:%d", earlier.ID))) {
 		t.Fatalf("the earlier comment's job: %+v", jobs[1])
 	}
 

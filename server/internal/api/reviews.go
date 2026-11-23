@@ -190,12 +190,14 @@ func (s *Server) submitReviewFor(ctx context.Context, p PR, repo Repo, event, bo
 			return Review{}, err
 		}
 		for _, c := range fallback {
-			if err := queueReviewCommentAlone(ctx, tx, p.ID, user, rkey, c, "anchored"); err != nil {
+			ck := fmt.Sprintf("comment:%d", c.ID)
+			if _, err := enqueue(ctx, tx, newJob{Kind: jobCommentCreate, PRID: p.ID, Entity: ck, Actor: user,
+				Payload: commentCreatePayload{Mode: "anchored", Body: c.Body}, Keys: []jobKey{subj(ck), dep(rkey)}}); err != nil {
 				return Review{}, err
 			}
 		}
 		for _, c := range earlier {
-			if err := queueReviewCommentAlone(ctx, tx, p.ID, user, rkey, c, "line"); err != nil {
+			if err := queueLineComment(ctx, tx, p.ID, user, c); err != nil {
 				return Review{}, err
 			}
 		}
@@ -223,10 +225,15 @@ func (s *Server) submitReviewFor(ctx context.Context, p PR, repo Repo, event, bo
 	return Review{}, errf(500, "review not saved")
 }
 
-func queueReviewCommentAlone(ctx context.Context, tx execer, prID int64, user, rkey string, c Comment, mode string) error {
+func queueLineComment(ctx context.Context, tx execer, prID int64, user string, c Comment) error {
+	if c.syncKey == "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE comments SET sync_key=? WHERE id=? AND sync_key=''`, newSyncKey(), c.ID); err != nil {
+			return err
+		}
+	}
 	ck := fmt.Sprintf("comment:%d", c.ID)
 	_, err := enqueue(ctx, tx, newJob{Kind: jobCommentCreate, PRID: prID, Entity: ck, Actor: user,
-		Payload: commentCreatePayload{Mode: mode, Body: c.Body}, Keys: []jobKey{subj(ck), dep(rkey)}})
+		Payload: commentCreatePayload{Mode: "line", Body: c.Body}, Keys: []jobKey{subj(ck)}})
 	return err
 }
 
