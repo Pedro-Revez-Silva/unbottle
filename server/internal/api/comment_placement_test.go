@@ -235,6 +235,36 @@ func TestPlacementDoesAtMostSixteenNewPiecesOfGitWorkPerRequest(t *testing.T) {
 	}
 }
 
+func TestAPathThatIsNotValidUTF8IsNeverPlaced(t *testing.T) {
+	f := newSyncFixture(t)
+	raw := filepath.Join(f.src, "raw\xff.go")
+	write := func(content string) {
+		os.WriteFile(raw, []byte(content+"\n"), 0o644)
+		run(t, f.src, "git", "add", "-A")
+		run(t, f.src, "git", "commit", "-qm", content)
+	}
+	write("original line")
+	written := f.refreshTo()
+	c := f.lineComment(f.rev, "raw\ufffd.go", 1, "RIGHT", "Review the original.", written)
+	write("replacement line")
+	f.refreshTo()
+	if p := f.placementOf(c.ID); p == nil || p.Reason != placeUnavailable || p.Line != 0 {
+		t.Fatalf("placement: %+v", p)
+	}
+}
+
+func TestAChangedLineInARenamedFileNamesTheFileOnScreen(t *testing.T) {
+	f := newSyncFixture(t)
+	c := f.lineComment(f.rev, "a.go", 4, "RIGHT", "On y.", f.head)
+	run(t, f.src, "git", "mv", "a.go", "c.go")
+	os.WriteFile(filepath.Join(f.src, "c.go"), []byte("package a\n\nvar x = 1\nvar y = 3\n\nfunc A() {}\n"), 0o644)
+	run(t, f.src, "git", "commit", "-qam", "rename and change")
+	head := f.refreshTo()
+	if p := f.placementOf(c.ID); p == nil || p.Reason != placeChanged || p.Path != "c.go" || p.Line != 0 || p.Revision != head {
+		t.Fatalf("placement: %+v", p)
+	}
+}
+
 func (f *syncFixture) lineComment(c client, path string, line int, side, body, head string) Comment {
 	f.t.Helper()
 	var out Comment

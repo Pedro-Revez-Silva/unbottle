@@ -68,4 +68,15 @@ describe("where a line comment from an earlier revision is drawn", () => {
     expect(counts.get("b.go")).toBe(1);
     expect(counts.get("a.go")).toBeUndefined();
   });
+
+  test("a comment on the head shown is placed as before, whatever an older placement said", () => {
+    const c = comment({ commitSha: H, placement: { revision: "c".repeat(40), reason: "changed" } });
+    expect(whereabouts(c, manifest)).toEqual({ kind: "as-written" });
+  });
+
+  test("a changed line in a renamed file is counted under the file's name on screen", () => {
+    const c = comment({ placement: { revision: H, path: "b.go", reason: "changed" } });
+    expect(earlierByFile([c], manifest).get("b.go")).toBe(1);
+    expect(earlierByFile([c], manifest).get("a.go")).toBeUndefined();
+  });
 });
