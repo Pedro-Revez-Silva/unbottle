@@ -559,6 +559,53 @@ PR is refreshed. Nothing unseen can be merged through it: GitHub checks the pinn
 head. Distinguish that refusal by the provider's head and carry it through the
 same refresh flow as `head_changed`.
 
+### Published branches that follow their branch
+
+Following makes work stay private until it lands on a public branch: with `main`
+followed, landing a change on `main` publishes it, and nothing else becomes readable.
+It was built on 2026-11-23 and taken out of the batch after three reviews; it is not on
+`main`. The work is on the local, unpushed branch `feat/published-branch-follows` at
+`9f6b324`, with the reviews, mutation proofs and the reproduction tests below in
+`local test-reports archive`.
+
+The design that survived review: a publication lock per repository serializes a
+person's publish, a withdrawal and the follower, and is always taken before the ref
+lock, which only a person's publish and a withdrawal take. A level-triggered follower,
+run on a nudge after a ref write, on a timer and at start-up, never holds the ref lock.
+It reads the branch tip without a lock, publishes that tip only when the commit
+published now is an ancestor of it, and rechecks the rule's generation, the publication
+row and the repository's visibility in its own write transaction before writing the row
+and the required audit. There is no stored paused state: whether a followed branch is
+up to date, behind, diverged or deleted is computed when the full view is read. Reading
+the tip without a lock is safe because every ref write path exposes a branch value only
+once it is final: Git push, bundle import, branch create and delete, and native merge
+decide every refusal before one atomic update in `applyRefChanges`
+(`server/internal/api/repo_admin.go`), and recovery only completes forward; a land moves
+the branch with one compare-and-swap (`MoveBranch` in `server/internal/changes/store.go`);
+a default-branch change moves HEAD only; and the only ref ever undone,
+`refs/unbottle/review/*`, is not a branch.
+
+Two designs failed. A tip check under the ref lock held across the commit cannot be
+bounded, because a SQLite commit cannot be interrupted once it starts. A stored pause on
+a rewind promises what a level-triggered follower cannot observe, since it sees only the
+current tip.
+
+Open failures, each a test in
+`review3-reproduction/published_follow_test-with-review3-tests.go` that fails on
+`9f6b324`:
+
+- `TestReview3WithdrawRepublishDoesNotAuthorizeAnOldTip`: a withdrawal and a new
+  publication reset the rule's generation, so a follower attempt started before them
+  passes the new rule's checks. The generation must never repeat across a withdrawal and
+  a new publication.
+- `TestReview3DefaultChangeAfterFinalReadIsCorrectedByNextPass`: a default-branch change
+  after the follower's last HEAD read is never corrected, because the next pass sees the
+  branch up to date. A pass must also compare the published HEAD with the live one.
+- `TestReview3BrokenRefIsUnknown`: a broken ref is reported as `deleted`; it must be
+  `unknown`, never `deleted`.
+- `TestReview3ReaderRepairOnUnfollowedBranch`: in a repository with a follow rule, a read
+  of an unfollowed published branch fails with `503` during a store repair. It must not.
+
 ### Phase-two slice: public repositories
 
 Implemented, off by default (`UNBOTTLE_PUBLIC_REPOS`, effective only with

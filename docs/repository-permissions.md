@@ -506,7 +506,7 @@ Per-address rate limiting is the reverse proxy's job; see [security](security.md
 ### Not built yet
 
 There is no listing or search of public repositories, no automatic
-following of a branch, no PR visibility for the published view, no published tags, no rate
+following of a branch ([where it stands](backlog.md#published-branches-that-follow-their-branch)), no PR visibility for the published view, no published tags, no rate
 limiting of anonymous callers in the server, and no copy of published branches to GitHub.
 
 ## Repositories hosted by Unbottle
