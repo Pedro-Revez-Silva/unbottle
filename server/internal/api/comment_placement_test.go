@@ -253,6 +253,23 @@ func TestAPathThatIsNotValidUTF8IsNeverPlaced(t *testing.T) {
 	}
 }
 
+func TestARenameOntoAPathThatIsNotValidUTF8IsNeverPlaced(t *testing.T) {
+	f := newSyncFixture(t)
+	os.WriteFile(filepath.Join(f.src, "raw\xfe.txt"), []byte("an unrelated line in a different file\n"), 0o644)
+	os.WriteFile(filepath.Join(f.src, "source.txt"), []byte("the original reviewed line\n"), 0o644)
+	run(t, f.src, "git", "add", "-A")
+	run(t, f.src, "git", "commit", "-qm", "two files")
+	written := f.refreshTo()
+	c := f.lineComment(f.rev, "source.txt", 1, "RIGHT", "Keep this anchor on the source line.", written)
+	os.Rename(filepath.Join(f.src, "source.txt"), filepath.Join(f.src, "raw\xff.txt"))
+	run(t, f.src, "git", "add", "-A")
+	run(t, f.src, "git", "commit", "-qm", "rename onto a raw byte")
+	f.refreshTo()
+	if p := f.placementOf(c.ID); p == nil || p.Reason != placeUnavailable || p.Line != 0 || p.Path != "" {
+		t.Fatalf("placement: %+v", p)
+	}
+}
+
 func TestAChangedLineInARenamedFileNamesTheFileOnScreen(t *testing.T) {
 	f := newSyncFixture(t)
 	c := f.lineComment(f.rev, "a.go", 4, "RIGHT", "On y.", f.head)

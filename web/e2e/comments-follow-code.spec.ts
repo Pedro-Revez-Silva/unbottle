@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
@@ -83,4 +83,22 @@ test("a comment whose line is unchanged but outside the range on screen waits in
   await expect(thread).toContainText(`Written on ${short(first)}`);
   await expect.poll(() => lineAbove(page, thread)).toContain("// line 30");
   expect(second).not.toBe(first);
+});
+
+test("a comment whose file was renamed onto a path that isn't UTF-8 is not drawn in another file", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  const source = app.git("rev-parse", "--show-toplevel");
+  const raw = (byte: number) => Buffer.concat([Buffer.from(`${source}/raw`), Buffer.from([byte]), Buffer.from(".txt")]);
+  writeFileSync(raw(0xfe), "an unrelated line in a different file\n");
+  const first = await push(app, page, pr.id, { "source.txt": "the original reviewed line\n" });
+  await comment(app, page, pr.id, "source.txt", 1, "Keep this anchor on the source line.", first);
+  renameSync(resolve(source, "source.txt"), raw(0xff));
+  await push(app, page, pr.id, {});
+
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".diff-pane .line").filter({ hasText: "an unrelated line in a different file" })).toBeVisible();
+  await expect(page.locator(".diff-pane .thread")).toHaveCount(0);
+  await page.getByRole("tab", { name: /^Conversation/ }).click();
+  await expect(page.locator(".conv-item").filter({ hasText: "Keep this anchor on the source line." })).toContainText(`Written on ${short(first)}, an earlier version: that version couldn't be read.`);
 });
