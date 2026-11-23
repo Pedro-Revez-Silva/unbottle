@@ -365,6 +365,23 @@ unservable store); a withdrawal from Code and from History, the last withdrawal 
 explicit and plain locations, and a switch to private reaching an open page; another
 workspace; and 390 px phones.
 
+`web/e2e/demo.spec.ts` keeps the [local demo](tour.md) working. It is not part of the
+suite CI runs (there it is skipped, so it costs CI nothing); run it locally with
+`cd web && bun run test:demo`. It starts `deploy/demo/demo.sh up` in the foreground
+with the suite's binaries and web build, in a demo directory whose path has a space and
+an apostrophe, waits for its `env.sh`, and loads that file in a shell for the addresses
+and Bob's token. A second `up` on the same directory is refused. It then finds the story
+through the API, Git, the CLI and three pages: twelve open changes of which exactly the
+two on `src/tides.ts` overlap each other; `main`'s rule requiring `tests`, those two
+waiting for it and only the reviewed change ready to land; the review's passed and
+failed checks with the failure's finding at `src/rivers.ts` line 4; the one landed
+change, whose commit is the published `main` and carries its trailer in an anonymous
+clone; the private `field-notes` answering `404`; the secret file listed by the CLI
+through `env.sh` and by a session, its content refused to the session and served to a
+token; the Changes page, the review page and the public page with no session. It ends
+`up` with `SIGTERM`, as Ctrl-C would, and checks that it exits cleanly, that all three
+services stop answering and that the directory is removed.
+
 `web/e2e/public.spec.ts` drives the public pages against the real server with both
 settings on, from browser contexts that have no cookies: a visitor reading a public
 repository's name, description, published branches (and not an unpublished one), tree,

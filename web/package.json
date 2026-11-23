@@ -7,7 +7,8 @@
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b && tsc -p tsconfig.e2e.json",
     "test:unit": "bun test unit",
-    "test:e2e": "tsc -p tsconfig.e2e.json && playwright test"
+    "test:e2e": "tsc -p tsconfig.e2e.json && playwright test",
+    "test:demo": "tsc -p tsconfig.e2e.json && UNBOTTLE_DEMO_TEST=1 playwright test e2e/demo.spec.ts"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.104.1",

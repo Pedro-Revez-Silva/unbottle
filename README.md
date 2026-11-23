@@ -8,6 +8,10 @@ The [three-phase roadmap](docs/architecture.md#stages-toward-an-independent-plat
 separates the review experience, Git repository platform and future continuous
 versioning for agents.
 
+**See it in five minutes:** with Go, Bun, Git and curl, `deploy/demo/demo.sh up` starts a
+seeded local instance, and [the tour](docs/tour.md) walks through many agents' changes and their
+overlaps, a review with checks, a land gated by a required check, a published branch and a secret file.
+
 The review experience includes:
 
 - **Walkthroughs**: code is read in a logical order (sections of hunks), not alphabetically. Every changed hunk must appear somewhere, so nothing can hide.

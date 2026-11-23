@@ -972,6 +972,17 @@ accepted on eight paired whole-suite runs with no collision):
   development machine. It affects only the port unit tests, never a browser suite. Fix:
   when a block doesn't fit, take another slot and keep the first one reserved.
 
+### A writer's clone of a public repository
+
+Git sends credentials only when a server answers `401`, and `/git/{id}.git`
+answers a public repository's anonymous reads with its published copy, so
+`unbottle repo clone` (and any credential helper) gives a writer the published
+branches at their published commits instead of their own view, without saying
+so. `git -c http.proactiveAuth=basic` (Git 2.46 or later) works around it, as
+the [tour](tour.md#3-landing-through-the-queue-once-the-required-check-passed) does. The CLI should send
+credentials up front for its own clones and fetches; found while writing the
+tour (2026-11-22).
+
 ## P3: evaluate after the pilot
 
 - Optional external permission providers beyond GitHub inheritance and native grants.
