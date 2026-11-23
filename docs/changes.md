@@ -408,7 +408,11 @@ a conflict, and `sync -abort`, behave as before this answer existed: the command
 goes on to that conflict, and `-abort` sends the waiting sync, then reports
 `{"aborted": false}` (no sync is waiting) and exits 0. `watch` reports a busy answer as an `error` event with
 `"retrying": true` and keeps going, from its first round on; it sends the
-journaled write again on its next round.
+journaled write again on its next round. A file that changes while it is being read is an edit
+still in progress: `save` and `sync` stop with `file_busy` ("changed while being read;
+try again") and send nothing, and `watch` reports it as an `error` event with
+`"reason": "file_busy"` and `"retrying": true`, from its first round on, and reads the
+file again on its next round, saving it once it has stayed the same for `-settle`.
 
 | command | what it does |
 |---|---|

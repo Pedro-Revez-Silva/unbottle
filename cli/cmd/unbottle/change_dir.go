@@ -22,6 +22,8 @@ import (
 
 var chLockHeld atomic.Pointer[func()]
 
+var chRecordRead atomic.Pointer[func(path string)]
+
 var chLockWait = 10 * time.Second
 
 const (
@@ -422,6 +424,9 @@ func (d *chDir) record(p string) (chLocal, []byte, error) {
 	b, err := readNoFollow(d.root, p, 1<<40)
 	if err != nil {
 		return chLocal{}, nil, err
+	}
+	if hook := chRecordRead.Load(); hook != nil {
+		(*hook)(p)
 	}
 	info, err := d.root.Lstat(p)
 	if err != nil {

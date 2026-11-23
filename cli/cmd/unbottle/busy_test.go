@@ -99,7 +99,7 @@ func TestChangeCLIReportsAServerThatStaysBusyAsRetryable(t *testing.T) {
 	}
 }
 
-func TestWatchTreatsOnlyServerFailuresAsTemporaryInItsFirstRound(t *testing.T) {
+func TestOnlyServerFailuresCountAsServerTransient(t *testing.T) {
 	for _, c := range []struct {
 		err  error
 		want bool
