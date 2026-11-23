@@ -108,33 +108,58 @@ first), or the review's history of that revision would stop rendering.
 ### Busy database: lands and reviewed-PR merges
 
 Creates, saves and syncs answer a busy database with a retryable `503 busy`
-(see [changes](changes.md#rest)). The next step: lands and reviewed-PR merges
-answer busy retryably too, with guidance for each answer a land can give. That
-guidance can't be written correctly until the land under a busy database is
-fixed. Three rounds of review of an earlier attempt each found a real case
-(`archive/busy-database-all-routes`, reviews in its history). Start from this
-list:
-- **After the branch moved.** If recording a land fails and recovery then meets
-  a busy database, the land answers a generic `500` although the branch moved
-  (`finishLand`, then `recoverAfterMove` in
-  `server/internal/api/changes_land.go`). Reproduce: make the `land-commit`
-  stage hook fail the recording, take SQLite's write lock from a second
-  connection right after the rollback, and hold it past the 5-second wait. A
-  same-head land sent while the lock is still held also answers a generic
-  `500`, from `resolveLanding`. After unlock, it records the original commit
-  once. (An earlier attempt mapped that second answer to `busy`.)
-- **After a busy database fails a land before the move.** The land answers a
-  generic `500` and can leave its `landing` intent committed, so saves and syncs
-  answer `409 landing` until it is landed again or the server restarts.
-  Reproduce: hold the repository's ref lock until the change's `landing` column
-  is set, take SQLite's write lock, release the ref lock, and hold SQLite past
-  both 5-second waits (`finishLand`'s transaction and `clearLanding`). Retrying
-  `clearLanding` only widens the window; settle the intent under the land queue
-  instead.
-- **An unknown outcome confirmed against a different head.** After a `500`
-  before the move, another writer can save and land a different head. A read
-  of the change then shows `landed`, but not at the requested `expectedHead`.
-  Confirmation must compare the landed head with the requested one.
+(see [changes](changes.md#rest)). Lands and reviewed-PR merges do not. Three
+cases are reproduced on `main`:
+- **After the branch moved,** a land whose record fails and whose recovery
+  meets a busy database answers a generic `500`. So does a same-head land sent
+  while the database stays busy.
+- **Before the move,** a busy database answers a generic `500` and can leave
+  the `landing` intent set, so saves and syncs answer `409 landing` until the
+  change is landed again or the server restarts.
+- **An unknown outcome** can be confirmed as landed when another writer landed
+  a different head of the change.
+
+A second attempt (branch `fix/land-settles-under-busy-database`, unpushed at
+`c56cdc5`) went through four reviews. These decisions held and should be kept:
+- the land queue for the repository and branch owns the `landing` intent and
+  settles it, level-triggered;
+- a request never waits for settlement and never repairs an intent;
+- what this process has observed about a move is remembered and consulted
+  before Git;
+- `202` with `"recorded": false` means the branch moved and the record is
+  pending;
+- `409 change_closed` carries `head`, the head that landed.
+
+The reviews showed these are still unsolved. Each is named with its probe in
+`review4_probe_test.go.txt`:
+- a same-head retry queued behind a settlement sweep waits for it
+  (`TestReview4RetryWaitsForBackgroundSettlement`);
+- a retry still queued at shutdown is told nothing landed, although its head
+  moved the branch (`TestReview4ShutdownRetryClaimsNothingLanded`);
+- an intent found at start-up has no retry after a transient Git failure
+  (`TestReview4StartupDropsGitFailureIntent`);
+- start-up settlement runs outside what shutdown waits for
+  (`TestReview4StartupSettlementWritesAfterDisableReturns`);
+- an expired retry timer can detach its replacement, leaving more than one
+  pending pass for the branch (traced, no probe);
+- a busy read before the move, and a busy read-back after the record is
+  written, each answer a generic failure
+  (`TestReview4BusyTargetLookupBeforeMoveAnswersInternalError`,
+  `TestReview4SuccessfulMoveAnswersGenericFailureWhenReadbackIsBusy`);
+- a reviewed PR closed while its merge's record is pending loses its merged
+  commit (`TestReview4CloseErasesPendingReviewedMerge`);
+- the branch's docs say a recorded reviewed-PR land sent again answers `200`;
+  it answers `409 review_changed`
+  (`TestReview4ReviewedRetryAfterQueueRecordsIt`).
+
+Each fix opened another case. Design the land's states and transitions on paper
+first, then build once. The states are not started, intent set, moved and
+recorded. For each, write down what a request, a retry, a sweep, shutdown and
+start-up may do. The reproductions, the load runs, the four review reports and
+their probe tests are in
+`local test-reports archive`.
+
+These cases were always outside that change, and remain open:
 - **`target_moving` on a pinned merge.** A reviewed-PR merge can answer `409
   target_moving` with no retry delay. The identical merge, with the same
   `expectedHeadSha`, lands once the target stops moving.
