@@ -32,7 +32,9 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const wt = useQuery({ queryKey: ["walkthrough", id, head, rangeKey], queryFn: () => api.walkthrough(id, range), enabled: !!head });
   const comments = useQuery({ queryKey: ["comments", id], queryFn: () => api.comments(id) });
   const placementRetries = useRef({ id, count: 0 });
-  const unplaced = (comments.data ?? []).some((c) => c.placement && (c.placement.reason === "not_placed" || c.placement.revision !== head));
+  const unplaced = (comments.data ?? []).some(
+    (c) => (c.placement && (c.placement.reason === "not_placed" || c.placement.revision !== head)) || (!c.placement && !c.parentId && !!c.filePath && !!c.line && !!c.commitSha && c.commitSha !== head),
+  );
   const refetchComments = comments.refetch;
   useEffect(() => {
     if (placementRetries.current.id !== id) placementRetries.current = { id, count: 0 };

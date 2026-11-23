@@ -23,12 +23,16 @@ export const earlierNote = (c: Comment, reason: EarlierReason) => `${writtenOn(c
 
 export function whereabouts(root: Comment, manifest: DiffManifest | undefined): Whereabouts {
   const p = root.placement;
-  if (!p) return { kind: "as-written" };
+  if (!p) return readBeforeAPush(root, manifest) ? { kind: "earlier", reason: "not_placed" } : { kind: "as-written" };
   if (p.reason !== undefined) return { kind: "earlier", reason: p.reason };
   if (!manifest || p.revision !== manifest.to || p.line === undefined || !p.path) return { kind: "earlier", reason: "not_placed" };
   const line = p.line;
   const hunk = manifest.files.find((f) => f.path === p.path)?.hunks.find((h) => h.newLines > 0 && line >= h.newStart && line < h.newStart + h.newLines);
   return hunk ? { kind: "followed", hunkId: hunk.id, path: p.path, line } : { kind: "earlier", reason: "outside" };
+}
+
+export function readBeforeAPush(root: Comment, manifest: DiffManifest | undefined) {
+  return !!manifest && !root.parentId && !!root.filePath && !!root.line && !!root.commitSha && root.commitSha !== manifest.to;
 }
 
 export function rootOf(c: Comment, byId: Map<number, Comment>) {
@@ -39,7 +43,8 @@ export function earlierByFile(comments: Comment[], manifest: DiffManifest | unde
   const out = new Map<string, number>();
   for (const c of comments) {
     if (c.parentId || !c.filePath || whereabouts(c, manifest).kind !== "earlier") continue;
-    out.set(c.filePath, (out.get(c.filePath) ?? 0) + 1);
+    const path = c.placement?.path ?? c.filePath;
+    out.set(path, (out.get(path) ?? 0) + 1);
   }
   return out;
 }
