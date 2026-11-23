@@ -409,7 +409,7 @@ func readNoFollow(r *os.Root, name string, limit int64) ([]byte, error) {
 	if !os.SameFile(before, after) {
 		return nil, chFail("file_busy", map[string]any{"path": name}, "%s was replaced while being read; try again", name)
 	}
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	b, err := io.ReadAll(io.LimitReader(&firstChunkHook{r: f, name: name}, limit+1))
 	if err != nil {
 		return nil, err
 	}

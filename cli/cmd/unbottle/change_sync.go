@@ -451,7 +451,7 @@ func (d *chDir) resolveSync(ctx context.Context, api *chAPI, allow bool, takes [
 		if !info.Mode().IsRegular() {
 			return chFail("unsupported_file", map[string]any{"path": cp.Path}, "%s must be a regular file (or deleted) to resolve the conflict", cp.Path)
 		}
-		rec, data, err := d.record(cp.Path)
+		rec, data, err := d.recordToSend(cp.Path)
 		if err != nil {
 			return err
 		}

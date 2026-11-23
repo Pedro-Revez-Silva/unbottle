@@ -769,7 +769,7 @@ func (d *chDir) buildSave(s *chScan, msg string) (*chWrite, error) {
 		ops = append(ops, chSaveOp{Op: "delete", Path: p})
 	}
 	for _, put := range s.puts {
-		rec, data, err := d.record(put.Path)
+		rec, data, err := d.recordToSend(put.Path)
 		if err != nil {
 			return nil, err
 		}

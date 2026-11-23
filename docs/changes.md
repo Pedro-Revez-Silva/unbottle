@@ -408,7 +408,15 @@ a conflict, and `sync -abort`, behave as before this answer existed: the command
 goes on to that conflict, and `-abort` sends the waiting sync, then reports
 `{"aborted": false}` (no sync is waiting) and exits 0. `watch` reports a busy answer as an `error` event with
 `"retrying": true` and keeps going, from its first round on; it sends the
-journaled write again on its next round. A file that changes while it is being read is an edit
+journaled write again on its next round. A file whose content a `save` or `sync` sends is read twice
+in full, and the content is sent only if both reads are the same bytes and the open
+file's size, modification time, change time and inode are the same after the reads
+as before them; otherwise the command stops with `file_busy`. No clock decides it:
+a file written a moment before the command is sent at once when both reads agree.
+Files a scan only compares with what was recorded are read once. The second read
+costs about 2.4 ms on an 8 MiB file, the largest a save carries (6.3 ms for one read
+with hashing, 8.8 ms for two; warm page cache, AMD Ryzen 9 5900X, measured once on
+23 November). A file that changes while it is being read is an edit
 still in progress. `save` and `sync` stop with `file_busy` ("changed while being read;
 try again"). A file found busy before the command sends its write stops it without
 sending that write; a journaled write left by an earlier interrupted command may
