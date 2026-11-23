@@ -423,10 +423,14 @@ In the walkthrough panel, each proposal shows as a banner ("@bot proposed a walk
   revision couldn't be read, or it hasn't been placed yet. Its file's header
   counts such comments. `GET /api/prs/{id}/comments` carries this as
   `placement` on each such comment (`revision`, then `path`, `line` and `side`
-  when it maps, or `reason` when it doesn't, and `writtenText`). Placing costs one
-  cached diff per earlier revision and one file read per line quoted, at most 16
-  new ones per request; the rest are `not_placed` and the page reads the
-  comments again, up to three times.
+  when it maps, or `reason` when it doesn't, with `path` naming the file on
+  screen when its line changed in a renamed file, and `writtenText`). A path that
+  isn't valid UTF-8 is never placed (`unavailable`). Placing costs one cached
+  diff per earlier revision and one file read per file quoted (a changed line is
+  quoted from the diff), at most 16 of these not already remembered per request.
+  A comment whose diff is past that limit is `not_placed`, and the page reads the
+  comments again, up to three times. A quote past it is left out until a later
+  read of the comments.
   GitHub synchronization uses the original actor and stable operation markers;
   retries and restarts reconcile existing copies before creating new ones.
   Replies and thread resolution preserve their dependencies in the queue.

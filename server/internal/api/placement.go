@@ -3,7 +3,9 @@ package api
 import (
 	"container/list"
 	"context"
+	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/diff"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gitx"
@@ -89,8 +91,8 @@ func (pl *placer) place(c Comment) (*Placement, *pendingText) {
 	}
 	m := mapLine(d, c.FilePath, c.Line)
 	if m.reason != "" {
-		out := &Placement{Revision: pl.head, Reason: m.reason, WrittenText: m.text}
-		if m.text == nil {
+		out := &Placement{Revision: pl.head, Path: m.path, Reason: m.reason, WrittenText: m.text}
+		if m.text == nil && m.reason != placeUnavailable {
 			return out, &pendingText{rev: c.CommitSHA, path: c.FilePath, line: c.Line}
 		}
 		return out, nil
@@ -109,12 +111,14 @@ func (pl *placer) diff(rev string) (*diff.Diff, string) {
 	if pl.failed[rev] {
 		return nil, placeUnavailable
 	}
-	if !pl.s.Cache.Has(repoCacheKey(pl.repo)+":"+rev, pl.head) {
-		if pl.budget <= 0 {
-			return nil, placeNotPlaced
-		}
-		pl.budget--
+	if d, ok := pl.s.Cache.Peek(repoCacheKey(pl.repo)+":"+rev, pl.head); ok {
+		pl.diffs[rev] = d
+		return d, ""
 	}
+	if pl.budget <= 0 {
+		return nil, placeNotPlaced
+	}
+	pl.budget--
 	d, err := pl.s.diffFor(pl.ctx, pl.repo, rev, pl.head)
 	if err != nil {
 		pl.failed[rev] = true
@@ -152,10 +156,16 @@ type mappedLine struct {
 }
 
 func mapLine(d *diff.Diff, path string, line int) mappedLine {
+	if !utf8.ValidString(path) || strings.ContainsRune(path, utf8.RuneError) {
+		return mappedLine{reason: placeUnavailable}
+	}
 	for _, f := range d.Files {
 		old := f.Path
 		if f.OldPath != "" {
 			old = f.OldPath
+		}
+		if !utf8.ValidString(old) && strings.ToValidUTF8(old, string(utf8.RuneError)) == path {
+			return mappedLine{reason: placeUnavailable}
 		}
 		if old != path || f.Status == "added" {
 			continue
@@ -164,7 +174,7 @@ func mapLine(d *diff.Diff, path string, line int) mappedLine {
 			return mappedLine{reason: placeFileGone, text: removedText(f, line)}
 		}
 		if f.Binary {
-			return mappedLine{reason: placeChanged}
+			return mappedLine{path: f.Path, reason: placeChanged}
 		}
 		offset := 0
 		for _, h := range f.Hunks {
@@ -184,9 +194,9 @@ func mapLine(d *diff.Diff, path string, line int) mappedLine {
 					if l.Kind == " " {
 						return mappedLine{path: f.Path, line: l.New, text: &t}
 					}
-					return mappedLine{reason: placeChanged, text: &t}
+					return mappedLine{path: f.Path, reason: placeChanged, text: &t}
 				}
-				return mappedLine{reason: placeChanged}
+				return mappedLine{path: f.Path, reason: placeChanged}
 			}
 			offset += h.NewLines - h.OldLines
 		}

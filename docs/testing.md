@@ -22,8 +22,12 @@ difference changes or removes; a shifted line and a line inside a changed hunk
 follow their text; a rename is followed; a deleted file, the left side and an
 unreadable revision are reported for that comment only; a comment on the shown
 revision and a reply carry no placement; and one request does at most 16 new
-pieces of Git work. `web/unit/placement.test.ts` covers where the page draws each
-outcome (the backlog's three cases by name), and
+pieces of Git work. A path that isn't valid UTF-8 is never placed, and a changed
+line in a renamed file names the file on screen. `web/unit/placement.test.ts`
+covers where the page draws each outcome, including the three ways the page used
+to draw an earlier comment at its stored line number (same hunk shifted, hunk
+changed, no hunk at that line), comments read before a push, a return to the
+comment's own revision and a renamed file's count; and
 `web/e2e/comments-follow-code.spec.ts` the three outcomes a reader sees.
 
 Publishing a review's pending comments is covered by

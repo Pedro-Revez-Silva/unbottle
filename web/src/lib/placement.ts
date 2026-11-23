@@ -22,6 +22,7 @@ export const writtenOn = (c: Comment) => `Written on ${short(c.commitSha)}`;
 export const earlierNote = (c: Comment, reason: EarlierReason) => `${writtenOn(c)}, an earlier version: ${reasonText[reason]}.`;
 
 export function whereabouts(root: Comment, manifest: DiffManifest | undefined): Whereabouts {
+  if (manifest && root.commitSha === manifest.to) return { kind: "as-written" };
   const p = root.placement;
   if (!p) return readBeforeAPush(root, manifest) ? { kind: "earlier", reason: "not_placed" } : { kind: "as-written" };
   if (p.reason !== undefined) return { kind: "earlier", reason: p.reason };
