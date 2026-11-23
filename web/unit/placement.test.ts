@@ -53,4 +53,19 @@ describe("where a line comment from an earlier revision is drawn", () => {
     const reply = comment({ id: 2, parentId: 1, placement: undefined, commitSha: H });
     expect(earlierByFile([root, reply], manifest).get("a.go")).toBe(1);
   });
+
+  test("comments read before a push are not drawn on the new head until they are read again", () => {
+    const c = comment({ commitSha: "e".repeat(40) });
+    expect(whereabouts(c, manifest)).toEqual({ kind: "earlier", reason: "not_placed" });
+    expect(earlierByFile([c], manifest).get("a.go")).toBe(1);
+  });
+
+  test("a comment on a renamed file is counted under the file's name on screen", () => {
+    const renamed: DiffManifest = { ...manifest, files: [{ path: "b.go", oldPath: "a.go", status: "renamed", adds: 0, dels: 0, hunks: [] }] };
+    const c = comment({ placement: { revision: H, path: "b.go", line: 4, side: "RIGHT" } });
+    expect(whereabouts(c, renamed)).toEqual({ kind: "earlier", reason: "outside" });
+    const counts = earlierByFile([c], renamed);
+    expect(counts.get("b.go")).toBe(1);
+    expect(counts.get("a.go")).toBeUndefined();
+  });
 });
