@@ -283,6 +283,84 @@ func TestAPendingCommentWithNoRecordedRevisionIsPublishedOnTheSubmittedHeadAsBef
 	}
 }
 
+func TestAnEarlierRevisionCommentWithoutASyncMarkerReachesGitHubOnceAfterALostAnswer(t *testing.T) {
+	f := newSyncFixture(t)
+	draft := f.pendingComment(f.rev, 4, "Draft from before sync markers.", f.head)
+	if _, err := f.srv.DB.Exec(`UPDATE comments SET sync_key='' WHERE id=?`, draft.ID); err != nil {
+		t.Fatal(err)
+	}
+	moved := f.pushAndRefresh(insertedAbove)
+	f.fake.FailAfter("POST /repos/o/r/pulls/1/comments$", 502, 1)
+	f.submit(f.rev, "APPROVE", "", moved)
+	f.attempt()
+	f.restart()
+	f.due()
+	drainAll(t, f.srv)
+	if code := f.author.do("POST", f.base+"/sync-comments", nil, nil); code != 200 {
+		t.Fatalf("pull: %d", code)
+	}
+	remote := 0
+	for _, c := range f.fake.ReviewComments() {
+		if strings.Contains(fmt.Sprint(c["body"]), "Draft from before sync markers.") {
+			remote++
+		}
+	}
+	local := 0
+	for _, c := range f.comments(f.author) {
+		if c.Body == "Draft from before sync markers." {
+			local++
+		}
+	}
+	if remote != 1 || local != 1 {
+		t.Fatalf("copies: GitHub %d, Unbottle after a pull %d, want one each", remote, local)
+	}
+}
+
+func TestDiscardingAnAcceptedButUnconfirmedReviewKeepsAnEarlierRevisionComment(t *testing.T) {
+	f := newSyncFixture(t)
+	draft := f.pendingComment(f.rev, 4, "Written before the push.", f.head)
+	moved := f.pushAndRefresh(insertedAbove)
+	f.fake.FailAfter("POST /repos/o/r/pulls/1/reviews$", 502, 1)
+	rv := f.submit(f.rev, "APPROVE", "", moved)
+	f.attempt()
+	jid, state, phase, _, _ := f.job(fmt.Sprintf("review:%d", rv.ID))
+	if state != "queued" || phase != "sent" || f.fake.Reviews() != 1 {
+		t.Fatalf("review job %s/%s with %d GitHub reviews, want an accepted but unconfirmed review", state, phase, f.fake.Reviews())
+	}
+	if code := f.rev.do("POST", fmt.Sprintf("/api/sync/jobs/%d/discard", jid), nil, nil); code != 204 {
+		t.Fatalf("discard: %d", code)
+	}
+	f.restart()
+	f.due()
+	drainAll(t, f.srv)
+	gc := f.githubReviewComment("Written before the push.")
+	if gc["commit_id"] != f.head || len(f.fake.ReviewComments())+len(f.fake.IssueComments()) != 1 {
+		t.Fatalf("GitHub copies: %v %v", f.fake.ReviewComments(), issueBodies(f.fake))
+	}
+	if c := f.comments(f.author)[draft.ID]; c.GitHubID == 0 {
+		t.Fatal("the comment was not mapped to its GitHub copy")
+	}
+}
+
+func TestAnEarlierRevisionCommentWhoseCommitLeftThePRBecomesALinkedConversationComment(t *testing.T) {
+	f := newSyncFixture(t)
+	written := f.head
+	draft := f.pendingComment(f.rev, 4, "Written on a commit later rewritten away.", written)
+	run(t, f.src, "git", "reset", "--hard", "main")
+	moved := f.pushAndRefresh(insertedAbove)
+	f.fake.RejectCommitOutsidePR("POST /repos/o/r/pulls/1/comments$", -1)
+	f.submit(f.rev, "APPROVE", "", moved)
+	drainAll(t, f.srv)
+	f.fake.ClearFaults()
+	bodies := issueBodies(f.fake)
+	if f.fake.Reviews() != 1 || len(f.fake.ReviewComments()) != 0 || len(bodies) != 1 || !strings.Contains(bodies[0], "a.go` line 4** at `"+written[:7]+"`") || !strings.Contains(bodies[0], "Written on a commit later rewritten away.") {
+		t.Fatalf("GitHub: %d reviews, review comments %v, conversation %v", f.fake.Reviews(), f.fake.ReviewComments(), bodies)
+	}
+	if c := f.comments(f.author)[draft.ID]; c.GitHubID == 0 || c.CommitSHA != written {
+		t.Fatalf("published comment: %+v", c)
+	}
+}
+
 func commentSyncKey(t *testing.T, db *sql.DB, id int64) string {
 	t.Helper()
 	var k string

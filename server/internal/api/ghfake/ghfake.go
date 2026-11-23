@@ -268,6 +268,13 @@ func (f *Fake) RejectReviewPlacement(prefix string, n int) {
 	f.mu.Unlock()
 }
 
+func (f *Fake) RejectCommitOutsidePR(prefix string, n int) {
+	f.mu.Lock()
+	f.faults = append(f.faults, &fault{prefix: prefix, status: 422, times: n,
+		response: `{"message":"Validation Failed","errors":[{"resource":"PullRequestReviewComment","field":"pull_request_review_thread.end_commit_oid","code":"custom","message":"pull_request_review_thread.end_commit_oid is not part of the pull request"}]}`})
+	f.mu.Unlock()
+}
+
 // FailAfter applies the next n matching requests but answers status, so the caller can't
 // tell whether they took effect.
 func (f *Fake) FailAfter(prefix string, status, n int) {

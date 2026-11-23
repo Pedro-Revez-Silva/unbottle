@@ -92,3 +92,28 @@ func TestIsPlacementError(t *testing.T) {
 		}
 	}
 }
+
+func TestIsCommitOutsidePR(t *testing.T) {
+	resp := func(code int, msg string, errs ...github.Error) error {
+		return &github.ErrorResponse{Response: &http.Response{StatusCode: code, Header: http.Header{}}, Message: msg, Errors: errs}
+	}
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"thread end commit", resp(422, "Validation Failed", github.Error{Resource: "PullRequestReviewComment", Field: "pull_request_review_thread.end_commit_oid", Code: "custom", Message: "pull_request_review_thread.end_commit_oid is not part of the pull request"}), true},
+		{"commit id field", resp(422, "Validation Failed", github.Error{Resource: "PullRequestReviewComment", Field: "commit_id", Code: "invalid"}), true},
+		{"message only", resp(422, "commit_id is not part of the pull request"), true},
+		{"review resource", resp(422, "Validation Failed", github.Error{Resource: "PullRequestReview", Field: "commit_id", Code: "invalid"}), false},
+		{"line placement", resp(422, "Validation Failed", github.Error{Resource: "PullRequestReviewComment", Field: "line", Code: "invalid", Message: "Line could not be resolved"}), false},
+		{"generic validation", resp(422, "Validation Failed"), false},
+		{"server error", resp(502, "commit_id is not part of the pull request"), false},
+		{"network", &url.Error{Op: "Post", URL: "x", Err: errors.New("connection reset")}, false},
+	}
+	for _, c := range cases {
+		if got := IsCommitOutsidePR(c.err); got != c.want {
+			t.Errorf("%s: IsCommitOutsidePR = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
