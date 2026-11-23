@@ -836,6 +836,22 @@ the first run (4 min 59 s) and the other packages' in the second (5 min 51 s, wi
 `cli/cmd/unbottle` taking 139 s). The 20-minute limit in `deploy/ci/go-test.sh` is
 headroom, not the fix.
 
+### Changes store: a Git process killed as its call ends can go back to the pool
+
+`proc.guard` in `server/internal/changes/proc.go` arms two kills for each call on a
+pooled Git process, the 30-second process timeout and the request context's
+cancellation, and marks the process broken only when the call's function fails or the
+context has ended by the time it checks; the deferred stops run after that check. A
+timeout that fires after the function returned, or a cancellation between the check
+and the stop, kills the process without marking it, and `pool.put` returns the dead
+process to the idle list. The next call on it fails: `pool.with` retries once on a
+fresh process, but `pool.once`, which `MoveBranch` uses for its ref update, does not.
+Found on 22 November while fixing how a cancelled read is reported
+(`t3/fix-change-export-eof`) and left unfixed because no test showed it
+deterministically then. Fix: stop both kills before the checks and treat a stop that
+returns false as a broken process; a test can set `processTimeout` to a few
+milliseconds and run a function that outlives it without touching the process.
+
 ### Go tests that still depend on time
 
 Found while making the Go tests wait for events instead of sleeping (22 November;

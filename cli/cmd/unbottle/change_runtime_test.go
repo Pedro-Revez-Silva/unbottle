@@ -36,8 +36,19 @@ type ctEnv struct {
 
 var ctBuild struct {
 	once        sync.Once
+	dir         string
 	server, cli string
 	err         error
+}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if ctBuild.dir != "" {
+		if err := os.RemoveAll(ctBuild.dir); err != nil {
+			fmt.Fprintf(os.Stderr, "removing the binaries the tests built: %v\n", err)
+		}
+	}
+	os.Exit(code)
 }
 
 func ctBinaries(t *testing.T) (string, string) {
@@ -50,6 +61,7 @@ func ctBinaries(t *testing.T) (string, string) {
 			ctBuild.err = err
 			return
 		}
+		ctBuild.dir = dir
 		ctBuild.server, ctBuild.cli = filepath.Join(dir, "unbottle-server"), filepath.Join(dir, "unbottle")
 		for out, pkg := range map[string]string{ctBuild.server: "./server/cmd/unbottle", ctBuild.cli: "./cli/cmd/unbottle"} {
 			cmd := exec.Command("go", "build", "-buildvcs=false", "-o", out, pkg)
