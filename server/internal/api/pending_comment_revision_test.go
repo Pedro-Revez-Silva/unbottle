@@ -261,6 +261,28 @@ func TestPendingCommentOnAnUnlinkedPRKeepsItsRevision(t *testing.T) {
 	}
 }
 
+func TestAPendingCommentWithNoRecordedRevisionIsPublishedOnTheSubmittedHeadAsBefore(t *testing.T) {
+	f := newSyncFixture(t)
+	draft := f.pendingComment(f.rev, 4, "Stored before revisions were recorded.", f.head)
+	if _, err := f.srv.DB.Exec(`UPDATE comments SET commit_sha='' WHERE id=?`, draft.ID); err != nil {
+		t.Fatal(err)
+	}
+	moved := f.pushAndRefresh(insertedAbove)
+	before := f.lastJobID()
+
+	rv := f.submit(f.rev, "COMMENT", "", moved)
+
+	jobs := f.jobsAfter(before)
+	var pl reviewPayload
+	json.Unmarshal([]byte(jobs[0].Payload), &pl)
+	if len(jobs) != 1 || pl.Commit != moved || len(pl.Comments) != 1 || pl.Comments[0].ID != draft.ID {
+		t.Fatalf("queued jobs: %v", jobs)
+	}
+	if c := f.comments(f.rev)[draft.ID]; c.CommitSHA != moved || c.Pending || c.ReviewID != rv.ID {
+		t.Fatalf("published comment: %+v", c)
+	}
+}
+
 func commentSyncKey(t *testing.T, db *sql.DB, id int64) string {
 	t.Helper()
 	var k string

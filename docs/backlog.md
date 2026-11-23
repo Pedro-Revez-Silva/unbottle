@@ -252,23 +252,25 @@ gap for a review that becomes outdated. What holds: a Land submitted then is
 refused as `review_outdated` (the review is checked before required checks are
 evaluated), and the dialog reads the status again.
 
-### Review submission: pending comments keep their old positions
+### Line comments from an earlier revision are drawn at today's line number
 
-A reviewer writes a pending line comment on revision A (say `a.go`, line 20,
-right side; it is stored with `commit_sha` A). The pull request then moves to
-revision B, for example a push or an updated change review that inserts a line
-above that code. The reviewer submits the review on B. `submitReviewFor` in
-`server/internal/api/reviews.go` publishes every pending comment of the
-reviewer with `commit_sha` set to B (`UPDATE comments SET pending=0,
-commit_sha=?`) and the line, side and path written on A unchanged. For a
-GitHub-linked pull request, the review payload it builds (`reviewPayload` with
-`Commit: p.HeadSHA` and each comment's `Path`, `Line` and `Side`) does the same.
-So the comment is published at B line 20, one line above the code it was
-written on. A pending comment must keep the revision it was written on, be
-moved to its line on B, or be refused with the reviewer told, rather than be
-republished at the old position against the new revision. Line comments saved
-at once already state their head (`expectedHeadSha`) and are refused when the
-pull request moved.
+A line comment written on an earlier revision, whether saved at once or published
+from a pending draft (both keep the revision they were written on), is drawn at
+its stored line number of the revision being shown. When lines moved it sits on
+other code, and nowhere does the page say which revision a comment was written
+on (only reviews show theirs). `DiffView.tsx` places a thread in three ways:
+
+- its stored hunk is still in the shown diff (hunk IDs hash the file and its
+  changed lines, so the same hunk can sit at other line numbers): drawn at the
+  stored line inside that hunk, which after a shift is other code;
+- its hunk changed: matched by file and line to whichever current hunk contains
+  that line number, which is other code;
+- no current hunk contains that line: not drawn in the diff, and the
+  Conversation tab still lists it as `path:line`, jumping to that line of the
+  shown revision.
+
+On GitHub a comment keeps its commit, so GitHub shows it where it was written,
+or as outdated.
 
 ### Review page: a failed PR refresh discards the verdict draft
 

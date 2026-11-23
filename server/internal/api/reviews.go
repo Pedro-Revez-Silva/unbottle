@@ -160,7 +160,7 @@ func (s *Server) submitReviewFor(ctx context.Context, p PR, repo Repo, event, bo
 		return Review{}, err
 	}
 	rid, _ := res.LastInsertId()
-	if _, err := tx.ExecContext(ctx, `UPDATE comments SET pending=0, commit_sha=?, review_id=? WHERE pr_id=? AND author_id=? AND pending=1 AND github_id=0`, p.HeadSHA, rid, p.ID, uid); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE comments SET pending=0, review_id=?, commit_sha=CASE WHEN commit_sha='' THEN ? ELSE commit_sha END WHERE pr_id=? AND author_id=? AND pending=1 AND github_id=0`, rid, p.HeadSHA, p.ID, uid); err != nil {
 		return Review{}, err
 	}
 	// A verdict also records the head as reviewed, powering "changes since your review".
@@ -175,9 +175,11 @@ func (s *Server) submitReviewFor(ctx context.Context, p PR, repo Repo, event, bo
 		pl := reviewPayload{Event: event, Body: body, Commit: p.HeadSHA, Comments: []reviewComment{}}
 		// A reviewer's verdicts reach GitHub in the order given: the latest one counts there.
 		keys := []jobKey{subj(rkey), dep(fmt.Sprintf("reviewer:%d:u%d", p.ID, uid))}
-		var fallback []Comment
+		var fallback, earlier []Comment
 		for _, c := range pending {
-			if inDiff(c.FilePath, c.Line, c.Side) {
+			if c.CommitSHA != "" && c.CommitSHA != p.HeadSHA {
+				earlier = append(earlier, c)
+			} else if inDiff(c.FilePath, c.Line, c.Side) {
 				pl.Comments = append(pl.Comments, reviewComment{ID: c.ID, Key: c.syncKey, Path: c.FilePath, Line: c.Line, Side: c.Side, Body: c.Body})
 				keys = append(keys, subj(fmt.Sprintf("comment:%d", c.ID)))
 			} else {
@@ -188,9 +190,12 @@ func (s *Server) submitReviewFor(ctx context.Context, p PR, repo Repo, event, bo
 			return Review{}, err
 		}
 		for _, c := range fallback {
-			ck := fmt.Sprintf("comment:%d", c.ID)
-			if _, err := enqueue(ctx, tx, newJob{Kind: jobCommentCreate, PRID: p.ID, Entity: ck, Actor: user,
-				Payload: commentCreatePayload{Mode: "anchored", Body: c.Body}, Keys: []jobKey{subj(ck), dep(rkey)}}); err != nil {
+			if err := queueReviewCommentAlone(ctx, tx, p.ID, user, rkey, c, "anchored"); err != nil {
+				return Review{}, err
+			}
+		}
+		for _, c := range earlier {
+			if err := queueReviewCommentAlone(ctx, tx, p.ID, user, rkey, c, "line"); err != nil {
 				return Review{}, err
 			}
 		}
@@ -216,6 +221,13 @@ func (s *Server) submitReviewFor(ctx context.Context, p PR, repo Repo, event, bo
 		}
 	}
 	return Review{}, errf(500, "review not saved")
+}
+
+func queueReviewCommentAlone(ctx context.Context, tx execer, prID int64, user, rkey string, c Comment, mode string) error {
+	ck := fmt.Sprintf("comment:%d", c.ID)
+	_, err := enqueue(ctx, tx, newJob{Kind: jobCommentCreate, PRID: prID, Entity: ck, Actor: user,
+		Payload: commentCreatePayload{Mode: mode, Body: c.Body}, Keys: []jobKey{subj(ck), dep(rkey)}})
+	return err
 }
 
 // githubPlaceable reports whether GitHub's PR diff contains a line. GitHub diffs the merge

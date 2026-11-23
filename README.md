@@ -399,6 +399,10 @@ In the walkthrough panel, each proposal shows as a banner ("@bot proposed a walk
   at a time, and Edit is not offered while the PR is being read again.
 - **Reviews:** pending comments stay private until the reviewer submits a verdict.
   The verdict, reviewed revision, comments, and outgoing work are saved locally.
+  Each pending line comment is published on the revision it was written on; the
+  verdict is bound to the head submitted. On GitHub, the review for that head
+  carries the comments written on it, and a comment written on an earlier
+  revision is sent on its own with that revision's commit.
   GitHub synchronization uses the original actor and stable operation markers;
   retries and restarts reconcile existing copies before creating new ones.
   Replies and thread resolution preserve their dependencies in the queue.

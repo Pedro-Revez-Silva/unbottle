@@ -14,6 +14,14 @@ rebase, frozen candidates, server validation and release promotion. Fault tests
 check object/metadata boundaries, missing content, transaction rollback and restart.
 The configured validator runs declarative rules, not arbitrary build commands.
 
+Publishing a review's pending comments is covered by
+`server/internal/api/pending_comment_revision_test.go`: a comment written on one
+revision and submitted after the PR moved keeps that revision, path, line and side
+in Unbottle and on GitHub; a review whose comments were all written on the
+submitted head queues the same jobs and payloads as before; a review mixing both
+sends each on its own commit; an unlinked PR keeps the revision too; and a
+pending comment with no recorded revision is published on the submitted head.
+
 PR text revisions are covered by `server/internal/api/pr_text_revision_test.go`
 and `server/internal/db/migrate23_test.go`: the revision rises on every title or
 description write and on nothing else, including a rename imported from GitHub, a
