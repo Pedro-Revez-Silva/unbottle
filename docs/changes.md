@@ -417,8 +417,11 @@ while it updates the directory after the server accepted its write: it then stop
 with `file_busy` although the change has already moved. `watch` treats the directory being edited the same way from start-up on: a file
 that changes or disappears while it is read, or the directory's `state.json` replaced
 by another command, is an `error` event with `"retrying": true`, and the next round
-reads the directory again. A `state.json` that goes missing is not an edit: `watch`
-stops with `not_a_change_dir`, as it does when started without one. What it then saves is what it reads when it builds the save, which
+reads the directory again. A `state.json` that is missing when `watch` starts, or goes
+missing while it starts, ends it with `not_a_change_dir`; a file replaced by a symbolic
+link between the check and the open of its read still ends it at start-up, and a
+`state.json` or journal lost or damaged after start-up is retried on every interval
+(see "watch: what should end it and what should not" in the [backlog](backlog.md)). What it then saves is what it reads when it builds the save, which
 can be a newer finished edit than the one that settled; that edit is not held back for
 another `-settle`. Anything else at start-up still ends `watch`: a directory that is not
 a change directory, metadata it cannot trust, a head the server refuses or a journal it

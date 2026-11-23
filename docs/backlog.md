@@ -928,6 +928,35 @@ deterministically then. Fix: stop both kills before the checks and treat a stop 
 returns false as a broken process; a test can set `processTimeout` to a few
 milliseconds and run a function that outlives it without touching the process.
 
+### watch: what should end it and what should not
+
+The rule the 23 November re-checks of `fix/watch-file-changed-while-read` point to:
+churn in the working files never ends `unbottle change watch`, in any round; a directory
+that has stopped being a usable change directory ends it, in any round. Start-up and
+the first round follow it since that change (one classification, `startupTemporary` in
+`cli/cmd/unbottle/change_api.go`). Three cases do not follow it yet; the reviewer's probes
+are in `local test-reports archive`
+(`additional_probe_test.go`, with `additional-probes-overlay.json` and the logs beside it):
+
+- `state.json` moved away after start-up: later rounds report `not_a_change_dir` with
+  `"retrying": true` on every interval instead of stopping
+  (`TestRecheckLaterRoundPermanentDirectoryErrors/missing_state`).
+- `state.json`, `write.json` or `apply.json` left truncated after start-up: later rounds
+  retry the decode error on every interval and never scan again
+  (`TestRecheckLaterRoundPermanentDirectoryErrors/malformed_state`,
+  `.../malformed_write_journal`, `.../malformed_apply_journal`).
+- A working file replaced by a symbolic link between the read's check and its open
+  (a link to itself, or to a path outside the checkout): the open fails with "too many
+  levels of symbolic links" or "path escapes from parent", which start-up treats as fatal;
+  a later round retries once and then reports the link as `not_saved`
+  (`TestRecheckWatchWhenFileBecomesSymlinkWhileOpened`, `cyclic` and `outside_checkout`,
+  `first_round` and `later_round`). Fixing it belongs in the read path one-shot `save` and
+  `sync` share, so they would refuse that race with `file_busy` instead of the raw error.
+
+The first two are the later-round retry policy that predates the change (every error that
+is not a definite server answer, `head_moved`, `change_closed` or `metadata_unsafe` is
+retried); making them fatal means one classification for every round and every error.
+
 ### Go tests that still depend on time
 
 Found while making the Go tests wait for events instead of sleeping (22 November;
