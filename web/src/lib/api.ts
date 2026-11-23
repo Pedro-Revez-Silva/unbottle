@@ -388,7 +388,7 @@ export type RepoInfo = Repo & {
   permission: RepoPermission;
   canWrite: boolean;
   canAdmin: boolean;
-  clone: { http: string | null; enabled: boolean };
+  clone: { http: string | null; enabled: boolean; publicHttp?: string };
   protections?: BranchProtection[];
   githubUrl?: string;
 };

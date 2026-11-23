@@ -630,8 +630,8 @@ Implemented, off by default (`UNBOTTLE_PUBLIC_REPOS`, effective only with
 administrator can set a workspace-readable repository to `public`, and anyone outside
 its workspace, with or without an account, reads its published branches through
 `/api/public/repos/{id}`, on the public pages at `/public/repos/{id}`, and clones them
-over `/git/{id}.git` without credentials.
-See [repository permissions](repository-permissions.md#public-repositories).
+over the public Git address. Git has two addresses, one for anyone and one for members;
+see [repository permissions](repository-permissions.md#public-repositories).
 
 Public pages: a refs answer that still fails after its retry (for example `503` while
 the tree loads) leaves the branch selector with only the default revision and no Try
@@ -642,6 +642,18 @@ read when the page loads, so after a deployment turns public repositories off, o
 the live event stream is lost, it stays shown until the page is reloaded; the address
 then leads to the not-found page and exposes nothing. Recovering a lost stream is a separate
 design, not part of public pages.
+
+Public Git address, found in review on 2026-11-23 and left as on `main`: HTTP
+authentication scheme names are case-insensitive, but the Git handler matches `Bearer `
+exactly, so a request with another spelling (`bearer <token>`) is treated as having no
+credentials: on the ordinary address, a valid smart HTTP request with it now gets the
+challenge, while Git over HTTP is on in deployments that authenticate by token. The public
+lookup (`publicTarget` in `server/internal/api/public.go`) reads a hidden repository's
+whole row by ID before rejecting it, where an absent ID reads nothing. Both take the same
+answer path and no remote timing difference has been shown; moving the eligibility
+predicate into the query would remove the difference. The tests don't yet check the
+members' list's full clone shape, the public detail with Git over HTTP off, or private and
+`workspace` IDs while the public lookup connections are exhausted.
 
 Not built yet: a listing, search or other discovery of public
 repositories (a reader needs the ID); following a public repository or its
@@ -1035,17 +1047,6 @@ accepted on eight paired whole-suite runs with no collision):
   CI runner, where nothing listens in that range; possible but uncommon on a shared
   development machine. It affects only the port unit tests, never a browser suite. Fix:
   when a block doesn't fit, take another slot and keep the first one reserved.
-
-### A writer's clone of a public repository
-
-Git sends credentials only when a server answers `401`, and `/git/{id}.git`
-answers a public repository's anonymous reads with its published copy, so
-`unbottle repo clone` (and any credential helper) gives a writer the published
-branches at their published commits instead of their own view, without saying
-so. `git -c http.proactiveAuth=basic` (Git 2.46 or later) works around it, as
-the [tour](tour.md#3-landing-through-the-queue-once-the-required-check-passed) does. The CLI should send
-credentials up front for its own clones and fetches; found while writing the
-tour (2026-11-22).
 
 ## P3: evaluate after the pilot
 

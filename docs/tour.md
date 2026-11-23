@@ -155,18 +155,12 @@ A landed change is an ordinary Git commit. Clone the repository as Bob and look
 at the newest commit:
 
 ```sh
-GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.proactiveAuth GIT_CONFIG_VALUE_0=basic \
 unbottle repo clone atlas atlas-full
 git -C atlas-full log -1
 ```
 
 It has the change's title and description and an `Unbottle-Change:` trailer
 naming the change.
-
-The first line works around a known defect, and needs Git 2.46 or later:
-`atlas` is public, Git sends credentials only when a server asks for them, and
-the public path doesn't ask, so without it the clone gets the published copy
-instead of Bob's view. See the last section.
 
 Why it matters: a required check is satisfied when its newest report on the
 commit that carries exactly the content in question is `passed`, so a land is
@@ -261,10 +255,6 @@ the largest gaps are:
   or syncing in the browser, a review shows a newer state only when the owner
   asks again, and every change is visible to everyone with full read access to
   the repository.
-- **A writer's ordinary clone of a public repository gets the published copy.**
-  Git sends no credentials until a server asks, and the public path answers
-  without asking, so `unbottle repo clone` of a public repository needs
-  `http.proactiveAuth=basic`, as in step 3.
 - **Secret files have no web screen and no token scopes.** Anyone holding a
   writer's browser session can create a token that reads them.
 - **Public repositories can't be discovered.** There is no listing or search;

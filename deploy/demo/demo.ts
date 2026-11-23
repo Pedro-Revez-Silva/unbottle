@@ -342,7 +342,7 @@ function writeEnvFile(state: Story) {
     ["UNBOTTLE_TOKEN", state.bobToken],
     ["DEMO_WORK", work],
     ["DEMO_PUBLIC_PAGE", state.publicUrl],
-    ["DEMO_PUBLIC_GIT", `${state.url}/git/${state.repoId}.git`],
+    ["DEMO_PUBLIC_GIT", `${state.url}/public/git/${state.repoId}.git`],
     ["DEMO_REPO_ID", String(state.repoId)],
     ["DEMO_IDENTITY_URL", state.workos],
     ["DEMO_GITHUB_URL", state.github],

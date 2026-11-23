@@ -392,7 +392,8 @@ two on `src/tides.ts` overlap each other; `main`'s rule requiring `tests`, those
 waiting for it and only the reviewed change ready to land; the review's passed and
 failed checks with the failure's finding at `src/rivers.ts` line 4; the one landed
 change, whose commit is the published `main` and carries its trailer in an anonymous
-clone; the private `field-notes` answering `404`; the secret file listed by the CLI
+clone of the public Git address, which the public REST detail shows; Bob's plain
+`unbottle repo clone`, with no Git configuration, holding the unpublished `field-notes`; the private `field-notes` answering `404`; the secret file listed by the CLI
 through `env.sh` and by a session, its content refused to the session and served to a
 token; the Changes page, the review page and the public page with no session. It ends
 `up` with `SIGTERM`, as Ctrl-C would, and checks that it exits cleanly, that all three
@@ -401,7 +402,7 @@ services stop answering and that the directory is removed.
 `web/e2e/public.spec.ts` drives the public pages against the real server with both
 settings on, from browser contexts that have no cookies: a visitor reading a public
 repository's name, description, published branches (and not an unpublished one), tree,
-a file, an image preview, a raw download, Code and History, and the clone address, then
+a file, an image preview, a raw download, Code and History, and the public Git address, then
 cloning it with Git and no credentials; every request on every public page and
 interaction (navigation, Permalink, History, Browse files, Clone, reload, not-found
 pages) checked against the public namespace and the static files, for a visitor and
@@ -419,9 +420,10 @@ into the same not-found page as a missing repository; the busy state produced by
 public read slots with downloads that never read their answer, and the unavailable
 state by removing the published store, each with Try again that recovers; HTML,
 Markdown and SVG files shown as text and a file named with markup never executed; the
-public address on the Access page and the header link only for full-view members while
+public page and public Git addresses on the Access page and the header link only for full-view members while
 `public` is in effect (not while private, workspace-readable, or recorded as public
-with the setting off, and not for a member with the published view); `/public/`
+with the setting off, and not for a member with the published view), and the ordinary
+address in the members' Clone box for the full and the published view; `/public/`
 addresses in other cases rendering exactly as an unknown member address for a visitor
 and a member, and public addresses (also percent-encoded, unmatched and undecodable
 ones) never requesting `/api/me` or `/api/events`; and 390 px phones
@@ -432,34 +434,50 @@ public, one workspace-readable and one private repository: a sweep of every rout
 the router registers, with no credentials, another workspace's token and another
 workspace's session, comparing each answer with public repositories on and off and
 requiring that no anonymous answer except the public reads, health checks and sign-out
-succeeds (2xx), so only the seven public reads and Git upload-pack of the public
-repository serve content differently and a route added later is covered without
+succeeds (2xx), so only the seven public reads, upload-pack of the public repository at
+the public Git address and, with another workspace's token, at the ordinary address
+serve content differently and a route added later is covered without
 editing the test (it uses placeholder IDs and an empty JSON body, so it checks
 reachability, not every authorization rule behind each route); identical
 answers for private, workspace-readable, switched-off and missing repositories and
 for unpublished and missing branches, tags, commits and paths; anonymous clone,
-`ls-remote`, fetch by ID and push; every way out (withdrawal, `workspace`, `private`,
+`ls-remote` and fetch by ID at the public Git address, the owner's token there getting
+the same published copy, and its pushes and push advertisements answering one identical
+`403` for every ID, with or without a token and with public repositories off; one
+identical `401` at the ordinary address for both `info/refs` services and both `POST`
+endpoints without credentials, for a public, a private and a missing repository; a
+member's plain clone and fetch of a public repository's ordinary address, through a
+credential helper Git asks only after that `401`, getting their full view with the
+unpublished branch (`TestMembersPlainCloneOfAPublicRepositoryIsTheirFullView`); the
+ordinary address with credentials unchanged for a reader, a writer, a member without a
+grant, another workspace's token (the published copy) and an invalid token; each
+audience shown its own address (the public REST detail the public Git address, members'
+details and list items the ordinary one, and a full view of a repository public in effect
+both); every way out (withdrawal, `workspace`, `private`,
 either setting off and `adopt-repo`'s reset) taking effect on the next request; the
-same answers for every caller; the public REST and Git caps leaving members' Git and
-API requests prompt; the credential-free lookup skipped while public repositories
-are off; the public read-only database handle's 2 connections held while a members'
+same answers for every caller; the public REST and public Git address caps leaving
+members' Git and API requests prompt and taking none of members' Git slots; no lookup for
+the ordinary address without credentials, nor for the public Git address while public
+repositories are off; the public read-only database handle's 2 connections held while a members'
 connection and members' REST and Git requests are still served and public requests
-answer within their lookup budget (`503` for REST and other
-workspaces' tokens, `401` without credentials, the same for every repository); a
+answer within their lookup budget (`503` for REST, the public Git address and other
+workspaces' tokens, the same for every repository); a
 member's Git requests for their own GitHub-linked, private and public repositories
 answering the same with the public handle exhausted and never taking the public path;
-every public lookup (REST, Git without credentials, another workspace's token) running
-under a deadline of at most 500 ms, read from the lookup's own context; a stalled anonymous Git body freeing its slot at the
+every public lookup (REST, the public Git address, another workspace's token) running
+under a deadline of at most 500 ms, read from the lookup's own context; a stalled body at the public Git address freeing its slot at the
 deadline; a request that overlaps a narrowing of the audience serving only the store
 it was authorized for (REST and Git); published commits, including a merge Unbottle
-wrote, keeping their recorded attribution and nothing else; development-mode Git as the local developer; and public answers
+wrote, keeping their recorded attribution and nothing else; development-mode Git as the
+local developer at the ordinary address and the published copy at the public one; and public answers
 checked against a list of member names, emails, workspace names and storage paths.
 `server/internal/db/readonly_test.go` checks that the read-only handle reads committed
 rows, isn't blocked by an open write, refuses writes even with `query_only` turned off
 (it is opened read-only and a failed open creates no file) and keeps its connection
 limit.
 `server/cmd/unbottle/main_test.go` checks
-that `adopt-repo` resets a public repository to private.
+that `adopt-repo` resets a public repository to private, and that request logs cover
+both Git addresses.
 
 Review actions are saved in Unbottle first and copied to GitHub by a durable sync
 queue. Integration tests run that queue deterministically with `drainAll`, which
@@ -758,7 +776,7 @@ on rather than sleeping: a request reaching the repository's ref lock or a full 
 slot pool, the server reading a request body, an event stream's sentinel, or a job
 in a queue (`server/internal/api/waits_test.go`). A time limit on such a wait only
 stops a hang. One limit is deliberate: in `TestPublicTrafficCannotStarveMembers`
-an anonymous Git request over the cap must be refused within 10 seconds, because
+a request to the public Git address over the cap must be refused within 10 seconds, because
 "refused at once instead of queued" has time in it and no hook can see a queue new
 code might add. It is measured from the end of the request's public lookup, and
 the test sets the lookup budget to an hour, so the limit measures only the refusal.

@@ -6,12 +6,18 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gitx"
 )
 
 const PublicDBConnections = 2
+
+const (
+	publicGitPrefix = "/public/git/"
+	noCallerTenant  = -1
+)
 
 var publicLookupBudget = newDurationSetting(500 * time.Millisecond)
 
@@ -42,7 +48,7 @@ func (s *Server) publicHandler() http.Handler {
 			}
 		})
 	}
-	read("", s.getRepo)
+	read("", s.getPublicRepo)
 	read("/refs", s.getRefs)
 	read("/resolve", s.resolveRev)
 	read("/tree", s.getTree)
@@ -170,6 +176,48 @@ func (s *Server) publicGitTarget(ctx context.Context, rid, callerTenant int64) (
 func errPublicGitBusy(w http.ResponseWriter) error {
 	w.Header().Set("Retry-After", publicGitRetryAfter)
 	return errf(503, "too many public Git requests right now; try again shortly")
+}
+
+func (s *Server) getPublicRepo(ctx context.Context, w http.ResponseWriter, r *http.Request, rb browsed) error {
+	d := s.publishedDetailFor(ctx, rb.repo, rb.m)
+	d.Clone = cloneInfo{}
+	if u := s.publicCloneURL(rb.repo); u != "" {
+		d.Clone = cloneInfo{HTTP: &u, Enabled: true}
+	}
+	return ok(w, d)
+}
+
+func (s *Server) publicGitHandler() http.Handler {
+	s.publicGitSlots = make(chan struct{}, publicGitConcurrency)
+	return gitEndpoint(s.servePublicGitAddress)
+}
+
+func (s *Server) servePublicGitAddress(w http.ResponseWriter, r *http.Request) error {
+	if s.GitHTTPDisabled {
+		return errf(404, "not found")
+	}
+	req, err := parseGitRequest(r, publicGitPrefix)
+	if req.pushes() {
+		return errf(403, "this public address serves clone and fetch only; members push to the repository's own Git address with an Unbottle API token")
+	}
+	if err != nil {
+		return err
+	}
+	switch repo, store, answer := s.publicGitTarget(r.Context(), req.repoID, noCallerTenant); answer {
+	case servesPublicGit:
+		return withoutRepositoryName(s.servePublicGit(w, r, repo, store, req.action))
+	case publicGitBusy:
+		return errPublicGitBusy(w)
+	}
+	return errf(404, "repository not found")
+}
+
+func withoutRepositoryName(err error) error {
+	var he *httpError
+	if errors.As(err, &he) && he.code == http.StatusServiceUnavailable && strings.HasPrefix(he.msg, reasonPublishedUnavailable) {
+		return errf(http.StatusServiceUnavailable, "%s: the published copy can't be served right now; try again later", reasonPublishedUnavailable)
+	}
+	return err
 }
 
 func (s *Server) servePublicGit(w http.ResponseWriter, r *http.Request, repo Repo, store, action string) error {

@@ -138,7 +138,9 @@ account, read and clone the same publications from the same published store (see
 [public repositories](repository-permissions.md#public-repositories)). They read them in
 the web app at `/public/repos/{id}`, where members with the full view find the address
 on the Access page and in the repository header: Code and History of the published
-branches, raw downloads, previews and the clone address, without signing in. These pages
+branches, raw downloads and previews without signing in. Git has two addresses, one for
+anyone and one for members; their contract is in
+[public repositories](repository-permissions.md#public-repositories). These pages
 don't update live; a withdrawal or a switch away from `public` applies on the visitor's
 next request.
 
@@ -263,14 +265,16 @@ merges and GitHub protection remain separate and unchanged.
 
 ## Serving and operating Git
 
-`UNBOTTLE_GIT_HTTP=on` (default) enables `/git/{repoId}.git`. Set it to `off` to
+`UNBOTTLE_GIT_HTTP=on` (default) enables `/git/{repoId}.git` and, for `public`
+repositories, `/public/git/{repoId}.git`. Set it to `off` to
 disable Git transport. `UNBOTTLE_REPO_VISIBILITY=on` (default `off`) allows
 administrators to make repositories readable by their workspace, as described in
 [Published branches](#published-branches), and `UNBOTTLE_PUBLIC_REPOS=on` (default
 `off`) additionally allows `public` repositories, whose published branches can be
-cloned without credentials. Repository browsing and bundle imports remain available;
+cloned from `/public/git/{repoId}.git` (see
+[public repositories](repository-permissions.md#public-repositories)). Repository browsing and bundle imports remain available;
 turning transport off does not make a repository read-only through other APIs.
-The proxy must route `/git/` to the app and preserve `Authorization` and Git
+The proxy must route `/git/` and `/public/git/` to the app and preserve `Authorization` and Git
 content types. Use HTTPS outside loopback development.
 
 Only smart HTTP discovery, upload-pack and receive-pack routes exist. There are
@@ -279,9 +283,9 @@ helpers. Incoming packs are verified in quarantine. Before refs move, the server
 rechecks the actor's token/session, current local grant, membership and protection.
 
 Server limits are 512 MiB per incoming pack/bundle, 30 minutes per Git request,
-and eight concurrent Git operations for members. Public clones and fetches of
-`public` repositories have their own four, and one over that answers `503` with
-`Retry-After: 30` at once. Proxies and tunnels may impose smaller
+and eight concurrent Git operations for members. Clones and fetches through the
+public Git address, and another workspace's reads of a `public` repository, have their own
+four (see [public repositories](repository-permissions.md#public-repositories)). Proxies and tunnels may impose smaller
 body or duration limits; the server limit does not override those. The staging
 tunnel's maximum successful push size has not been measured. Shallow pushes
 are not supported; partial-clone filtering and Git LFS are not implemented.

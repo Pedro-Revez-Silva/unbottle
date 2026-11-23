@@ -249,6 +249,7 @@ func (s *Server) Routes() http.Handler {
 	root.Handle("/webhooks/github", mux)
 	// Git smart HTTP authenticates with API tokens itself; cookies and CSRF don't apply.
 	root.Handle("/git/", s.gitHandler())
+	root.Handle(publicGitPrefix, s.publicGitHandler())
 	root.Handle("/api/public/", s.publicHandler())
 	root.Handle("/", s.requireUser(mux))
 	return root

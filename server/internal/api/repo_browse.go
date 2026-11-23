@@ -261,11 +261,15 @@ func (s *Server) memberBrowse(fn browseFunc) func(http.ResponseWriter, *http.Req
 	}
 }
 
-func (s *Server) cloneURL(repo Repo) string {
+func (s *Server) cloneURL(repo Repo) string { return s.gitAddress(repo, "/git/") }
+
+func (s *Server) publicCloneURL(repo Repo) string { return s.gitAddress(repo, publicGitPrefix) }
+
+func (s *Server) gitAddress(repo Repo, prefix string) string {
 	if !repo.Native || s.GitHTTPDisabled || s.PublicURL == "" {
 		return ""
 	}
-	return strings.TrimRight(s.PublicURL, "/") + "/git/" + strconv.FormatInt(repo.ID, 10) + ".git"
+	return strings.TrimRight(s.PublicURL, "/") + prefix + strconv.FormatInt(repo.ID, 10) + ".git"
 }
 
 func (s *Server) githubWebURL(repo Repo) string {
@@ -297,8 +301,9 @@ type repoDetail struct {
 }
 
 type cloneInfo struct {
-	HTTP    *string `json:"http"`
-	Enabled bool    `json:"enabled"`
+	HTTP       *string `json:"http"`
+	Enabled    bool    `json:"enabled"`
+	PublicHTTP *string `json:"publicHttp,omitempty"`
 }
 
 func (s *Server) repoDetailFor(ctx context.Context, repo Repo, p perm, m *gitx.Mirror) (repoDetail, error) {
@@ -311,6 +316,9 @@ func (s *Server) repoDetailFor(ctx context.Context, repo Repo, p perm, m *gitx.M
 	d.Empty = d.Head == nil
 	if u := s.cloneURL(repo); u != "" {
 		d.Clone = cloneInfo{HTTP: &u, Enabled: true}
+	}
+	if u := s.publicCloneURL(repo); u != "" && d.InEffect == visibilityPublic {
+		d.Clone.PublicHTTP = &u
 	}
 	var err error
 	d.Protections, err = s.protections(ctx, repo)

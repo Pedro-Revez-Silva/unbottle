@@ -71,11 +71,14 @@ const receiveCaps = "report-status delete-refs side-band-64k quiet atomic ofs-de
 
 func (s *Server) gitHandler() http.Handler {
 	s.gitSlots = make(chan struct{}, gitConcurrency)
-	s.publicGitSlots = make(chan struct{}, publicGitConcurrency)
+	return gitEndpoint(s.serveGit)
+}
+
+func gitEndpoint(serve func(http.ResponseWriter, *http.Request) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if err := s.serveGit(w, r); err != nil {
+		if err := serve(w, r); err != nil {
 			var he *httpError
 			if errors.As(err, &he) {
 				if he.code == http.StatusUnauthorized {
@@ -130,33 +133,11 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request) error {
 	if s.GitHTTPDisabled || s.Auth == nil {
 		return errf(404, "not found")
 	}
-	rest, _ := strings.CutPrefix(r.URL.Path, "/git/")
-	seg, action, _ := strings.Cut(rest, "/")
-	rid, err := strconv.ParseInt(strings.TrimSuffix(seg, ".git"), 10, 64)
-	if err != nil || rid <= 0 {
-		return errf(404, "not found")
+	req, err := parseGitRequest(r, "/git/")
+	if err != nil {
+		return err
 	}
-	var service string
-	switch {
-	case action == "info/refs" && r.Method == http.MethodGet:
-		service = r.URL.Query().Get("service")
-		if service != "git-upload-pack" && service != "git-receive-pack" {
-			return errf(404, "only the smart HTTP protocol is served")
-		}
-	case (action == "git-upload-pack" || action == "git-receive-pack") && r.Method == http.MethodPost:
-		service = action
-		if r.Header.Get("Content-Type") != "application/x-"+service+"-request" {
-			return errf(415, "unexpected content type")
-		}
-	default:
-		return errf(404, "not found")
-	}
-	write := service == "git-receive-pack"
-	if !write && gitCredential(r) == "" && s.Auth.CurrentMode() != auth.ModeDev {
-		if pub, store, answer := s.publicGitTarget(r.Context(), rid, -1); answer == servesPublicGit {
-			return s.servePublicGit(w, r, pub, store, action)
-		}
-	}
+	rid, action, write := req.repoID, req.action, req.pushes()
 	id, err := s.gitIdentity(r)
 	if err != nil {
 		return err
@@ -205,6 +186,48 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request) error {
 		return s.serveReceivePack(ctx, w, r, repo, m, action)
 	}
 	return s.serveUploadPack(ctx, w, r, repo, view, m, action)
+}
+
+type gitRequest struct {
+	repoID  int64
+	action  string
+	service string
+}
+
+func (g gitRequest) pushes() bool { return g.service == "git-receive-pack" }
+
+func requestedGitService(r *http.Request, action string) string {
+	switch {
+	case action == "info/refs" && r.Method == http.MethodGet:
+		return r.URL.Query().Get("service")
+	case (action == "git-upload-pack" || action == "git-receive-pack") && r.Method == http.MethodPost:
+		return action
+	}
+	return ""
+}
+
+func parseGitRequest(r *http.Request, prefix string) (gitRequest, error) {
+	rest, _ := strings.CutPrefix(r.URL.Path, prefix)
+	seg, action, _ := strings.Cut(rest, "/")
+	req := gitRequest{action: action, service: requestedGitService(r, action)}
+	rid, err := strconv.ParseInt(strings.TrimSuffix(seg, ".git"), 10, 64)
+	if err != nil || rid <= 0 {
+		return req, errf(404, "not found")
+	}
+	req.repoID = rid
+	switch {
+	case action == "info/refs" && r.Method == http.MethodGet:
+		if req.service != "git-upload-pack" && req.service != "git-receive-pack" {
+			return req, errf(404, "only the smart HTTP protocol is served")
+		}
+	case req.service != "":
+		if r.Header.Get("Content-Type") != "application/x-"+req.service+"-request" {
+			return req, errf(415, "unexpected content type")
+		}
+	default:
+		return req, errf(404, "not found")
+	}
+	return req, nil
 }
 
 func (s *Server) gitStage(ctx context.Context, stage string) {

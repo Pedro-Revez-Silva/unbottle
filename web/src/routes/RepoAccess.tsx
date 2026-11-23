@@ -390,6 +390,7 @@ function Visibility({ name, a }: { name: string; a: RepoAccess }) {
       {publicAddress && (
         <div className="public-address">
           <CopyField label="Public address" value={publicAddress} />
+          {detail?.clone.publicHttp && <CopyField label="Public Git address" value={detail.clone.publicHttp} />}
           <p className="muted small">Anyone can open this address, with or without an account, and read the published branches.</p>
         </div>
       )}

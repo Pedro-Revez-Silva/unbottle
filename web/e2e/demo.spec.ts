@@ -85,6 +85,13 @@ test("the local demo comes up in the foreground with its story seeded, and Ctrl-
     git("clone", "-q", publicGit, copy);
     expect(git("-C", copy, "log", "-1", "--format=%B")).toContain(`Unbottle-Change: ${landed[0].id}`);
     expect(git("-C", copy, "branch", "-r").split("\n").map((s) => s.trim()).filter((s) => !s.includes("->"))).toEqual(["origin/main"]);
+    expect(((await (await fetch(`${url}/api/public/repos/${repoId}`)).json()) as { clone: { http: string } }).clone.http).toBe(publicGit);
+    const bobsClone = execFileSync(
+      "bash",
+      ["-c", '. "$1" && cd "$2" && unbottle repo clone atlas atlas-full >/dev/null 2>&1 && git -C atlas-full branch -r', "sh", envFile, scratch],
+      { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "/bin/false" }, encoding: "utf8" },
+    );
+    expect(bobsClone.split("\n").map((s) => s.trim()).filter((s) => s && !s.includes("->")).sort()).toContain("origin/field-notes");
 
     const viaEnv = execFileSync("bash", ["-c", '. "$1" && cd "$DEMO_WORK" && unbottle secrets list atlas', "sh", envFile], { encoding: "utf8" });
     expect(viaEnv).toContain("config/.env");

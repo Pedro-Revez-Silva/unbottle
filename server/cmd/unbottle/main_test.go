@@ -409,3 +409,17 @@ func TestOnOffSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestLogsCoverBothGitAddresses(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/git/3.git/info/refs":        true,
+		"/public/git/3.git/info/refs": true,
+		"/api/public/repos/3":         true,
+		"/public/repos/3":             false,
+		"/api/events":                 false,
+	} {
+		if got := logPath(path); got != want {
+			t.Errorf("logPath(%q) = %v, want %v", path, got, want)
+		}
+	}
+}

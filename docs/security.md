@@ -75,7 +75,8 @@ without authentication.
 
 **What it reaches.** Only the published store of a `public` repository: its published
 branches at their published commits, through seven read routes under
-`/api/public/repos/{id}` and Git upload-pack at `/git/{id}.git`. Nothing else of that
+`/api/public/repos/{id}` and Git upload-pack at the public Git address,
+`/public/git/{id}.git`. Nothing else of that
 repository, and nothing of any other repository, user or workspace.
 
 **Why it can't reach more.**
@@ -90,8 +91,9 @@ repository, and nothing of any other repository, user or workspace.
   store, which holds no object outside the closure of the published commits, so an
   unpublished branch, tag, commit or file is absent, not hidden. Git serves only
   advertised refs and never an unadvertised object ID.
-- Only `GET` and `HEAD` exist there. Anonymous Git requests are limited to upload-pack;
-  pushes and push advertisements get the same `401` as before. Writes, live events, MCP,
+- Only `GET` and `HEAD` exist there. Git has two addresses, one for anyone and one for
+  members; their contract is in
+  [repository permissions](repository-permissions.md#public-repositories). Writes, live events, MCP,
   changes, PRs, media, the Continuous Lab and every other route stay behind sign-in;
   a test sweeps every route the server registers, with no credentials and with another
   workspace's, to keep it that way.
@@ -111,19 +113,12 @@ repository, and nothing of any other repository, user or workspace.
   repository's visibility and its published store in one query, so a request that
   overlaps a change of audience never serves a store built for the workspace alone.
 
-**Capacity.** Public REST reads have 16 concurrent slots and public Git requests 4,
-separate from the 8 Git slots members share; over the cap a request answers `503` at once
-with `Retry-After`. Public REST reads and the public-path lookups of Git requests use a
-separate read-only database handle with its own 2 connections, so credential-free
-traffic can never take one of the 8 connections members use; each lookup has half a
-second to get a connection and run. Credential-free Git requests do no lookup at all while public
-repositories are off, and when a lookup runs out of time they get the usual `401`
-(another workspace's token gets a retryable `503`). A Git request with credentials,
-another workspace's included, is first authenticated and looked up in the caller's own
-workspace on the members' database handle, as it always was, and tries the public path
-only when no repository with that ID exists there. Credentialed traffic is therefore not
-isolated the way credential-free traffic is: enough of it, from any workspace, competes
-with members for the same connections, as before public repositories existed. The read-only handle opens the same WAL database
+**Capacity.** Public REST reads have 16 concurrent slots, and a read over the cap answers
+`503` at once with `Retry-After`. Public REST reads and the public-path lookups of Git
+requests use a separate read-only database handle with its own 2 connections, so
+credential-free traffic can never take one of the 8 connections members use. Git has its
+own public slots apart from the members' 8; the contract for both Git addresses is in
+[repository permissions](repository-permissions.md#public-repositories). The read-only handle opens the same WAL database
 after the main handle has migrated it, refuses writes, and doesn't checkpoint, so
 backups (`VACUUM INTO`) and Litestream replication are unaffected. Public
 connections have request read deadlines (2 minutes for REST, the 30-minute Git limit for
@@ -132,7 +127,7 @@ caps keep members served, not the public: one client can still occupy every publ
 for example by sending a Git request body slowly for up to 30 minutes.
 
 In loopback development mode every request that passes its loopback check is the local
-developer, so Git there serves
+developer, so the ordinary Git address serves
 the developer's full view without credentials; development mode never listens beyond
 loopback.
 
@@ -170,7 +165,7 @@ and the static files.
 
 **What to put in front of it.** The server does no per-address rate limiting and no bot
 detection. Before turning the setting on, put a reverse proxy in front that rate-limits
-`/api/public/` and anonymous `/git/` requests per address, limits request and idle time,
+`/api/public/` and `/public/git/` requests per address, limits request and idle time,
 and, if needed, caps clone bandwidth. Don't cache these paths. Choosing `public` publishes the default branch to everyone at
 once when the repository was private, and every published commit's author and committer
 names and email addresses become readable by anyone; review what is published first.

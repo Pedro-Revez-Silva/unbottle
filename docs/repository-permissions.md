@@ -322,7 +322,8 @@ repository's own workspace are unaffected and keep using the routes above.
 
 **Turning it on.** `UNBOTTLE_PUBLIC_REPOS=on` (default `off`; same values as
 `UNBOTTLE_REPO_VISIBILITY`, which must also be `on`). While either is `off`, the public
-namespace and anonymous Git answer for every repository as for one that doesn't exist, and
+namespace answers for every repository as for one that doesn't exist (for Git, see
+[Git](#public-repositories)), and
 nothing can be switched to `public`. With only `UNBOTTLE_PUBLIC_REPOS` off, a `public`
 repository behaves exactly as `workspace` for its members, and it can still be switched to
 `workspace` or `private`. With `UNBOTTLE_REPO_VISIBILITY` off, it is served as private and
@@ -373,52 +374,90 @@ GET /api/public/repos/3/history?revision=main&path=src&limit=30
   through shared caches.
 - There is no listing or search of public repositories: a reader needs the ID.
 
-**Git.** `/git/{id}.git` serves a `public` repository's upload-pack (clone, fetch,
-`ls-remote`) from its published copy without credentials, and also to a token of another
-workspace. A token of the repository's own workspace keeps its usual view. Everything else
-is unchanged: pushes and push advertisements without credentials get the usual `401` that
-asks for credentials, a non-public repository answers an unauthenticated request with that
-same `401`, an invalid token is `401`, and another workspace's token gets `404` for anything
-that isn't a public read.
+**Git.** A public repository has two Git addresses: `/public/git/{id}.git` for anyone,
+and `/git/{id}.git`, the ordinary address that members' pages and `unbottle repo clone`
+show. This section is the contract for both; other pages link here instead of restating
+it. It holds while Git over HTTP is on (`UNBOTTLE_GIT_HTTP`), in deployments that
+authenticate by token. Loopback development mode is the exception: there the local
+developer is authenticated without a token (see the loopback paragraph below).
 
-In loopback development mode (`UNBOTTLE_AUTH_MODE=dev`) every request that passes its
-loopback check is the one local developer, so Git serves their full view without credentials; the public REST namespace
-behaves as in the other modes.
+No decision made before a repository is looked up depends on whether the ID names an
+existing repository, or on any property of that repository.
 
-**Capacity.** Credential-free public traffic has its own allowances and never takes a
-member's:
+What a caller can learn about a repository at the public address is whether it is
+`public` and, if so, its published copy; at the ordinary address, a caller without a
+token learns nothing about any repository.
+
+| Public address, `/public/git/{id}.git` (a token, if sent, is never read) | Answer |
+| --- | --- |
+| A valid read (`info/refs?service=git-upload-pack`, `git-upload-pack`) of a `public` repository, without credentials | Served from the repository's published copy, and from nothing else |
+
+| Ordinary address, `/git/{id}.git` | Answer |
+| --- | --- |
+| A valid smart HTTP request without a token, whatever the ID | `401`, `WWW-Authenticate: Basic realm="Unbottle", charset="UTF-8"` |
+
+Every other answer at either address, including busy, unavailable and malformed requests,
+tells a caller nothing about any repository beyond what the rule above allows. A request
+to the ordinary address with credentials the Git handler recognizes (`Bearer <token>`
+with that spelling, or Basic with the token as the password) is answered as before this
+change.
+
+This changed in one step, as a deliberate exception to extending contracts rather than
+changing them: before it, the ordinary address served a `public` repository's reads to
+any request without a token, so a member whose Git waited to be asked for credentials got
+the visitor's copy. That answer existed only behind `UNBOTTLE_PUBLIC_REPOS`, which is off
+by default, and keeping it is what gave members the visitor's copy.
+
+```http
+Before: GET /git/3.git/info/refs?service=git-upload-pack       (no token, 3 is public)
+        → 200, the published copy's advertisement
+After:  GET /git/3.git/info/refs?service=git-upload-pack       (no token)
+        → 401 WWW-Authenticate: Basic realm="Unbottle", charset="UTF-8"
+        GET /public/git/3.git/info/refs?service=git-upload-pack (no token, 3 is public)
+        → 200, the published copy's advertisement
+        GET /public/git/3.git/info/refs?service=git-receive-pack
+        → 403 this public address serves clone and fetch only; members push to the repository's own Git address with an Unbottle API token
+GET /api/public/repos/3 → "clone":{"http":"https://unbottle.example.com/public/git/3.git","enabled":true}
+GET /api/repos/notes    → "clone":{"http":"https://unbottle.example.com/git/3.git","enabled":true,
+                                   "publicHttp":"https://unbottle.example.com/public/git/3.git"}
+```
+
+`publicHttp` is a new field of a full-view detail, present only while `public` is in
+effect and Git over HTTP is on; everything else in the members' shapes is unchanged.
+
+In loopback development mode (`UNBOTTLE_AUTH_MODE=dev`) every request to the ordinary
+address that passes its loopback check is the one local developer, so it serves their full
+view without a token; the public REST namespace and the public Git address behave as in
+the other modes.
+
+**Capacity.** Public traffic, the public namespace and the public Git address with or
+without credentials, has its own allowances and never takes a member's:
 
 - at most 16 public REST reads at a time; a read over that answers at once
   `503 {"reason":"busy"}` with `Retry-After: 10`. Each read must finish reading within
   2 minutes and writing its answer within 10 seconds after that, or its connection is
   closed;
-- at most 4 public Git requests at a time, apart from the 8 members share; one over that
-  answers at once `503` with `Retry-After: 30`. Each must finish reading its request within
+- at most 4 public Git operations at a time, the public Git address's and another
+  workspace's reads of the ordinary address together, apart from the 8 members share (see
+  [Git](#public-repositories)). Each must finish reading its request within
   the 30-minute Git limit, and answering within 10 seconds after it, or its connection is
   closed and its slot freed;
 - public REST reads and the public-path lookup of a Git request look their repository up
   through their own read-only database handle with 2 connections, never through the 8
   that members use. Each
   lookup has half a second to get a connection and run; after that a REST read answers
-  `503 {"reason":"busy"}` with `Retry-After: 10`, a Git request without credentials gets
-  the usual `401` that asks for credentials (so a member's Git client still authenticates
-  and is served), and a Git request with another workspace's token answers `503` with
-  `Retry-After: 30`, the same for every repository it can't find in its own workspace.
-  Git requests without credentials look nothing up while either setting is off.
-- a Git request with credentials, including another workspace's, is first
-  authenticated and looked up in the caller's own workspace on the members' database
-  handle, exactly as before. Only when no repository with that ID exists there does it try
-  the public path. A member's request for any repository of their own workspace therefore
-  never depends on public load, but credentialed traffic, from any workspace, shares the
-  members' connections and Git authentication as it always has: it isn't isolated the way
-  credential-free traffic is.
+  `503 {"reason":"busy"}` with `Retry-After: 10` (for Git, see
+  [Git](#public-repositories)).
+- Git traffic with a token to the ordinary address shares the members' database
+  connections, as it always has, so it isn't isolated the way the public Git address's
+  traffic is (see [Git](#public-repositories)).
 
 Public requests never verify or rebuild a published copy: they are served only from a
 copy this process has already verified. Each request picks the repository and its
 published copy in one read, so it serves the copy that was public at that moment. If that
-copy is unavailable it answers `503 {"reason":"published_view_unavailable"}` over REST,
-and a plain-text `503` beginning `published_view_unavailable:` over Git, until a member's
-read or a restart repairs it.
+copy is unavailable it answers `503 {"reason":"published_view_unavailable"}` over REST
+until a member's read or a restart repairs it (for Git, see
+[Git](#public-repositories)).
 Per-address rate limiting is the reverse proxy's job; see [security](security.md).
 
 ### In the web app
@@ -471,7 +510,8 @@ Per-address rate limiting is the reverse proxy's job; see [security](security.md
   live event stream, which ends on not-found without the withdrawn content. A branch named
   like a full commit ID is browsed through its `refs/heads/` name.
 - **Public address (full view, while `public` is in effect):** the Access page shows the
-  public page's address under "Who can read it" with Copy, and the repository header
+  public page's address under "Who can read it", and the public Git address beside it
+  while Git over HTTP is on (`UNBOTTLE_GIT_HTTP`), each with Copy, and the repository header
   links to it ("Public page ↗"). Neither appears while the repository is private,
   workspace-readable, or recorded as public with `UNBOTTLE_PUBLIC_REPOS` off, nor for a
   member who has only the published view. Both are read when the page loads: after a
@@ -482,7 +522,7 @@ Per-address rate limiting is the reverse proxy's job; see [security](security.md
   and published branches; the tree and files at a published branch or a commit reachable
   from one, with raw downloads and the same inline previews as everywhere else (text as
   text, Markdown and HTML never rendered, images inline only when their bytes identify
-  them as PNG, JPEG, GIF or WebP); history; the credential-free clone address; and a line
+  them as PNG, JPEG, GIF or WebP); history; the public Git address to clone from, while Git over HTTP is on; and a line
   saying it is the public view. The header has only the product name and Sign in; there
   is no Inbox, list, other tab or control. They are the same Code and History screens
   members use, fed by a data source that only builds `/api/public/repos/{id}` requests

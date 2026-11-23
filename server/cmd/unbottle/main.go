@@ -276,6 +276,7 @@ func run() error {
 		mux.Handle("/mcp", routes)
 		if !srv.GitHTTPDisabled {
 			mux.Handle("/git/", routes)
+			mux.Handle("/public/git/", routes)
 		}
 		mux.Handle("/", spa(env("UNBOTTLE_WEB_DIR", "./web/dist")))
 	}
@@ -732,5 +733,5 @@ func spa(dir string) http.Handler {
 // stream would drown it out.
 func logPath(p string) bool {
 	return p != "/api/events" && (strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/webhooks/") ||
-		strings.HasPrefix(p, "/auth/") || strings.HasPrefix(p, "/setup") || strings.HasPrefix(p, "/git/") || p == "/mcp")
+		strings.HasPrefix(p, "/auth/") || strings.HasPrefix(p, "/setup") || strings.HasPrefix(p, "/git/") || strings.HasPrefix(p, "/public/git/") || p == "/mcp")
 }

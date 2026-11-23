@@ -655,8 +655,14 @@ func TestChangeReviewIsInvisibleBeyondFullReaders(t *testing.T) {
 	if hidden.code != 404 || answerDiff(hidden, missing, r, "<sha>", missingCommit, "<sha>") != "" {
 		t.Fatalf("the public namespace resolved the review commit: %d %s", hidden.code, hidden.body)
 	}
+	gitAddress := func(token string) string {
+		if token == "" {
+			return f.e.ts.URL + "/public/git/" + repoID + ".git"
+		}
+		return f.h.url
+	}
 	for _, token := range []string{"", f.frank.token, f.erin.token, f.carol.token} {
-		if out := mustGit(t, t.TempDir(), token, "ls-remote", f.h.url); strings.Contains(out, "refs/unbottle") || strings.Contains(out, r) {
+		if out := mustGit(t, t.TempDir(), token, "ls-remote", gitAddress(token)); strings.Contains(out, "refs/unbottle") || strings.Contains(out, r) || !strings.Contains(out, "refs/heads/main") {
 			t.Errorf("an advertisement shows the review: %q", out)
 		}
 	}
@@ -666,7 +672,7 @@ func TestChangeReviewIsInvisibleBeyondFullReaders(t *testing.T) {
 	}
 	for _, token := range []string{"", f.frank.token} {
 		work := t.TempDir()
-		mustGit(t, work, token, "clone", "-q", f.h.url, "c")
+		mustGit(t, work, token, "clone", "-q", gitAddress(token), "c")
 		got, gerr := gitAuth(t, work+"/c", token, "fetch", "-q", "origin", r)
 		want, werr := gitAuth(t, work+"/c", token, "fetch", "-q", "origin", missingCommit)
 		if gerr == nil || werr == nil || strings.ReplaceAll(got, r, "<sha>") != strings.ReplaceAll(want, missingCommit, "<sha>") {

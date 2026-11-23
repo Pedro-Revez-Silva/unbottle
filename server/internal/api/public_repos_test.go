@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -95,6 +98,12 @@ func (f *publicFixture) publicPath(h *hosted, route string) string {
 
 const absentID = "987654"
 
+func (f *publicFixture) gitURL(id string) string { return f.e.ts.URL + "/git/" + id + ".git" }
+
+func (f *publicFixture) publicGitURL(id string) string {
+	return f.e.ts.URL + "/public/git/" + id + ".git"
+}
+
 type answer struct {
 	code   int
 	header http.Header
@@ -179,11 +188,12 @@ func answerDiff(a, b answer, replace ...string) string {
 }
 
 type probe struct {
-	method, path string
-	body         []byte
-	contentType  string
-	readOnly     bool
-	content      bool
+	method, path     string
+	body             []byte
+	contentType      string
+	readOnly         bool
+	content          bool
+	contentWithToken bool
 }
 
 var wildcard = regexp.MustCompile(`\{([a-z]+)(\.\.\.)?\}`)
@@ -210,13 +220,15 @@ func (f *publicFixture) probes(patterns []string) []probe {
 			methods, path = []string{"GET", "POST"}, pattern
 		}
 		switch {
-		case path == "/git/":
+		case path == "/git/" || path == "/public/git/":
 			for _, id := range []string{f.id(f.pub), f.id(f.ws), f.id(f.priv), absentID} {
-				base := "/git/" + id + ".git"
+				base := path + id + ".git"
+				public := id == f.id(f.pub) && path == "/public/git/"
+				withToken := id == f.id(f.pub) && path == "/git/"
 				out = append(out,
-					probe{method: "GET", path: base + "/info/refs?service=git-upload-pack", readOnly: true, content: id == f.id(f.pub)},
+					probe{method: "GET", path: base + "/info/refs?service=git-upload-pack", readOnly: true, content: public, contentWithToken: withToken},
 					probe{method: "GET", path: base + "/info/refs?service=git-receive-pack", readOnly: true},
-					probe{method: "POST", path: base + "/git-upload-pack", body: wantRequest(f.main), contentType: "application/x-git-upload-pack-request", readOnly: true, content: id == f.id(f.pub)},
+					probe{method: "POST", path: base + "/git-upload-pack", body: wantRequest(f.main), contentType: "application/x-git-upload-pack-request", readOnly: true, content: public, contentWithToken: withToken},
 					probe{method: "POST", path: base + "/git-receive-pack", body: []byte("0000"), contentType: "application/x-git-receive-pack-request"},
 					probe{method: "GET", path: base + "/HEAD", readOnly: true},
 					probe{method: "GET", path: base + "/objects/info/packs", readOnly: true})
@@ -256,16 +268,17 @@ func (f *publicFixture) probes(patterns []string) []probe {
 }
 
 type sweepCaller struct {
-	name    string
-	client  *http.Client
-	prepare func(*http.Request)
-	sends   func(probe) bool
+	name     string
+	client   *http.Client
+	prepare  func(*http.Request)
+	sends    func(probe) bool
+	hasToken bool
 }
 
 func (f *publicFixture) sweepCallers() []sweepCaller {
 	return []sweepCaller{
 		{name: "anonymous", client: plainClient, sends: func(probe) bool { return true }},
-		{name: "another workspace's token", client: plainClient, prepare: withToken(f.outsider.token), sends: func(p probe) bool { return p.readOnly }},
+		{name: "another workspace's token", client: plainClient, prepare: withToken(f.outsider.token), sends: func(p probe) bool { return p.readOnly }, hasToken: true},
 		{name: "another workspace's session", client: f.outsiderBrowser.c, sends: func(p probe) bool { return !strings.HasPrefix(p.path, "/auth/") }},
 	}
 }
@@ -289,7 +302,7 @@ func servedWithoutSignIn(path string) bool {
 func TestPublicSurfaceSweepsEveryRoute(t *testing.T) {
 	f := newPublicFixture(t)
 	patterns := append([]string(nil), f.e.srv.routePatterns...)
-	for _, want := range []string{"GET /api/public/repos/{id}", "GET /api/public/repos/{id}/raw", "/git/", "GET /api/repos/{repo}/tree", "/mcp", "GET /api/events"} {
+	for _, want := range []string{"GET /api/public/repos/{id}", "GET /api/public/repos/{id}/raw", "/git/", "/public/git/", "GET /api/repos/{repo}/tree", "/mcp", "GET /api/events"} {
 		found := false
 		for _, p := range patterns {
 			found = found || p == want
@@ -311,7 +324,7 @@ func TestPublicSurfaceSweepsEveryRoute(t *testing.T) {
 			off := f.send(t, c, p, p.path)
 			f.configure(t, publicOn(true))
 			label := c.name + " " + p.method + " " + p.path
-			if !p.content {
+			if !p.content && !(p.contentWithToken && c.hasToken) {
 				if d := answerDiff(on, off); d != "" {
 					t.Errorf("%s changes with public repositories on: %s", label, d)
 				}
@@ -331,8 +344,12 @@ func TestPublicSurfaceSweepsEveryRoute(t *testing.T) {
 		}
 	}
 	for _, c := range f.sweepCallers() {
-		if served[c.name] != 9 {
-			t.Errorf("%s: %d routes answered with published content, want the 7 public reads and Git upload-pack's 2", c.name, served[c.name])
+		want := 9
+		if c.hasToken {
+			want = 11
+		}
+		if served[c.name] != want {
+			t.Errorf("%s: %d routes answered with published content, want %d: the 7 public reads, the public Git address's 2 upload-pack routes and, with a token, the ordinary address's 2", c.name, served[c.name], want)
 		}
 	}
 }
@@ -428,11 +445,12 @@ func TestPublicNamespaceIsReadOnly(t *testing.T) {
 func TestPublicRepositoryOverGitWithoutCredentials(t *testing.T) {
 	f := newPublicFixture(t)
 	work := t.TempDir()
+	public, absentURL := f.publicGitURL(f.id(f.pub)), f.publicGitURL(absentID)
 	published := f.main + "\tHEAD\n" + f.main + "\trefs/heads/main"
-	if out := mustGit(t, work, "", "ls-remote", f.pub.url); out != published {
+	if out := mustGit(t, work, "", "ls-remote", public); out != published {
 		t.Fatalf("anonymous ls-remote: %q", out)
 	}
-	mustGit(t, work, "", "clone", "-q", f.pub.url, "anon")
+	mustGit(t, work, "", "clone", "-q", public, "anon")
 	d := filepath.Join(work, "anon")
 	if refs := mustGit(t, d, "", "for-each-ref", "--format=%(refname)"); refs != "refs/heads/main\nrefs/remotes/origin/HEAD\nrefs/remotes/origin/main" {
 		t.Fatalf("cloned refs: %q", refs)
@@ -448,31 +466,59 @@ func TestPublicRepositoryOverGitWithoutCredentials(t *testing.T) {
 	if herr == nil || merr == nil || strings.ReplaceAll(hidden, f.secret, "<sha>") != strings.ReplaceAll(missing, f.missingCommit, "<sha>") {
 		t.Fatalf("anonymous fetch by ID: %v %q vs %v %q", herr, hidden, merr, missing)
 	}
+	if out := mustGit(t, t.TempDir(), f.carol.token, "ls-remote", public); out != published {
+		t.Errorf("the owner's token at the public address: %q", out)
+	}
+
 	mustGit(t, d, "", "checkout", "-q", "-b", "mine")
 	writeFile(t, d, "x.txt", "x\n")
 	mustGit(t, d, "", "add", "-A")
 	mustGit(t, d, "", "commit", "-qm", "anonymous")
-	absentURL := strings.Replace(f.pub.url, "/git/"+f.id(f.pub)+".git", "/git/"+absentID+".git", 1)
-	pushed, perr := gitAuth(t, d, "", "push", f.pub.url, "HEAD:refs/heads/main")
-	gone, gerr := gitAuth(t, d, "", "push", absentURL, "HEAD:refs/heads/main")
-	if perr == nil || gerr == nil || strings.ReplaceAll(pushed, f.pub.url, "<u>") != strings.ReplaceAll(gone, absentURL, "<u>") {
-		t.Fatalf("anonymous push: %v %q vs %v %q", perr, pushed, gerr, gone)
+	pushed, perr := gitAuth(t, d, "", "push", public, "HEAD:refs/heads/main")
+	if perr == nil || !strings.Contains(pushed, "serves clone and fetch only") {
+		t.Fatalf("anonymous push to the public address: %v %q", perr, pushed)
+	}
+	for _, u := range []string{absentURL, f.publicGitURL(f.id(f.priv)), f.publicGitURL(f.id(f.ws))} {
+		if out, err := gitAuth(t, d, "", "push", u, "HEAD:refs/heads/main"); err == nil || strings.ReplaceAll(out, u, "<u>") != strings.ReplaceAll(pushed, public, "<u>") {
+			t.Errorf("push to %s: %v %q", u, err, out)
+		}
+	}
+	if out, err := gitAuth(t, d, f.carol.token, "push", public, "HEAD:refs/heads/main"); err == nil || out != pushed {
+		t.Errorf("the owner's push to the public address: %v %q", err, out)
 	}
 	if got := refOf(t, f.e, "pub", "main"); got != f.main {
 		t.Fatalf("main moved to %s", got)
 	}
-	for _, path := range []string{"/info/refs?service=git-receive-pack", "/git-receive-pack"} {
-		method, body := "GET", []byte(nil)
-		if !strings.HasPrefix(path, "/info") {
-			method, body = "POST", []byte("0000")
-		}
-		prepare := func(r *http.Request) { r.Header.Set("Content-Type", "application/x-git-receive-pack-request") }
-		pub := fetchAnswer(t, plainClient, method, f.pub.url+path, body, prepare)
-		absent := fetchAnswer(t, plainClient, method, absentURL+path, body, prepare)
-		if pub.code != 401 || pub.header.Get("WWW-Authenticate") == "" || answerDiff(pub, absent) != "" {
-			t.Fatalf("anonymous %s %s: %d %v %q", method, path, pub.code, pub.header, pub.body)
+	pushProbes := []struct{ method, path string }{{"GET", "/info/refs?service=git-receive-pack"}, {"POST", "/git-receive-pack"}}
+	for _, owner := range []bool{false, true} {
+		for _, p := range pushProbes {
+			var body []byte
+			if p.method == "POST" {
+				body = []byte("0000")
+			}
+			prepare := func(r *http.Request) {
+				r.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+				if owner {
+					withToken(f.carol.token)(r)
+				}
+			}
+			want := fetchAnswer(t, plainClient, p.method, public+p.path, body, prepare)
+			if want.code != 403 || want.header.Get("WWW-Authenticate") != "" || !strings.Contains(want.body, "serves clone and fetch only") {
+				t.Fatalf("%s %s at the public address: %d %v %q", p.method, p.path, want.code, want.header, want.body)
+			}
+			for _, id := range []string{f.id(f.ws), f.id(f.priv), absentID, "0", "abc"} {
+				if d := answerDiff(fetchAnswer(t, plainClient, p.method, f.publicGitURL(id)+p.path, body, prepare), want); d != "" {
+					t.Errorf("%s %s at the public address of %s: %s", p.method, p.path, id, d)
+				}
+			}
+			f.configure(t, publicOn(false))
+			if d := answerDiff(fetchAnswer(t, plainClient, p.method, public+p.path, body, prepare), want); d != "" {
+				t.Errorf("%s %s at the public address with public repositories off: %s", p.method, p.path, d)
+			}
+			f.configure(t, publicOn(true))
 		}
 	}
+
 	notPublic := func(label, u string) {
 		t.Helper()
 		out, err := gitAuth(t, t.TempDir(), "", "ls-remote", u)
@@ -485,30 +531,127 @@ func TestPublicRepositoryOverGitWithoutCredentials(t *testing.T) {
 			if path == "/git-upload-pack" {
 				method, body = "POST", wantRequest(f.main)
 			}
-			prepare := func(r *http.Request) { r.Header.Set("Content-Type", "application/x-git-upload-pack-request") }
-			got := fetchAnswer(t, plainClient, method, u+path, body, prepare)
-			absent := fetchAnswer(t, plainClient, method, absentURL+path, body, prepare)
-			if got.code != 401 || answerDiff(got, absent) != "" {
-				t.Errorf("%s %s: %d %q vs %d %q", label, path, got.code, got.body, absent.code, absent.body)
+			for _, token := range []string{"", f.carol.token} {
+				prepare := func(r *http.Request) {
+					r.Header.Set("Content-Type", "application/x-git-upload-pack-request")
+					if token != "" {
+						withToken(token)(r)
+					}
+				}
+				got := fetchAnswer(t, plainClient, method, u+path, body, prepare)
+				absent := fetchAnswer(t, plainClient, method, absentURL+path, body, func(r *http.Request) {
+					r.Header.Set("Content-Type", "application/x-git-upload-pack-request")
+				})
+				if got.code != 404 || got.body != "repository not found\n" || answerDiff(got, absent) != "" {
+					t.Errorf("%s %s: %d %q vs %d %q", label, path, got.code, got.body, absent.code, absent.body)
+				}
 			}
 		}
 	}
-	notPublic("workspace-visible", f.ws.url)
-	notPublic("private", f.priv.url)
+	notPublic("workspace-visible", f.publicGitURL(f.id(f.ws)))
+	notPublic("private", f.publicGitURL(f.id(f.priv)))
 	f.configure(t, publicOn(false))
-	notPublic("public with public repositories off", f.pub.url)
+	notPublic("public with public repositories off", public)
 	f.configure(t, publicOn(true))
+	f.configure(t, visibilityOn(false))
+	notPublic("public with repository visibility off", public)
+	f.configure(t, visibilityOn(true))
+}
 
-	for _, c := range []client{f.outsider, f.dan} {
-		if out := mustGit(t, t.TempDir(), c.token, "ls-remote", f.pub.url); out != published {
-			t.Errorf("ls-remote with a token that has no grant: %q", out)
+func TestOrdinaryGitAddressChallengesEveryRequestWithoutCredentials(t *testing.T) {
+	f := newPublicFixture(t)
+	probes := []struct {
+		method, path, contentType string
+		body                      []byte
+	}{
+		{"GET", "/info/refs?service=git-upload-pack", "", nil},
+		{"GET", "/info/refs?service=git-receive-pack", "", nil},
+		{"POST", "/git-upload-pack", "application/x-git-upload-pack-request", wantRequest(f.main)},
+		{"POST", "/git-receive-pack", "application/x-git-receive-pack-request", []byte("0000")},
+	}
+	for _, p := range probes {
+		prepare := func(r *http.Request) {
+			if p.contentType != "" {
+				r.Header.Set("Content-Type", p.contentType)
+			}
+		}
+		want := fetchAnswer(t, plainClient, p.method, f.gitURL(absentID)+p.path, p.body, prepare)
+		if want.code != 401 || want.header.Get("WWW-Authenticate") != `Basic realm="Unbottle", charset="UTF-8"` ||
+			want.body != "authentication required: use an Unbottle API token as the password\n" {
+			t.Fatalf("%s %s without credentials: %d %v %q", p.method, p.path, want.code, want.header, want.body)
+		}
+		for _, id := range []string{f.id(f.pub), f.id(f.ws), f.id(f.priv)} {
+			for _, c := range []*http.Client{plainClient, f.outsiderBrowser.c} {
+				if d := answerDiff(fetchAnswer(t, c, p.method, f.gitURL(id)+p.path, p.body, prepare), want); d != "" {
+					t.Errorf("%s %s of repository %s without credentials: %s", p.method, p.path, id, d)
+				}
+			}
 		}
 	}
-	if out := mustGit(t, t.TempDir(), f.carol.token, "ls-remote", f.pub.url); !strings.Contains(out, f.secret+"\trefs/heads/secret") {
-		t.Errorf("the owner's ls-remote: %q", out)
+	out, err := gitAuth(t, t.TempDir(), "", "ls-remote", f.pub.url)
+	if err == nil || !strings.Contains(out, "could not read Username") {
+		t.Fatalf("an anonymous ls-remote of the ordinary address: %v %q", err, out)
 	}
-	if out, err := gitAuth(t, d, f.outsider.token, "push", f.pub.url, "HEAD:refs/heads/main"); err == nil || !strings.Contains(out, "not found") {
-		t.Errorf("another workspace's push: %v %q", err, out)
+}
+
+func TestOrdinaryGitAddressWithCredentialsIsUnchanged(t *testing.T) {
+	f := newPublicFixture(t)
+	_, reader := f.e.person("user_rita", orgAcme, "")
+	_, writer := f.e.person("user_will", orgAcme, "")
+	for wid, p := range map[string]string{"user_rita": "read", "user_will": "write"} {
+		if code := f.carol.do("PUT", fmt.Sprintf("/api/repos/pub/access/grants/%d", f.e.uid(wid)), map[string]string{"permission": p}, nil); code != 204 {
+			t.Fatalf("grant %s %s: %d", wid, p, code)
+		}
+	}
+	full := f.main + "\tHEAD\n" + f.main + "\trefs/heads/main\n" + f.secret + "\trefs/heads/secret\n" + f.secret + "\trefs/tags/v-secret"
+	published := f.main + "\tHEAD\n" + f.main + "\trefs/heads/main"
+	for _, c := range []struct {
+		label, token, want string
+	}{
+		{"a reader", reader.token, full},
+		{"a writer", writer.token, full},
+		{"a member without a grant", f.dan.token, published},
+		{"another workspace's token", f.outsider.token, published},
+	} {
+		if out := mustGit(t, t.TempDir(), c.token, "ls-remote", f.pub.url); out != c.want {
+			t.Errorf("%s's ls-remote of the ordinary address: %q, want %q", c.label, out, c.want)
+		}
+	}
+
+	work := t.TempDir()
+	mustGit(t, work, writer.token, "clone", "-q", f.pub.url, "w")
+	d := filepath.Join(work, "w")
+	mustGit(t, d, "", "checkout", "-q", "-b", "feature")
+	writeFile(t, d, "feature.txt", "feature\n")
+	mustGit(t, d, "", "add", "-A")
+	mustGit(t, d, "", "commit", "-qm", "feature")
+	tip := mustGit(t, d, "", "rev-parse", "HEAD")
+	for _, c := range []struct {
+		label, token, refusal string
+	}{
+		{"a reader", reader.token, "you need write access to push to pub"},
+		{"a member without a grant", f.dan.token, "you need write access to push to pub"},
+		{"another workspace's token", f.outsider.token, "repository not found"},
+	} {
+		if out, err := gitAuth(t, d, c.token, "push", f.pub.url, "HEAD:refs/heads/feature"); err == nil || !strings.Contains(out, c.refusal) {
+			t.Errorf("%s's push: %v %q, want %q", c.label, err, out, c.refusal)
+		}
+	}
+	mustGit(t, d, writer.token, "push", "-q", f.pub.url, "HEAD:refs/heads/feature")
+	if got := refOf(t, f.e, "pub", "feature"); got != tip {
+		t.Fatalf("the writer's push left feature at %q, want %s", got, tip)
+	}
+
+	for _, p := range []string{"/info/refs?service=git-upload-pack", "/info/refs?service=git-receive-pack"} {
+		want := fetchAnswer(t, plainClient, "GET", f.gitURL(absentID)+p, nil, withToken("ubt_not_a_token"))
+		if want.code != 401 || want.header.Get("WWW-Authenticate") == "" || want.body != "invalid, expired or revoked token\n" {
+			t.Fatalf("an invalid token at %s: %d %v %q", p, want.code, want.header, want.body)
+		}
+		for _, id := range []string{f.id(f.pub), f.id(f.priv)} {
+			if d := answerDiff(fetchAnswer(t, plainClient, "GET", f.gitURL(id)+p, nil, withToken("ubt_not_a_token")), want); d != "" {
+				t.Errorf("an invalid token for repository %s at %s: %s", id, p, d)
+			}
+		}
 	}
 }
 
@@ -519,10 +662,10 @@ func (f *publicFixture) assertAbsent(t *testing.T, label string) {
 			t.Errorf("%s: %s answers unlike an absent repository: %s", label, route, d)
 		}
 	}
-	absentURL := strings.Replace(f.pub.url, "/git/"+f.id(f.pub)+".git", "/git/"+absentID+".git", 1)
-	out, err := gitAuth(t, t.TempDir(), "", "ls-remote", f.pub.url)
+	public, absentURL := f.publicGitURL(f.id(f.pub)), f.publicGitURL(absentID)
+	out, err := gitAuth(t, t.TempDir(), "", "ls-remote", public)
 	want, _ := gitAuth(t, t.TempDir(), "", "ls-remote", absentURL)
-	if err == nil || strings.ReplaceAll(out, f.pub.url, "<u>") != strings.ReplaceAll(want, absentURL, "<u>") {
+	if err == nil || !strings.Contains(out, "not found") || strings.ReplaceAll(out, public, "<u>") != strings.ReplaceAll(want, absentURL, "<u>") {
 		t.Errorf("%s: anonymous ls-remote %v %q", label, err, out)
 	}
 }
@@ -553,7 +696,7 @@ func TestEveryWayOutOfPublicIsImmediate(t *testing.T) {
 	if d := answerDiff(withdrawn, f.anon(f.publicPath(f.pub, "/blob?revision=nosuch&path=release.txt")), "release", "<b>", "nosuch", "<b>"); d != "" {
 		t.Errorf("a withdrawn branch: %s", d)
 	}
-	if out := mustGit(t, t.TempDir(), "", "ls-remote", f.pub.url); strings.Contains(out, "release") {
+	if out := mustGit(t, t.TempDir(), "", "ls-remote", f.publicGitURL(f.id(f.pub))); strings.Contains(out, "release") || !strings.Contains(out, "refs/heads/main") {
 		t.Errorf("ls-remote after withdrawing: %q", out)
 	}
 
@@ -692,7 +835,7 @@ func holdPublicGit(t *testing.T, f *publicFixture) func() {
 	for range publicGitConcurrency {
 		pr, pw := io.Pipe()
 		writers = append(writers, pw)
-		req, _ := http.NewRequest("POST", f.pub.url+"/git-upload-pack", pr)
+		req, _ := http.NewRequest("POST", f.publicGitURL(f.id(f.pub))+"/git-upload-pack", pr)
 		req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
 		go func() {
 			if resp, err := http.DefaultClient.Do(req); err == nil {
@@ -701,13 +844,6 @@ func holdPublicGit(t *testing.T, f *publicFixture) func() {
 			}
 			done <- struct{}{}
 		}()
-	}
-	deadline := time.Now().Add(20 * time.Second)
-	for len(f.e.srv.publicGitSlots) < publicGitConcurrency {
-		if time.Now().After(deadline) {
-			t.Fatalf("anonymous Git requests hold %d of %d slots", len(f.e.srv.publicGitSlots), publicGitConcurrency)
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	release := sync.OnceFunc(func() {
 		for _, w := range writers {
@@ -718,6 +854,13 @@ func holdPublicGit(t *testing.T, f *publicFixture) func() {
 		}
 	})
 	t.Cleanup(release)
+	deadline := time.Now().Add(20 * time.Second)
+	for len(f.e.srv.publicGitSlots) < publicGitConcurrency {
+		if time.Now().After(deadline) {
+			t.Fatalf("public Git requests hold %d of %d slots", len(f.e.srv.publicGitSlots), publicGitConcurrency)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	return release
 }
 
@@ -792,7 +935,7 @@ func TestPublicTrafficCannotStarveMembers(t *testing.T) {
 		}
 	}
 	f.e.srv.publicHook.Store(&afterLookup)
-	busy := fetchAnswer(t, plainClient, "GET", f.pub.url+"/info/refs?service=git-upload-pack", nil, nil)
+	busy := fetchAnswer(t, plainClient, "GET", f.publicGitURL(f.id(f.pub))+"/info/refs?service=git-upload-pack", nil, nil)
 	answered := time.Now()
 	f.e.srv.publicHook.Store(nil)
 	var admitted time.Time
@@ -816,7 +959,7 @@ func TestPublicTrafficCannotStarveMembers(t *testing.T) {
 	if over.code != 503 || over.header.Get("Retry-After") != publicReadRetryAfter || !strings.Contains(over.body, `"reason":"busy"`) {
 		t.Fatalf("anonymous REST over the cap: %d %v %s", over.code, over.header, over.body)
 	}
-	if out := mustGit(t, t.TempDir(), "", "ls-remote", f.pub.url); !strings.Contains(out, "refs/heads/main") {
+	if out := mustGit(t, t.TempDir(), "", "ls-remote", f.publicGitURL(f.id(f.pub))); !strings.Contains(out, "refs/heads/main") {
 		t.Fatalf("anonymous Git while anonymous REST is full: %q", out)
 	}
 	f.membersAreServedPromptly(t, "anonymous REST at its cap")
@@ -902,13 +1045,13 @@ func TestPublicResponsesCarryNothingAboutCallerOrWorkspace(t *testing.T) {
 		}
 		check(c.name+" POST", fetchAnswer(t, c.client, "POST", e.ts.URL+f.publicPath(f.pub, ""), []byte("{}"), c.prepare))
 	}
-	for _, c := range callers[:3] {
-		adv := fetchAnswer(t, c.client, "GET", f.pub.url+"/info/refs?service=git-upload-pack", nil, c.prepare)
+	for _, c := range callers {
+		adv := fetchAnswer(t, c.client, "GET", f.publicGitURL(f.id(f.pub))+"/info/refs?service=git-upload-pack", nil, c.prepare)
 		if adv.code != 200 {
 			t.Fatalf("%s advertisement: %d", c.name, adv.code)
 		}
 		check(c.name+" Git advertisement", adv)
-		pack := fetchAnswer(t, c.client, "POST", f.pub.url+"/git-upload-pack", wantRequest(f.main), func(r *http.Request) {
+		pack := fetchAnswer(t, c.client, "POST", f.publicGitURL(f.id(f.pub))+"/git-upload-pack", wantRequest(f.main), func(r *http.Request) {
 			r.Header.Set("Content-Type", "application/x-git-upload-pack-request")
 			if c.prepare != nil {
 				c.prepare(r)
@@ -919,7 +1062,7 @@ func TestPublicResponsesCarryNothingAboutCallerOrWorkspace(t *testing.T) {
 		}
 	}
 	work := t.TempDir()
-	mustGit(t, work, "", "clone", "-q", f.pub.url, "anon")
+	mustGit(t, work, "", "clone", "-q", f.publicGitURL(f.id(f.pub)), "anon")
 	people := mustGit(t, filepath.Join(work, "anon"), "", "log", "--format=%an %ae %cn %ce")
 	for _, bad := range forbidden {
 		if strings.Contains(strings.ToLower(people), strings.ToLower(bad)) {
@@ -962,7 +1105,7 @@ func TestPublicReadServesTheSnapshotItWasAuthorizedFor(t *testing.T) {
 		t.Fatalf("withdraw secret: %d", code)
 	}
 	f.onceAt("repository", narrow)
-	adv := fetchAnswer(t, plainClient, "GET", f.pub.url+"/info/refs?service=git-upload-pack", nil, nil)
+	adv := fetchAnswer(t, plainClient, "GET", f.publicGitURL(f.id(f.pub))+"/info/refs?service=git-upload-pack", nil, nil)
 	if strings.Contains(adv.body, "secret") || (adv.code != 200 && adv.code != 503) {
 		t.Fatalf("a public Git read that raced a narrowing: %d %q", adv.code, adv.body)
 	}
@@ -1000,32 +1143,44 @@ func TestPublicGitLooksNothingUpUnlessItCanServe(t *testing.T) {
 		}
 	}
 	f.e.srv.publicHook.Store(&hook)
-	absentURL := strings.Replace(f.pub.url, "/git/"+f.id(f.pub)+".git", "/git/"+absentID+".git", 1)
+	public, absentPublic := f.publicGitURL(f.id(f.pub)), f.publicGitURL(absentID)
 	advert := func(u string, prepare func(*http.Request)) answer {
 		return fetchAnswer(t, plainClient, "GET", u+"/info/refs?service=git-upload-pack", nil, prepare)
 	}
+	for _, u := range []string{f.pub.url, f.gitURL(absentID)} {
+		if got := advert(u, nil); got.code != 401 || lookups.Load() != 0 {
+			t.Fatalf("the ordinary address without credentials: %d, %d lookups", got.code, lookups.Load())
+		}
+	}
 	f.configure(t, publicOn(false))
-	off := advert(f.pub.url, nil)
-	if off.code != 401 || lookups.Load() != 0 {
-		t.Fatalf("public repositories off: %d, %d lookups", off.code, lookups.Load())
+	off := advert(public, nil)
+	if off.code != 404 || lookups.Load() != 0 {
+		t.Fatalf("the public address with public repositories off: %d, %d lookups", off.code, lookups.Load())
 	}
 	f.configure(t, publicOn(true))
-	anonymousAbsent := advert(absentURL, nil)
-	otherAbsent := advert(absentURL, withToken(f.outsider.token))
-	if anonymousAbsent.code != 401 || otherAbsent.code != 404 {
-		t.Fatalf("an absent repository: %d, %d", anonymousAbsent.code, otherAbsent.code)
+	if absent := advert(absentPublic, nil); answerDiff(absent, off) != "" || lookups.Load() != 1 {
+		t.Fatalf("an absent repository at the public address: %d %q, %d lookups", absent.code, absent.body, lookups.Load())
+	}
+	if otherAbsent := advert(f.gitURL(absentID), withToken(f.outsider.token)); otherAbsent.code != 404 {
+		t.Fatalf("an absent repository with another workspace's token: %d", otherAbsent.code)
 	}
 
 	release := f.holdPublicDB(t)
-	if got := advert(f.pub.url, nil); answerDiff(got, anonymousAbsent) != "" {
-		t.Fatalf("without credentials while public lookups can't get a connection: %d %q", got.code, got.body)
-	}
-	busy := advert(f.pub.url, withToken(f.outsider.token))
+	busy := advert(public, nil)
 	if busy.code != 503 || busy.header.Get("Retry-After") != publicGitRetryAfter {
-		t.Fatalf("another workspace's token while public lookups can't get a connection: %d %v %q", busy.code, busy.header, busy.body)
+		t.Fatalf("the public address while public lookups can't get a connection: %d %v %q", busy.code, busy.header, busy.body)
 	}
-	if d := answerDiff(advert(absentURL, withToken(f.outsider.token)), busy); d != "" {
+	if d := answerDiff(advert(absentPublic, nil), busy); d != "" {
+		t.Fatalf("the public address: an absent repository answers unlike a public one while busy: %s", d)
+	}
+	if d := answerDiff(advert(f.pub.url, withToken(f.outsider.token)), busy); d != "" {
+		t.Fatalf("another workspace's token while public lookups can't get a connection: %s", d)
+	}
+	if d := answerDiff(advert(f.gitURL(absentID), withToken(f.outsider.token)), busy); d != "" {
 		t.Fatalf("another workspace's token: an absent repository answers unlike a public one while busy: %s", d)
+	}
+	if got := advert(f.pub.url, nil); got.code != 401 {
+		t.Fatalf("the ordinary address without credentials while public lookups can't get a connection: %d %q", got.code, got.body)
 	}
 	rest := f.anon(f.publicPath(f.pub, "/tree"))
 	if rest.code != 503 || rest.header.Get("Retry-After") != publicReadRetryAfter || !strings.Contains(rest.body, `"reason":"busy"`) {
@@ -1034,8 +1189,8 @@ func TestPublicGitLooksNothingUpUnlessItCanServe(t *testing.T) {
 	f.membersAreServedPromptly(t, "public lookups without a connection")
 	release()
 	defer publicLookupBudget.set(publicLookupBudget.set(time.Hour))
-	if out := mustGit(t, t.TempDir(), "", "ls-remote", f.pub.url); !strings.Contains(out, "refs/heads/main") || lookups.Load() == 0 {
-		t.Fatalf("after the connections return: %q, %d lookups", out, lookups.Load())
+	if out := mustGit(t, t.TempDir(), "", "ls-remote", public); !strings.Contains(out, "refs/heads/main") {
+		t.Fatalf("after the connections return: %q", out)
 	}
 }
 
@@ -1045,7 +1200,7 @@ func TestStalledPublicGitBodyReleasesItsSlotAtTheDeadline(t *testing.T) {
 	gitRequestTimeout = time.Second
 	for _, gz := range []bool{false, true} {
 		pr, pw := io.Pipe()
-		req, _ := http.NewRequest("POST", f.pub.url+"/git-upload-pack", pr)
+		req, _ := http.NewRequest("POST", f.publicGitURL(f.id(f.pub))+"/git-upload-pack", pr)
 		req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
 		if gz {
 			req.Header.Set("Content-Encoding", "gzip")
@@ -1098,7 +1253,7 @@ func TestPublishedCommitsCarryTheNamesTheirAuthorsRecorded(t *testing.T) {
 		}
 	}
 	work := t.TempDir()
-	mustGit(t, work, "", "clone", "-q", f.pub.url, "anon")
+	mustGit(t, work, "", "clone", "-q", f.publicGitURL(f.id(f.pub)), "anon")
 	if author := mustGit(t, filepath.Join(work, "anon"), "", "log", "-1", "--format=%an <%ae>"); author != "Carolina Quintero <carol@example.test>" {
 		t.Fatalf("the cloned commit's recorded author: %q", author)
 	}
@@ -1142,7 +1297,7 @@ func TestPublicLookupsLeaveMembersTheDatabase(t *testing.T) {
 		kind, u, prepare := "rest", f.e.ts.URL+f.publicPath(f.pub, "/tree"), func(*http.Request) {}
 		switch i % 3 {
 		case 1:
-			kind, u = "anonymous git", f.pub.url+"/info/refs?service=git-upload-pack"
+			kind, u = "public git", f.publicGitURL(f.id(f.pub))+"/info/refs?service=git-upload-pack"
 		case 2:
 			kind, u, prepare = "other workspace git", f.pub.url+"/info/refs?service=git-upload-pack", withToken(f.outsider.token)
 		}
@@ -1176,7 +1331,7 @@ func TestPublicLookupsLeaveMembersTheDatabase(t *testing.T) {
 	if out := mustGit(t, t.TempDir(), f.dan.token, "ls-remote", f.pub.url); !strings.Contains(out, "refs/heads/main") {
 		t.Fatalf("a member's ls-remote while the public handle is exhausted: %q", out)
 	}
-	want := map[string]int{"rest": 503, "anonymous git": 401, "other workspace git": 503}
+	want := map[string]int{"rest": 503, "public git": 503, "other workspace git": 503}
 	timeout := time.After(20 * time.Second)
 	for range 24 {
 		select {
@@ -1219,11 +1374,10 @@ func TestPublicLookupHasItsOwnShortBudget(t *testing.T) {
 	}
 	f.e.srv.publicHook.Store(&hook)
 	t.Cleanup(func() { f.e.srv.publicHook.Store(nil) })
-	advert := f.pub.url + "/info/refs?service=git-upload-pack"
 	for _, a := range []answer{
 		f.anon(f.publicPath(f.pub, "/tree")),
-		fetchAnswer(t, plainClient, "GET", advert, nil, nil),
-		fetchAnswer(t, plainClient, "GET", advert, nil, withToken(f.outsider.token)),
+		fetchAnswer(t, plainClient, "GET", f.publicGitURL(f.id(f.pub))+"/info/refs?service=git-upload-pack", nil, nil),
+		fetchAnswer(t, plainClient, "GET", f.pub.url+"/info/refs?service=git-upload-pack", nil, withToken(f.outsider.token)),
 	} {
 		if a.code != 200 {
 			t.Fatalf("a public read: %d %s", a.code, a.body)
@@ -1314,5 +1468,133 @@ func TestDevModeGitIsTheLocalDeveloper(t *testing.T) {
 	}
 	if out := mustGit(t, t.TempDir(), "", "ls-remote", h.url); !strings.Contains(out, secret+"\trefs/heads/secret") {
 		t.Fatalf("development-mode Git is the local developer's full view: %q", out)
+	}
+	publicURL := ts.URL + "/public/git/" + strconv.FormatInt(h.detail.ID, 10) + ".git"
+	if out := mustGit(t, t.TempDir(), "", "ls-remote", publicURL); out != main+"\tHEAD\n"+main+"\trefs/heads/main" {
+		t.Fatalf("the public Git address in development mode: %q", out)
+	}
+}
+
+func gitChallenged(t *testing.T, dir, token string, args ...string) (string, bool) {
+	t.Helper()
+	helper := filepath.Join(t.TempDir(), "credential-helper")
+	asked := helper + ".asked"
+	script := "#!/bin/sh\n[ \"$1\" = get ] || exit 0\ncat >/dev/null\ntouch '" + asked + "'\necho username=unbottle\necho password=" + token + "\n"
+	if err := os.WriteFile(helper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t",
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/false",
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0="+helper)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v with a credential helper: %v\n%s", args, err, out)
+	}
+	_, statErr := os.Stat(asked)
+	return strings.TrimSpace(string(out)), statErr == nil
+}
+
+func TestMembersPlainCloneOfAPublicRepositoryIsTheirFullView(t *testing.T) {
+	f := newPublicFixture(t)
+	work := t.TempDir()
+	if _, asked := gitChallenged(t, work, f.carol.token, "clone", "-q", f.pub.url, "member"); !asked {
+		t.Error("the member's plain clone was never asked for credentials")
+	}
+	d := filepath.Join(work, "member")
+	if refs := mustGit(t, d, "", "for-each-ref", "--format=%(refname)", "refs/remotes", "refs/tags"); refs != "refs/remotes/origin/HEAD\nrefs/remotes/origin/main\nrefs/remotes/origin/secret\nrefs/tags/v-secret" {
+		t.Fatalf("the member's plain clone of a public repository: %q", refs)
+	}
+	if got := mustGit(t, d, "", "rev-parse", "refs/remotes/origin/secret"); got != f.secret {
+		t.Fatalf("the member's clone has secret at %s, want %s", got, f.secret)
+	}
+	mustGit(t, f.pub.clone, "", "checkout", "-q", "secret")
+	later := f.pub.commit(t, "later.txt", "later\n", "later secret work")
+	mustGit(t, f.pub.clone, f.carol.token, "push", "-q", "origin", "secret")
+	if _, asked := gitChallenged(t, d, f.carol.token, "fetch", "-q", "origin"); !asked {
+		t.Error("the member's plain fetch was never asked for credentials")
+	}
+	if got := mustGit(t, d, "", "rev-parse", "refs/remotes/origin/secret"); got != later {
+		t.Fatalf("the member's plain fetch has secret at %s, want %s", got, later)
+	}
+}
+
+func TestEachAudienceIsShownItsOwnGitAddress(t *testing.T) {
+	f := newPublicFixture(t)
+	ordinary, public := f.gitURL(f.id(f.pub)), f.publicGitURL(f.id(f.pub))
+	type shown struct {
+		Clone map[string]any `json:"clone"`
+	}
+	clone := func(label string, code int, s shown) map[string]any {
+		t.Helper()
+		if code != 200 {
+			t.Fatalf("%s: %d", label, code)
+		}
+		return s.Clone
+	}
+	var detail shown
+	got := f.anon(f.publicPath(f.pub, ""))
+	if err := json.Unmarshal([]byte(got.body), &detail); err != nil || got.code != 200 {
+		t.Fatalf("the public detail: %d %v %s", got.code, err, got.body)
+	}
+	if want := map[string]any{"http": public, "enabled": true}; !reflect.DeepEqual(detail.Clone, want) {
+		t.Errorf("the public detail's clone: %v, want %v", detail.Clone, want)
+	}
+	var owner, member shown
+	if c := clone("the owner's detail", f.carol.do("GET", "/api/repos/pub", nil, &owner), owner); !reflect.DeepEqual(c, map[string]any{"http": ordinary, "enabled": true, "publicHttp": public}) {
+		t.Errorf("the owner's detail of a public repository: %v", c)
+	}
+	if c := clone("the published view's detail", f.dan.do("GET", "/api/repos/pub", nil, &member), member); !reflect.DeepEqual(c, map[string]any{"http": ordinary, "enabled": true}) {
+		t.Errorf("a member's published view of a public repository: %v", c)
+	}
+	var list []shown
+	if code := f.dan.do("GET", "/api/repos", nil, &list); code != 200 {
+		t.Fatalf("list: %d", code)
+	}
+	for _, item := range list {
+		if u, _ := item.Clone["http"].(string); strings.Contains(u, "/public/") || item.Clone["publicHttp"] != nil {
+			t.Errorf("a members' list item shows the public address: %v", item.Clone)
+		}
+	}
+	for _, name := range []string{"ws", "priv"} {
+		var d shown
+		if c := clone(name, f.carol.do("GET", "/api/repos/"+name, nil, &d), d); c["publicHttp"] != nil {
+			t.Errorf("%s shows a public Git address: %v", name, c)
+		}
+	}
+	f.configure(t, publicOn(false))
+	var off shown
+	if c := clone("public repositories off", f.carol.do("GET", "/api/repos/pub", nil, &off), off); c["publicHttp"] != nil {
+		t.Errorf("a public repository with public repositories off shows a public Git address: %v", c)
+	}
+}
+
+func TestPublicGitUnavailableAnswerNamesNoRepository(t *testing.T) {
+	f := newPublicFixture(t)
+	other := newHosted(t, f.e, f.carol, "a-quite-different-name")
+	f.setVisibility(t, "a-quite-different-name", "public")
+	advertise := func(u string, prepare func(*http.Request)) answer {
+		return fetchAnswer(t, plainClient, "GET", u+"/info/refs?service=git-upload-pack", nil, prepare)
+	}
+	for _, h := range []*hosted{f.pub, other} {
+		if a := advertise(f.publicGitURL(f.id(h)), nil); a.code != 200 {
+			t.Fatalf("public read of %s before its store went away: %d %q", h.detail.Name, a.code, a.body)
+		}
+		if err := os.RemoveAll(storeOf(t, f.e, h.detail.Name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := advertise(f.publicGitURL(f.id(f.pub)), nil)
+	second := advertise(f.publicGitURL(f.id(other)), nil)
+	const neutral = "published_view_unavailable: the published copy can't be served right now; try again later\n"
+	for _, a := range []answer{first, second} {
+		if a.code != 503 || a.body != neutral {
+			t.Fatalf("public read while the published copy can't be served: %d %q", a.code, a.body)
+		}
+	}
+	fallback := advertise(f.gitURL(f.id(other)), withToken(f.outsider.token))
+	if fallback.code != 503 || !strings.Contains(fallback.body, "a-quite-different-name") {
+		t.Fatalf("another workspace's token on the ordinary address, as on main: %d %q", fallback.code, fallback.body)
 	}
 }

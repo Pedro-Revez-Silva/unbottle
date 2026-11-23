@@ -197,7 +197,7 @@ test("a visitor reads a public repository: name, published branches, tree, a fil
     await expect(page.getByLabel("Commits")).not.toContainText("Secret work");
     await page.getByRole("button", { name: "Clone" }).click();
     const address = await page.getByRole("textbox", { name: "Clone URL (HTTPS)" }).inputValue();
-    expect(address).toBe(`${S.url}/git/${w.id}.git`);
+    expect(address).toBe(`${S.url}/public/git/${w.id}.git`);
     await expect(page.locator(".clone-box")).toContainText("No account or password is needed");
     const into = resolve(S.dir, "anonymous-clone");
     S.anonymousGit("clone", "-q", address, into);
@@ -553,6 +553,7 @@ test("members with the full view see the public address only while the public le
       await expect(page.getByRole("navigation", { name: "Repository" }).getByRole("link", { name: "Access" })).toBeVisible();
       await expect(section).toContainText(words[level]);
       const copy = await section.getByRole("textbox", { name: "Public address" }).count();
+      expect(await section.getByRole("textbox", { name: "Public Git address" }).count(), level).toBe(copy);
       await page.goto(`${S.url}/repos/atlas`);
       await expect(page.locator(`.repo-head [data-visibility="${level}"]`)).toBeVisible();
       const header = await page.getByRole("link", { name: "Public page ↗" }).count();
@@ -565,12 +566,17 @@ test("members with the full view see the public address only while the public le
     expect(await linkShown("public"), "public").toEqual([1, 1]);
     await page.goto(`${S.url}/repos/atlas/access`);
     await expect(page.getByRole("textbox", { name: "Public address" })).toHaveValue(`${S.url}/public/repos/${w.id}`);
+    await expect(page.getByRole("textbox", { name: "Public Git address" })).toHaveValue(`${S.url}/public/git/${w.id}.git`);
     await page.goto(`${S.url}/repos/atlas`);
     await expect(page.getByRole("link", { name: "Public page ↗" })).toHaveAttribute("href", `/public/repos/${w.id}`);
+    await page.getByRole("button", { name: "Clone" }).click();
+    await expect(page.getByRole("textbox", { name: "Clone URL (HTTPS)" })).toHaveValue(`${S.url}/git/${w.id}.git`);
 
     await w.erin.goto(`${S.url}/repos/atlas`);
     await expect(w.erin.locator(".repo-head")).toContainText("published view");
     await expect(w.erin.getByRole("link", { name: "Public page ↗" })).toHaveCount(0);
+    await w.erin.getByRole("button", { name: "Clone" }).click();
+    await expect(w.erin.getByRole("textbox", { name: "Clone URL (HTTPS)" })).toHaveValue(`${S.url}/git/${w.id}.git`);
 
     await S.restart({ UNBOTTLE_PUBLIC_REPOS: "off" });
     expect(await linkShown("workspace"), "recorded as public, not in effect").toEqual([0, 0]);
