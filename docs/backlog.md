@@ -894,7 +894,7 @@ or a hook that reports it.
 - The CLI's runtime tests and the browser fixtures still release a server's port
   between checking it is bindable and the server listening on it. Since 23 November
   (`fix/cli-tests-keep-their-port`) the Go tests choose it as the browser fixtures do
-  (the port rule in [testing.md](testing.md)), below the ephemeral range and under a
+  (the port rule in [testing.md](testing.md)), outside the reported ephemeral range and under a
   cross-process lock, so the system no longer hands it to another process's connection
   or `:0` listener, which is what made `TestChangeCLIRoundTripEqualsGit` and
   `TestChangeCLISyncAfterABusyExitReportsTheReplayAndIgnoresItsTake` fail with "bind:

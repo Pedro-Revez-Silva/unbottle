@@ -146,25 +146,42 @@ func TestTwoAllocationsInOneProcessNeverShareAPort(t *testing.T) {
 	}
 }
 
-func TestAPortWhoseLockAnotherHolderHasIsSkipped(t *testing.T) {
-	start := rand.IntN(testPortBlock.half())
-	candidate := testPortBlock.from + start
-	if other, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(testPortBlock.lockFor(candidate)))); err == nil {
+func browserFixtureLockFor(port int) int { return port + 6384 }
+
+func TestAPortWhoseBrowserFixtureLockIsHeldIsSkipped(t *testing.T) {
+	for range 20 {
+		start := rand.IntN(testPortBlock.half())
+		probe, err := allocatePort(testPortBlock, nil, start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe.lock.Close()
+		candidate := probe.port
+		other, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(browserFixtureLockFor(candidate))))
+		if err != nil {
+			continue
+		}
 		defer other.Close()
+		if !bindablePort(candidate) {
+			continue
+		}
+		held, err := allocatePort(testPortBlock, nil, candidate-testPortBlock.from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.lock.Close()
+		if held.port == candidate {
+			t.Fatalf("port %d was handed out while the browser fixtures' lock on %d was held", candidate, browserFixtureLockFor(candidate))
+		}
+		return
 	}
-	held, err := allocatePort(testPortBlock, nil, start)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.lock.Close()
-	if held.port == candidate {
-		t.Fatalf("port %d was handed out while another holder had its lock", candidate)
-	}
+	t.Fatal("found no bindable candidate whose browser fixture lock could be held in 20 tries")
 }
 
 func TestAPortInsideTheEphemeralRangeIsNeverReturned(t *testing.T) {
-	ephemeral := portRange{from: testPortBlock.from, to: testPortBlock.from + testPortBlock.half() - 50}
-	held, err := allocatePort(testPortBlock, &ephemeral, 0)
+	start := rand.IntN(testPortBlock.half() - 100)
+	ephemeral := portRange{from: testPortBlock.from + start, to: testPortBlock.from + start + 100}
+	held, err := allocatePort(testPortBlock, &ephemeral, start)
 	if err != nil {
 		t.Fatal(err)
 	}

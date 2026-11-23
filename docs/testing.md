@@ -289,8 +289,9 @@ exits. Between the bindable check and the server's own listen the port itself is
 free, but outside the ephemeral range nothing is handed it by the system.
 A reserved port that another program already holds is skipped. What remains is a program
 outside the suite binding a reserved port between the reservation and the test server's
-own bind: the server then stops at once and the test fails with "Port N was taken by
-another program after this run reserved it; rerun the test." Runs from a checkout without
+own bind: the server then stops at once and a browser test fails with "Port N was taken
+by another program after this run reserved it; rerun the test.", while a Go test reports
+"server didn't become healthy" and logs the server's bind error. Runs from a checkout without
 this change don't take these locks. `web/unit/ports.test.ts` checks, with real processes,
 allocation at the same time from the same starting point, a killed holder freeing its
 port and a live one keeping it, release on exit, a reservation kept by the server after
