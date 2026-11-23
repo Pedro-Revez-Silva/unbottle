@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -39,21 +38,12 @@ type srEnv struct {
 	tokens  map[string]string
 }
 
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().String()
-}
-
-func srStart(t *testing.T, bin string, env []string, args ...string) {
+func srStart(t *testing.T, bin string, port reservedPort, env []string, args ...string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = env
+	cmd.ExtraFiles = []*os.File{port.lock}
 	var logs lcSyncBuffer
 	cmd.Stdout, cmd.Stderr = &logs, &logs
 	if err := cmd.Start(); err != nil {
@@ -100,15 +90,16 @@ func newSecretsEnv(t *testing.T) *srEnv {
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
 	t.Cleanup(github.Close)
 	client := fmt.Sprintf("client_secrets%d", os.Getpid())
-	fakeAddr, addr := freeAddr(t), freeAddr(t)
-	srStart(t, srBuild.fake, []string{"PATH=" + os.Getenv("PATH")}, "-addr", fakeAddr, "-client", client,
+	fakePort, port := reservePort(t), reservePort(t)
+	fakeAddr, addr := fakePort.addr, port.addr
+	srStart(t, srBuild.fake, fakePort, []string{"PATH=" + os.Getenv("PATH")}, "-addr", fakeAddr, "-client", client,
 		"-member", "user_carol=carol@example.test:org_acme01:member:Carol Writer",
 		"-member", "user_rita=rita@example.test:org_acme01:member:Rita Reader")
 	e.fake = "http://" + fakeAddr
 	lcWaitHealthy(t, e.fake+"/user_management/authorize")
 	secret := make([]byte, 32)
 	rand.Read(secret)
-	srStart(t, srvBin, []string{
+	srStart(t, srvBin, port, []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + e.home, "TMPDIR=" + e.scratch,
 		"UNBOTTLE_AUTH_MODE=workos", "UNBOTTLE_ADDR=" + addr, "UNBOTTLE_PUBLIC_URL=http://" + addr,
 		"UNBOTTLE_DATA_DIR=" + filepath.Join(e.scratch, "data"), "UNBOTTLE_WEB_DIR=" + filepath.Join(e.scratch, "web"),

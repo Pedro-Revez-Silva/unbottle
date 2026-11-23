@@ -891,13 +891,19 @@ or a hook that reports it.
 - `TestPublishedRecoveryLeavesGitSlotsFree` failed once in another worker's full run
   under load on 22 November and passed when run alone; that run's failure text was
   not kept.
-- The CLI's runtime tests choose a free port and then start a server on it, so
-  `TestChangeCLISyncAfterABusyExitReportsTheReplayAndIgnoresItsTake` failed once with
-  "bind: address already in use" when another process took the port in between
-  (another worker's suite run, 22 November), and `TestChangeCLIRoundTripEqualsGit`
-  failed the same way once and passed on the rerun. The Go tests that do this need the
-  kernel-held port reservation the browser tests now use, or a server that binds an
-  ephemeral port and reports it.
+- The CLI's runtime tests and the browser fixtures still release a server's port
+  between checking it is bindable and the server listening on it. Since 23 November
+  (`fix/cli-tests-keep-their-port`) the Go tests choose it as the browser fixtures do
+  (the port rule in [testing.md](testing.md)), below the ephemeral range and under a
+  cross-process lock, so the system no longer hands it to another process's connection
+  or `:0` listener, which is what made `TestChangeCLIRoundTripEqualsGit` and
+  `TestChangeCLISyncAfterABusyExitReportsTheReplayAndIgnoresItsTake` fail with "bind:
+  address already in use" three times under load; a process that binds a fixed port in
+  20000-26383 without the lock can still take it. Removing that window needs the server
+  to accept an inherited listener: an optional setting naming a file descriptor the
+  server serves on instead of binding `UNBOTTLE_ADDR`, which the tests would pass with
+  `cmd.ExtraFiles` and which would also serve socket activation. It adds a
+  configuration key, so it waits for a product reason beyond the tests.
 
 ### Browser test duration
 

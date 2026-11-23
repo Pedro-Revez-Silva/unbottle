@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -97,12 +96,8 @@ func newCtEnv(t *testing.T, files map[string]string) *ctEnv {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	t.Cleanup(github.Close)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	l.Close()
+	port := reservePort(t)
+	addr := port.addr
 	e.home = filepath.Join(e.scratch, "home")
 	for _, d := range []string{"data", "home", "web"} {
 		os.MkdirAll(filepath.Join(e.scratch, d), 0o700)
@@ -116,6 +111,7 @@ func newCtEnv(t *testing.T, files map[string]string) *ctEnv {
 		"UNBOTTLE_WEB_DIR=" + filepath.Join(e.scratch, "web"), "UNBOTTLE_CHANGES=on",
 		"GITHUB_TOKEN=synthetic-not-a-real-token", "UNBOTTLE_GITHUB_API_URL=" + github.URL + "/", "UNBOTTLE_LOG_LEVEL=warn",
 	}
+	srv.ExtraFiles = []*os.File{port.lock}
 	var logs lcSyncBuffer
 	srv.Stdout, srv.Stderr = &logs, &logs
 	if err := srv.Start(); err != nil {

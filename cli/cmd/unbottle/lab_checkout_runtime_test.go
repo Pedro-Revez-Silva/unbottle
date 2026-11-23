@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -50,12 +49,8 @@ func TestLabCheckoutAgainstTheRealServer(t *testing.T) {
 	}))
 	defer github.Close()
 
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	l.Close()
+	port := reservePort(t)
+	addr := port.addr
 	for _, d := range []string{"data", "home", "web"} {
 		os.MkdirAll(filepath.Join(scratch, d), 0o700)
 	}
@@ -70,6 +65,7 @@ func TestLabCheckoutAgainstTheRealServer(t *testing.T) {
 		"GITHUB_TOKEN=synthetic-not-a-real-token", "UNBOTTLE_GITHUB_API_URL=" + github.URL + "/",
 		"UNBOTTLE_LOG_LEVEL=warn",
 	}
+	srv.ExtraFiles = []*os.File{port.lock}
 	var logs lcSyncBuffer
 	srv.Stdout, srv.Stderr = &logs, &logs
 	if err := srv.Start(); err != nil {

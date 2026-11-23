@@ -267,8 +267,11 @@ private workspace access and editing after a verified legacy-account claim,
 ownership and event visibility, idempotent replay, unchanged content/receipts,
 and atomic refusal when request histories would collide.
 
-The browser fixtures choose their servers' ports from 20000-26383 and reserve each port
-P with a lock that every process on the machine respects: a loopback listener on P + 6384.
+The browser fixtures (`web/e2e/ports.ts`) and the CLI's Go runtime tests
+(`cli/cmd/unbottle/ports_test.go`) choose their servers' ports by one rule, so runs of
+either on one machine keep out of each other's way: ports from 20000-26383, each port
+P reserved with a lock that every process on the machine respects, a loopback listener
+on P + 6384, and P checked to be bindable before it is used.
 The mapping is fixed, so every process agrees on it whatever it can read of the system's
 settings, and a port is skipped when it falls in the OS ephemeral range (its lock may sit
 anywhere; a lock port already in use just skips that candidate). The
@@ -279,7 +282,11 @@ when the fixture starts a server it hands that server its own copy of the lock f
 port it binds (an inherited file descriptor), so the reservation lasts as long as the
 server even if the worker is killed, and nothing is released between a server's exit and
 its restart in the same test. The worker's copies are closed at the next test's first
-allocation, so it holds only the current test's locks.
+allocation, so it holds only the current test's locks. The Go tests hold the lock until the
+test's cleanup and hand the server their copy the same way (`cmd.ExtraFiles`); the
+processes the server starts inherit it too, so it is released when the last of them
+exits. Between the bindable check and the server's own listen the port itself is
+free, but outside the ephemeral range nothing is handed it by the system.
 A reserved port that another program already holds is skipped. What remains is a program
 outside the suite binding a reserved port between the reservation and the test server's
 own bind: the server then stops at once and the test fails with "Port N was taken by
