@@ -14,6 +14,18 @@ rebase, frozen candidates, server validation and release promotion. Fault tests
 check object/metadata boundaries, missing content, transaction rollback and restart.
 The configured validator runs declarative rules, not arbitrary build commands.
 
+Placing line comments written on earlier revisions is covered by
+`server/internal/api/comment_placement_test.go`: for generated edits between two
+revisions, every placed line has exactly the text it was written on (a
+whitespace-only change does not place) and every unplaced line is one the
+difference changes or removes; a shifted line and a line inside a changed hunk
+follow their text; a rename is followed; a deleted file, the left side and an
+unreadable revision are reported for that comment only; a comment on the shown
+revision and a reply carry no placement; and one request does at most 16 new
+pieces of Git work. `web/unit/placement.test.ts` covers where the page draws each
+outcome (the backlog's three cases by name), and
+`web/e2e/comments-follow-code.spec.ts` the three outcomes a reader sees.
+
 Publishing a review's pending comments is covered by
 `server/internal/api/pending_comment_revision_test.go`: a comment written on one
 revision and submitted after the PR moved keeps that revision, path, line and side

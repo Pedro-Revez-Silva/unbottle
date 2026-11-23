@@ -36,7 +36,8 @@ type Comment struct {
 	Sync *SyncState `json:"sync,omitempty"`
 	// AuthorID is the author's stable local account (0: unowned, e.g. imported from a
 	// GitHub account nobody linked). Clients decide "mine" by it, never by name.
-	AuthorID   int64 `json:"authorId,omitempty"`
+	AuthorID   int64      `json:"authorId,omitempty"`
+	Placement  *Placement `json:"placement,omitempty"`
 	githubKind string
 	syncKey    string
 }
@@ -152,7 +153,7 @@ func (s *Server) commentWithSync(ctx context.Context, prID, id int64) (Comment, 
 }
 
 func (s *Server) listComments(w http.ResponseWriter, r *http.Request) error {
-	p, _, err := s.prFromPath(r)
+	p, repo, err := s.prFromPath(r)
 	if err != nil {
 		return err
 	}
@@ -160,6 +161,7 @@ func (s *Server) listComments(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	s.placeComments(r.Context(), p, repo, c)
 	return ok(w, c)
 }
 

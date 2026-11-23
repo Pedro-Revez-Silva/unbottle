@@ -697,3 +697,7 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
 .merge-methods { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .merge-methods legend { padding: 0; margin-bottom: 2px; }
 .check.disabled { opacity: 0.55; cursor: default; }
+.written-on { margin-bottom: 4px; }
+.earlier-count { margin-left: 8px; white-space: nowrap; }
+.earlier-mark p { margin: 4px 0; }
+.written-text { margin: 4px 0; padding: 4px 8px; background: var(--bg); border-radius: var(--radius); overflow-x: auto; font-family: var(--mono); font-size: 12px; }

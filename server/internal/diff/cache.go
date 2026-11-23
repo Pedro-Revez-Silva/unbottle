@@ -33,6 +33,13 @@ func NewCache(maxLines int) *Cache {
 	return &Cache{maxLines: maxLines, ll: list.New(), items: map[string]*list.Element{}, inflight: map[string]*call{}}
 }
 
+func (c *Cache) Has(from, to string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.items[from+".."+to]
+	return ok
+}
+
 // Get returns the cached diff or computes it once, even under concurrent requests.
 func (c *Cache) Get(ctx context.Context, from, to string, compute func(context.Context) (*Diff, error)) (*Diff, error) {
 	key := from + ".." + to

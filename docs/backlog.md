@@ -277,26 +277,18 @@ gap for a review that becomes outdated. What holds: a Land submitted then is
 refused as `review_outdated` (the review is checked before required checks are
 evaluated), and the dialog reads the status again.
 
-### Line comments from an earlier revision are drawn at today's line number
+### Left-side comments on earlier revisions are not placed
 
-A line comment written on an earlier revision, whether saved at once or published
-from a pending draft (both keep the revision they were written on), is drawn at
-its stored line number of the revision being shown. When lines moved it sits on
-other code, and nowhere does the page say which revision a comment was written
-on (only reviews show theirs). `DiffView.tsx` places a thread in three ways:
-
-- its stored hunk is still in the shown diff (hunk IDs hash the file and its
-  changed lines, so the same hunk can sit at other line numbers): drawn at the
-  stored line inside that hunk, which after a shift is other code;
-- its hunk changed: matched by file and line to whichever current hunk contains
-  that line number, which is other code;
-- no current hunk contains that line: not drawn in the diff, and the
-  Conversation tab still lists it as `path:line`, jumping to that line of the
-  shown revision.
-
-On GitHub a comment keeps its commit, so GitHub shows it where it was written,
-or as outdated, or, where GitHub can't place it, as a linked conversation
-comment that names the file, line and revision.
+A line comment on the old (left) side of an earlier revision is never drawn on a
+line: Conversation marks it as written on an earlier version (`placement.reason`
+`left_side`). Its left side may be the merge base or an earlier push it was
+compared against, and nothing records which, so mapping it would be a guess.
+Recording it would take: a `comments.base_sha` column (a migration); the page
+sending the shown diff's `from` with a line comment, as it already sends
+`expectedHeadSha`; the server checking that `from` is the merge base or a
+recorded revision of the PR; and, for comments written through MCP or the CLI, a
+default of the revision's recorded merge base. Then left-side comments map the
+same way, against those bases.
 
 ### Review page: a failed PR refresh discards the verdict draft
 

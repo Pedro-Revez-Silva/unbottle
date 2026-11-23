@@ -8,6 +8,7 @@ import { ago, short, useKey, useMediaQuery, useStoredFlag } from "../lib/util";
 import { markdown } from "../lib/markdown";
 import { AccountMenu } from "../components/AppBar";
 import { CommentView, DiffView, type DiffViewHandle, type Focus } from "../components/DiffView";
+import { earlierNote, whereabouts, type Whereabouts } from "../lib/placement";
 import { MediaPanel } from "../components/MediaPanel";
 import { WalkthroughEditor, draftFrom, type DraftSection } from "../components/WalkthroughEditor";
 import { ReviewBar } from "../components/ReviewBar";
@@ -30,6 +31,18 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const manifest = useQuery({ queryKey: ["diff", id, head, rangeKey], queryFn: () => api.diff(id, range), enabled: !!head, staleTime: Infinity });
   const wt = useQuery({ queryKey: ["walkthrough", id, head, rangeKey], queryFn: () => api.walkthrough(id, range), enabled: !!head });
   const comments = useQuery({ queryKey: ["comments", id], queryFn: () => api.comments(id) });
+  const placementRetries = useRef({ id, count: 0 });
+  const unplaced = (comments.data ?? []).some((c) => c.placement && (c.placement.reason === "not_placed" || c.placement.revision !== head));
+  const refetchComments = comments.refetch;
+  useEffect(() => {
+    if (placementRetries.current.id !== id) placementRetries.current = { id, count: 0 };
+    if (!unplaced || placementRetries.current.count >= PLACEMENT_RETRIES) return;
+    const t = setTimeout(() => {
+      placementRetries.current.count += 1;
+      void refetchComments();
+    }, PLACEMENT_RETRY_MS);
+    return () => clearTimeout(t);
+  }, [unplaced, comments.dataUpdatedAt, id, refetchComments]);
   const media = useQuery({ queryKey: ["media", id], queryFn: () => api.media(id) });
   const status = useQuery({ queryKey: ["status", id], queryFn: () => api.status(id), enabled: !!head });
   const proposals = useQuery({ queryKey: ["proposals", id], queryFn: () => api.proposals(id) });
@@ -703,7 +716,8 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             <Conversation
               id={id}
               comments={comments.data ?? []}
-              onJump={(c) => setFocus({ filePath: c.filePath, line: c.line, hunkId: c.hunkId })}
+              manifest={manifest.data}
+              onJump={(f) => setFocus(f)}
               onResolve={(cid, r) => resolve.mutate({ cid, r })}
               github={!!p.githubNumber}
               drafts={drafts}
@@ -820,9 +834,33 @@ function Commits({ pr: p }: { pr: PR }) {
   );
 }
 
+const PLACEMENT_RETRIES = 3;
+const PLACEMENT_RETRY_MS = 2000;
+
+function jumpTarget(c: import("../lib/api").Comment, where: Whereabouts): Focus {
+  if (where.kind === "followed") return { filePath: where.path, line: where.line, hunkId: where.hunkId };
+  if (where.kind === "earlier") return { filePath: c.filePath };
+  return { filePath: c.filePath, line: c.line, hunkId: c.hunkId };
+}
+
+function EarlierMark({ c, where }: { c: import("../lib/api").Comment; where: Whereabouts }) {
+  if (where.kind !== "earlier") return null;
+  return (
+    <div className="earlier-mark">
+      <p className="muted small">{earlierNote(c, where.reason)}</p>
+      {c.placement?.writtenText !== undefined && (
+        <pre className="written-text" aria-label="The line it was written on">
+          <code>{c.placement.writtenText}</code>
+        </pre>
+      )}
+    </div>
+  );
+}
+
 function Conversation({
   id,
   comments,
+  manifest,
   onJump,
   onResolve,
   github,
@@ -830,7 +868,8 @@ function Conversation({
 }: {
   id: number;
   comments: import("../lib/api").Comment[];
-  onJump: (c: import("../lib/api").Comment) => void;
+  manifest?: DiffManifest;
+  onJump: (f: Focus) => void;
   onResolve: (cid: number, r: boolean) => void;
   github: boolean;
   drafts: number;
@@ -854,7 +893,8 @@ function Conversation({
     },
   });
   const published = comments.filter((c) => !c.pending);
-  const roots = published.filter((c) => !c.parentId);
+  const where = (c: import("../lib/api").Comment) => whereabouts(c, manifest);
+  const roots = comments.filter((c) => !c.parentId && (!c.pending || (c.filePath && where(c).kind === "earlier")));
   const open = roots.filter((c) => !c.resolved && c.filePath);
   type Item = { at: string; kind: "comment"; c: (typeof comments)[number] } | { at: string; kind: "review"; r: import("../lib/api").Review };
   const items: Item[] = [
@@ -894,12 +934,13 @@ function Conversation({
         ) : (
           <div key={it.c.id} className={`conv-item ${it.c.resolved ? "resolved" : ""}`}>
             {it.c.filePath && (
-              <button className="link small" onClick={() => onJump(it.c)}>
+              <button className="link small" onClick={() => onJump(jumpTarget(it.c, where(it.c)))}>
                 {it.c.filePath}
                 {it.c.line ? `:${it.c.line}` : ""}
               </button>
             )}
-            <CommentView c={it.c} onResolve={it.c.filePath ? onResolve : undefined} />
+            <EarlierMark c={it.c} where={where(it.c)} />
+            <CommentView c={it.c} onResolve={it.c.filePath && !it.c.pending ? onResolve : undefined} />
             {published
               .filter((r) => r.parentId === it.c.id)
               .map((r) => (

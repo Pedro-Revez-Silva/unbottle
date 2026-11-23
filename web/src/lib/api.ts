@@ -242,7 +242,17 @@ export type Comment = {
   syncError?: string;
   reviewId?: number;
   sync?: SyncState;
+  placement?: Placement;
   createdAt: string;
+};
+
+export type Placement = {
+  revision: string;
+  path?: string;
+  line?: number;
+  side?: "RIGHT";
+  reason?: "changed" | "file_gone" | "left_side" | "not_placed" | "unavailable";
+  writtenText?: string;
 };
 
 export type Chapter = { startSec: number; title: string; sectionKey?: string; filePath?: string; line?: number };

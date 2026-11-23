@@ -7,6 +7,7 @@ import { ago, useEvent, useMediaQuery, useStoredFlag } from "../lib/util";
 import { markdown } from "../lib/markdown";
 import { annotationsAt, indexAnnotations } from "../lib/annotations";
 import { useCommentActions, useCommentCtx } from "../lib/comments";
+import { earlierByFile, rootOf, whereabouts, writtenOn } from "../lib/placement";
 import { SyncBadge } from "./SyncStatus";
 
 // side "LEFT" makes line an old-file line number (a deleted line), as for comments.
@@ -144,8 +145,16 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   const threads = useMemo(() => {
     const byHunkLine = new Map<string, Comment[]>();
     // Replies inherit their root's anchor server-side, so they land in the same thread.
+    const byId = new Map(p.comments.map((c) => [c.id, c]));
     for (const c of p.comments) {
       if (!c.filePath || !c.line) continue;
+      const where = whereabouts(rootOf(c, byId), p.manifest);
+      if (where.kind === "earlier") continue;
+      if (where.kind === "followed") {
+        const k = `${where.hunkId}:RIGHT:${where.line}`;
+        byHunkLine.set(k, [...(byHunkLine.get(k) ?? []), c]);
+        continue;
+      }
       let hid = c.hunkId && hunks.has(c.hunkId) ? c.hunkId : "";
       if (!hid) {
         const f = files.get(c.filePath);
@@ -161,7 +170,8 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       byHunkLine.set(k, [...(byHunkLine.get(k) ?? []), c]);
     }
     return byHunkLine;
-  }, [p.comments, hunks, files]);
+  }, [p.comments, p.manifest, hunks, files]);
+  const earlierCounts = useMemo(() => earlierByFile(p.comments, p.manifest), [p.comments, p.manifest]);
 
   const annsByLine = useMemo(() => indexAnnotations(p.annotations), [p.annotations]);
 
@@ -529,7 +539,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       <div className="diff-viewport">
       {fileRow && fileIndex < topIndex && (
         <div className="sticky-file">
-          <FileRow r={fileRow} viewed={fileRow.hunkIds.length > 0 && fileRow.hunkIds.every((id) => p.viewed.has(id))} onToggle={toggleStickyFile} onViewed={onViewed} readOnly={p.readOnly} />
+          <FileRow r={fileRow} viewed={fileRow.hunkIds.length > 0 && fileRow.hunkIds.every((id) => p.viewed.has(id))} onToggle={toggleStickyFile} onViewed={onViewed} readOnly={p.readOnly} earlier={earlierCounts.get(fileRow.file.path)} />
         </div>
       )}
       <div className={`diff-scroll ${dimMoved ? "dim-moved" : ""} ${wrap ? "wrap-lines" : ""}`} ref={parentRef}>
@@ -548,7 +558,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
             return (
               <div key={it.key} data-index={it.index} ref={variable(r) ? v.measureElement : undefined} className="vrow" style={{ transform: `translateY(${it.start - leadHeight}px)` }}>
                 {r.t === "section" && <SectionRow r={r} />}
-                {r.t === "file" && <FileRow r={r} viewed={r.hunkIds.length > 0 && r.hunkIds.every((id) => p.viewed.has(id))} onToggle={toggleFile} onViewed={onViewed} readOnly={p.readOnly} />}
+                {r.t === "file" && <FileRow r={r} viewed={r.hunkIds.length > 0 && r.hunkIds.every((id) => p.viewed.has(id))} onToggle={toggleFile} onViewed={onViewed} readOnly={p.readOnly} earlier={earlierCounts.get(r.file.path)} />}
                 {r.t === "binary" && <div className="binary">{r.file.binary ? "Binary file" : r.file.status === "renamed" ? "Renamed without changes" : "No textual changes"}</div>}
                 {r.t === "hunk" && <HunkRow r={r} onViewed={onViewed} onExpand={expandUp} editing={p.editing} readOnly={p.readOnly} />}
                 {r.t === "ctx" && <CtxLine r={r} />}
@@ -616,12 +626,14 @@ const FileRow = memo(function FileRow({
   onToggle,
   onViewed,
   readOnly,
+  earlier,
 }: {
   r: FileRowT;
   viewed: boolean;
   onToggle: (r: FileRowT) => void;
   onViewed: (ids: string[], v: boolean) => void;
   readOnly?: boolean;
+  earlier?: number;
 }) {
   const f = r.file;
   return (
@@ -646,6 +658,11 @@ const FileRow = memo(function FileRow({
         {r.part > 1 && <span className="muted"> (continued)</span>}
       </span>
       {f.generated && <span className="tag">generated</span>}
+      {!!earlier && (
+        <span className="muted small earlier-count">
+          {earlier} comment{earlier === 1 ? "" : "s"} on earlier versions, in Conversation
+        </span>
+      )}
       <span className="add">+{f.adds}</span>
       <span className="del">−{f.dels}</span>
       {!readOnly && (
@@ -856,6 +873,7 @@ function Thread({
         const replies = comments.filter((c) => c.parentId === root.id);
         return (
           <div key={root.id} className={`thread ${root.resolved ? "resolved" : ""} ${root.pending ? "pending" : ""}`}>
+            {root.placement?.line !== undefined && <div className="muted small written-on">{writtenOn(root)}</div>}
             <CommentView c={root} onResolve={onResolve} me={me} onDeletePending={onDeletePending} />
             {replies.map((c) => (
               <div key={c.id} className="reply">

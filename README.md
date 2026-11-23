@@ -409,7 +409,24 @@ In the walkthrough panel, each proposal shows as a banner ("@bot proposed a walk
   revision is sent on its own with that revision's commit, as a line comment
   saved at once is; where GitHub can't place it there (the line, or the commit
   no longer in the PR), it becomes a linked conversation comment naming that
-  revision.
+  revision. Discarding the review's sync job does not stop such a comment from
+  reaching GitHub, as for a line comment saved at once.
+- **Comments on earlier revisions:** every view of a PR shows its current head on
+  the right. A line comment written on an earlier revision is drawn on a line only
+  when that line's text is exactly the text it was written on: the server follows
+  the line through the difference between the two revisions (renames included),
+  and the comment says which revision it was written on. Otherwise it is not drawn
+  at any line. Conversation marks it as written on an earlier version, names the
+  revision, quotes the line it was written on when it has been read, and gives the
+  reason: its line changed or was removed, its file is gone, its line is outside
+  the diff on screen, it is on the old (left) side of an earlier version, its
+  revision couldn't be read, or it hasn't been placed yet. Its file's header
+  counts such comments. `GET /api/prs/{id}/comments` carries this as
+  `placement` on each such comment (`revision`, then `path`, `line` and `side`
+  when it maps, or `reason` when it doesn't, and `writtenText`). Placing costs one
+  cached diff per earlier revision and one file read per line quoted, at most 16
+  new ones per request; the rest are `not_placed` and the page reads the
+  comments again, up to three times.
   GitHub synchronization uses the original actor and stable operation markers;
   retries and restarts reconcile existing copies before creating new ones.
   Replies and thread resolution preserve their dependencies in the queue.
