@@ -73,11 +73,12 @@ func TestMirrorGitCommandsStartNoBackgroundMaintenance(t *testing.T) {
 	if err := m.Fetch(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.ResolveRef(ctx, "main"); err != nil {
+	head, err := m.ResolveRef(ctx, "main")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.SafeCmd(ctx, nil, "rev-parse", "HEAD").Output(); err != nil {
-		t.Fatal(err)
+	if out, err := m.SafeCmd(ctx, []string{"GIT_TRACE2_EVENT=" + events}, "cat-file", "-t", head).CombinedOutput(); err != nil {
+		t.Fatalf("cat-file through the hardened wrapper: %v\n%s", err, out)
 	}
 	var commands []string
 	for _, ev := range trace2Events(t, events) {
@@ -91,7 +92,7 @@ func TestMirrorGitCommandsStartNoBackgroundMaintenance(t *testing.T) {
 			t.Errorf("a mirror command started background upkeep: %q", ev.Argv)
 		}
 	}
-	for _, want := range []string{" init ", " remote ", " config ", " fetch ", " rev-parse "} {
+	for _, want := range []string{" init ", " remote ", " config ", " fetch ", " rev-parse ", " cat-file "} {
 		if !slices.ContainsFunc(commands, func(c string) bool { return strings.Contains(c, want) }) {
 			t.Errorf("no mirror command with %q was traced; traced: %q", strings.TrimSpace(want), commands)
 		}

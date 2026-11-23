@@ -291,12 +291,14 @@ tunnel's maximum successful push size has not been measured. Shallow pushes
 are not supported; partial-clone filtering and Git LFS are not implemented.
 Repository storage quotas and automatic source-object garbage collection remain
 future work; monitor disk space and keep writes limited to trusted members. The
-server's Git commands never start Git's background maintenance: every command it
-runs in a repository that can write to it (fetches, received pushes, ref updates,
-merges and object writes) runs with `gc.auto=0` and `maintenance.auto=false`, so no
-repack, commit-graph or garbage collection happens as a side effect: repacking repository
-storage is the operator's job until a maintenance job exists (source-storage
-maintenance is in the [backlog](backlog.md#p3-evaluate-after-the-pilot)).
+server's Git commands never start Git's background maintenance or automatic `gc`:
+those that could (its fetches into mirrors) run with `gc.auto=0` and
+`maintenance.auto=false`, as do the commands it runs through its hardened wrapper.
+Repacking and garbage collection of repository storage are therefore the operator's
+job until a maintenance job exists (source-storage maintenance is in the
+[backlog](backlog.md#p3-evaluate-after-the-pilot)); only what a repository's own
+configuration asks a command to do itself, such as `fetch.writeCommitGraph`, still
+happens during that command.
 
 Migration 024 adds each protection rule's required checks
 (`required_checks`, a JSON list); existing rules require none.
