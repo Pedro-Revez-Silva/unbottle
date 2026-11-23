@@ -410,12 +410,15 @@ goes on to that conflict, and `-abort` sends the waiting sync, then reports
 `"retrying": true` and keeps going, from its first round on; it sends the
 journaled write again on its next round. A file that changes while it is being read is an edit
 still in progress. `save` and `sync` stop with `file_busy` ("changed while being read;
-try again") without sending their own write; a journaled write left by an earlier
-interrupted command may already have been sent before the scan stopped. `watch`
-treats the directory being edited the same way from start-up on: a file that changes
-or disappears while it is read, or the directory's `state.json` replaced by another
-command, is an `error` event with `"retrying": true`, and the next round reads the
-directory again. What it then saves is what it reads when it builds the save, which
+try again"). A file found busy before the command sends its write stops it without
+sending that write; a journaled write left by an earlier interrupted command may
+already have been sent before the scan stopped. A `sync` can also find a file busy
+while it updates the directory after the server accepted its write: it then stops
+with `file_busy` although the change has already moved. `watch` treats the directory being edited the same way from start-up on: a file
+that changes or disappears while it is read, or the directory's `state.json` replaced
+by another command, is an `error` event with `"retrying": true`, and the next round
+reads the directory again. A `state.json` that goes missing is not an edit: `watch`
+stops with `not_a_change_dir`, as it does when started without one. What it then saves is what it reads when it builds the save, which
 can be a newer finished edit than the one that settled; that edit is not held back for
 another `-settle`. Anything else at start-up still ends `watch`: a directory that is not
 a change directory, metadata it cannot trust, a head the server refuses or a journal it

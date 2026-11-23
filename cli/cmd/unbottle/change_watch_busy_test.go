@@ -225,3 +225,70 @@ func TestChangeWatchStartsWhenAnotherCommandReplacesItsStateWhileItIsRead(t *tes
 		t.Fatalf("the change holds %q after watch started", got)
 	}
 }
+
+func (w *inProcessWatch) waitForExit(t *testing.T) error {
+	t.Helper()
+	select {
+	case err := <-w.exited:
+		w.once.Do(func() { w.err = err })
+		return err
+	case <-time.After(60 * time.Second):
+		t.Fatalf("watch kept going:\n%s", w.out.String())
+		return nil
+	}
+}
+
+func TestChangeWatchKeepsGoingWhenAFolderBecomesAFileWhileAFileInItIsRead(t *testing.T) {
+	e := newCtEnv(t, ctSeed)
+	id, dir := e.checkedOutWithDraft("Folder replaced while watched")
+	folder := filepath.Join(dir, "notes")
+	writeTestFile(t, filepath.Join(folder, "draft.md"), "a draft\n")
+	ri := onFirstRead(t, "read", "notes/draft.md", func() error {
+		if err := os.Rename(folder, filepath.Join(e.scratch, "notes-moved")); err != nil {
+			return err
+		}
+		return os.WriteFile(folder, []byte("replacement\n"), 0o644)
+	})
+	w := startWatch(t, e.commandsInProcess(), dir)
+	w.waitForSave(t)
+	retried, saved := w.stopAndCount(t)
+	ri.check(t)
+	if len(retried) != 1 || !strings.Contains(fmt.Sprint(retried[0]["error"]), "not a directory") || len(saved) != 1 {
+		t.Fatalf("%d retried errors and %d saves, want one vanished path and one save:\n%s", len(retried), len(saved), w.out.String())
+	}
+	if got := e.must("cat", e.repo, id, "notes"); got != "replacement\n" {
+		t.Fatalf("the file that took the folder's place, on the server: %q", got)
+	}
+}
+
+func TestChangeWatchStopsWhenItsStateFileGoesMissingAfterItOpened(t *testing.T) {
+	e := newCtEnv(t, ctSeed)
+	_, dir := e.checkedOutWithDraft("State lost while watch starts")
+	state := filepath.Join(dir, chMetaDir, chStateFile)
+	var mu sync.Mutex
+	opens := 0
+	var moveErr error
+	hook := func(stage, p string) {
+		if stage != "open" || p != chStateFile {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		opens++
+		if opens == 2 {
+			moveErr = os.Rename(state, state+".moved")
+		}
+	}
+	chReadHook.Store(&hook)
+	t.Cleanup(func() { chReadHook.Store(nil) })
+	w := startWatch(t, e.commandsInProcess(), dir)
+	err := w.waitForExit(t)
+	mu.Lock()
+	defer mu.Unlock()
+	if opens != 2 || moveErr != nil {
+		t.Fatalf("the state file was not moved away on watch's second read: %d reads, %v", opens, moveErr)
+	}
+	if reasonOf(err) != "not_a_change_dir" || strings.Contains(w.out.String(), `"retrying":true`) {
+		t.Fatalf("watch on a directory whose state went missing: %v, want not_a_change_dir with no retry:\n%s", err, w.out.String())
+	}
+}

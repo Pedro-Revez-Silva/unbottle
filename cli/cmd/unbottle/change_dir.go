@@ -22,14 +22,6 @@ import (
 
 var chLockHeld atomic.Pointer[func()]
 
-var chReadHook atomic.Pointer[func(stage, path string)]
-
-func readHook(stage, path string) {
-	if hook := chReadHook.Load(); hook != nil {
-		(*hook)(stage, path)
-	}
-}
-
 var chLockWait = 10 * time.Second
 
 const (
@@ -497,6 +489,9 @@ func (d *chDir) obstruction(p string) string {
 func (d *chDir) reload() error {
 	var st chState
 	if err := d.readMeta(chStateFile, &st); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return chFail("not_a_change_dir", map[string]any{"dir": d.Dir}, "%s has no %s/%s", d.Dir, chMetaDir, chStateFile)
+		}
 		return err
 	}
 	if st.Tree == nil {

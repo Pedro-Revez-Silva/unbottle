@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -194,7 +193,7 @@ func serverTransient(err error) bool {
 }
 
 func directoryChurn(err error) bool {
-	return reasonOf(err) == "file_busy" || errors.Is(err, fs.ErrNotExist)
+	return reasonOf(err) == "file_busy" || absent(err)
 }
 
 func startupTemporary(err error) bool {

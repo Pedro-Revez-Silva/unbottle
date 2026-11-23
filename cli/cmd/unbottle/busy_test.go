@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -111,6 +112,7 @@ func TestWatchStartupTreatsServerFailuresAndDirectoryChurnAsTemporaryAndNothingE
 		{chFail("file_busy", map[string]any{"path": "README.md"}, "README.md changed while being read; try again"), true},
 		{chFail("file_busy", map[string]any{"path": "state.json"}, "state.json was replaced while being read; try again"), true},
 		{&fs.PathError{Op: "statat", Path: "README.md", Err: fs.ErrNotExist}, true},
+		{&fs.PathError{Op: "statat", Path: "notes/draft.md", Err: syscall.ENOTDIR}, true},
 		{&chAPIError{Status: 409, Reason: "stale_head"}, false},
 		{chFail("head_moved", nil, "the change moved on the server; one writer per change"), false},
 		{chFail("not_a_change_dir", nil, "/work has no .unbottle-change/ folder"), false},
