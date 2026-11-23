@@ -429,7 +429,9 @@ an injected GitHub outage (`Fake.SetDown`), refusals before a request is applied
 (`Fake.RateLimit`):
 
 - every review action saved during an outage, intact after a server restart, then
-  copied by the real background workers as the original users (never the bot);
+  copied by the real background workers as the original users (never the bot),
+  each once; independent objects, such as a conversation comment and a review's
+  line comment GitHub couldn't place, may reach GitHub in either order;
 - no duplicate comments, reviews or PRs after an ambiguous outcome, including a
   crash mid-job and an inbound pull that sees the GitHub copy first;
 - per-object ordering (create, edits, reply, resolution), isolation between

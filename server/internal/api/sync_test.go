@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -244,8 +245,10 @@ func TestSyncOutageSavesLocallyAndCatchesUpAfterRestart(t *testing.T) {
 		t.Fatalf("batched comment wrong: %+v", rcs[0])
 	}
 	bodies := issueBodies(f.fake)
-	if len(bodies) != 2 || bodies[0] != "general note (edited)" || !strings.Contains(bodies[1], "line 5000") {
-		t.Fatalf("conversation comments on GitHub: %q", bodies)
+	unplaced := fmt.Sprintf("**`a.go` line 5000** at `%s` ([view in Unbottle](%s/prs/%d#comment-%d))\n\noutside diff", f.head[:7], strings.TrimRight(f.srv.PublicURL, "/"), f.pr.ID, p2.ID)
+	slices.Sort(bodies)
+	if want := []string{unplaced, "general note (edited)"}; !slices.Equal(bodies, want) {
+		t.Fatalf("conversation comments on GitHub, in any order: %q, want %q", bodies, want)
 	}
 	if gp := f.fake.PR(1); gp["title"] != "Feat, renamed" || len(gp["requested_reviewers"].([]any)) != 1 || len(gp["labels"].([]any)) != 1 {
 		t.Fatalf("PR changes not on GitHub: %+v", gp)
