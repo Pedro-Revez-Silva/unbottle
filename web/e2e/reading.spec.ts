@@ -487,3 +487,49 @@ test("refreshing to a new head drops context expanded for the old one", async ({
   await expect(page.locator(".line").filter({ hasText: "pushed 165" }).first()).toBeVisible();
   await expect(page.locator(".line.extra")).toHaveCount(0);
 });
+
+test.describe("a 300,000-line PR", () => {
+  test.use({ serverEnv: { UNBOTTLE_LARGE_REVIEW: "1" } });
+
+  test("opens to its walkthrough and first changed line without a long frame, and its last files stay a jump away", async ({ app, page }) => {
+    test.setTimeout(150_000);
+    expect(app.git("diff", "--shortstat", "main...HEAD")).toMatch(/^\s*500 files changed, 300000 insertions\(\+\)$/m);
+    await app.signIn(page);
+    const pr = await app.createPR(page);
+    await page.reload();
+    const link = page.locator(`a[href="/prs/${pr.id}"]`).first();
+    const walkthrough = page.getByRole("navigation", { name: "Walkthrough" });
+    const changed = (file: number, line: number) => page.locator(".diff-scroll .line.add").filter({ hasText: `"fixture-${file}-${line}"` });
+    for (let open = 0; open < 3; open += 1) {
+      const longestFrame = await link.evaluate((element) => new Promise<number>((resolve) => {
+        const frames: number[] = [];
+        const observer = new PerformanceObserver((list) => list.getEntries().forEach((entry) => frames.push(entry.duration)));
+        observer.observe({ type: "long-animation-frame" });
+        (element as HTMLAnchorElement).click();
+        const opened = () => !!document.querySelector('nav[aria-label="Walkthrough"] .outline-list li:not(.outline-overview)') &&
+          [...document.querySelectorAll(".diff-scroll .line.add")].some((line) => line.textContent?.includes('"fixture-0-0"'));
+        const frame = () => {
+          if (!opened()) return requestAnimationFrame(frame);
+          setTimeout(() => {
+            observer.disconnect();
+            resolve(Math.max(0, ...frames));
+          }, 200);
+        };
+        requestAnimationFrame(frame);
+      }));
+      expect(longestFrame, "no frame while opening the PR blocks the page for 120 ms or more").toBeLessThan(120);
+      await expect(changed(0, 0)).toBeInViewport();
+      if (open < 2) await page.goBack();
+    }
+
+    await walkthrough.locator("li:not(.outline-overview) > button.outline-section").first().click();
+    await walkthrough.getByRole("button", { name: "module-450.ts", exact: true }).click();
+    await expect(changed(450, 0)).toBeInViewport();
+    await page.keyboard.press("]");
+    await expect(changed(451, 0)).toBeInViewport();
+    await page.keyboard.press("[");
+    await expect(changed(450, 0)).toBeInViewport();
+    await page.locator(".diff-scroll").evaluate((scroller) => scroller.scrollTo(0, scroller.scrollHeight));
+    await expect(changed(499, 599)).toBeInViewport();
+  });
+});

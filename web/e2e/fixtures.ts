@@ -98,8 +98,19 @@ export const test = base.extend<{ app: App; serverEnv: Record<string, string> }>
     writeFileSync(resolve(source, "greeting.go"), 'package greeting\n\nfunc Message() string {\n\treturn "Hello"\n}\n');
     git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-qm", "Initial fixture");
     git("checkout", "-qb", "feature/greeting");
-    writeFileSync(resolve(source, "greeting.go"), 'package greeting\n\nfunc Message() string {\n\treturn "Hello from Unbottle"\n}\n');
-    writeFileSync(resolve(source, "greeting_test.go"), 'package greeting\n\nimport "testing"\n\nfunc TestMessage(t *testing.T) {\n\tif Message() == "" { t.Fatal("empty greeting") }\n}\n');
+    if (serverEnv.UNBOTTLE_LARGE_REVIEW === "1") {
+      const fixtureDir = resolve(source, "src");
+      mkdirSync(fixtureDir);
+      for (let file = 0; file < 500; file += 1) {
+        const name = `module-${String(file).padStart(3, "0")}.ts`;
+        const lines = Array.from({ length: 600 }, (_, line) =>
+          `export const value${line} = { group: ${file}, order: ${line}, description: "fixture-${file}-${line}" };`);
+        writeFileSync(resolve(fixtureDir, name), lines.join("\n") + "\n");
+      }
+    } else {
+      writeFileSync(resolve(source, "greeting.go"), 'package greeting\n\nfunc Message() string {\n\treturn "Hello from Unbottle"\n}\n');
+      writeFileSync(resolve(source, "greeting_test.go"), 'package greeting\n\nimport "testing"\n\nfunc TestMessage(t *testing.T) {\n\tif Message() == "" { t.Fatal("empty greeting") }\n}\n');
+    }
     git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-qm", "Change greeting and add a test");
     const head = git("rev-parse", "HEAD");
     const github = `http://127.0.0.1:${await port()}`;

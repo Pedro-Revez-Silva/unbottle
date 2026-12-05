@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { flushSync } from "react-dom";
-import { forwardRef, memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, owns, type Annotation, type Comment, type DiffManifest, type FileDiff, type Hunk, type Line, type MoveRef, type Section } from "../lib/api";
 import { useHighlight, type Token } from "../lib/highlight";
 import { ago, useEvent, useMediaQuery, useStoredFlag } from "../lib/util";
@@ -17,8 +17,8 @@ type Row =
   | { t: "section"; key: string; section: Section; index: number; total: number; viewed: number }
   | { t: "file"; key: string; file: FileDiff; part: number; sectionKey: string; hunkIds: string[]; collapsed: boolean }
   | { t: "hunk"; key: string; file: FileDiff; hunk: Hunk; sectionKey: string; viewed: boolean; collapsed: boolean }
-  | { t: "line"; key: string; file: FileDiff; hunk: Hunk; i: number; sectionKey: string }
-  | { t: "ctx"; key: string; file: FileDiff; hunk: Hunk; text: string; old: number; neu: number; sectionKey: string }
+  | { t: "lines"; key: string; file: FileDiff; hunk: Hunk; from: number; to: number; sectionKey: string }
+  | { t: "ctx"; key: string; file: FileDiff; hunk: Hunk; start: number; texts: string[]; from: number; to: number; sectionKey: string }
   | { t: "thread"; key: string; file: FileDiff; hunk: Hunk; comments: Comment[]; sectionKey: string }
   | { t: "annotation"; key: string; file: FileDiff; hunk: Hunk; anns: Annotation[]; sectionKey: string }
   | { t: "composer"; key: string; file: FileDiff; hunk: Hunk; line: number; side: "LEFT" | "RIGHT"; sectionKey: string }
@@ -69,11 +69,20 @@ const LINE_H = 20;
 const LINE_H_COARSE = 24;
 const FILE_H = 34;
 const HUNK_H = 26;
+const SPAN_OVERSCAN_LINES = 30;
+const SPAN_STEP_LINES = 10;
+const LOOKAHEAD_LINES = 430;
 
 type FileRowT = Extract<Row, { t: "file" }>;
-type CodeRow = Extract<Row, { t: "file" | "hunk" | "line" | "ctx" | "binary" }>;
-const isCodeRow = (r: Row): r is CodeRow => r.t === "file" || r.t === "hunk" || r.t === "line" || r.t === "ctx" || r.t === "binary";
+type CodeRow = Extract<Row, { t: "file" | "hunk" | "lines" | "ctx" | "binary" }>;
+const isCodeRow = (r: Row): r is CodeRow => r.t === "file" || r.t === "hunk" || r.t === "lines" || r.t === "ctx" || r.t === "binary";
 type HunkRowT = Extract<Row, { t: "hunk" }>;
+type LinesRowT = Extract<Row, { t: "lines" }>;
+type CtxRowT = Extract<Row, { t: "ctx" }>;
+type SpanRowT = LinesRowT | CtxRowT;
+const isSpan = (r: Row): r is SpanRowT => r.t === "lines" || r.t === "ctx";
+const spanKey = (kind: "l" | "c", hunkId: string, from: number, to: number) => (to - from === 1 ? `${kind}:${hunkId}:${from}` : `${kind}:${hunkId}:${from}-${to}`);
+const isHunkBody = (r: Row, hunkId: string) => (r.t === "lines" || r.t === "ctx" || r.t === "thread" || r.t === "annotation" || r.t === "composer") && r.hunk.id === hunkId;
 
 export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, ref) {
   const parentRef = useRef<HTMLDivElement>(null);
@@ -174,6 +183,29 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   const earlierCounts = useMemo(() => earlierByFile(p.comments, p.manifest), [p.comments, p.manifest]);
 
   const annsByLine = useMemo(() => indexAnnotations(p.annotations), [p.annotations]);
+  const annotatedPaths = useMemo(() => new Set(p.annotations.map((a) => a.path)), [p.annotations]);
+  const threadHunks = useMemo(() => new Set([...threads.keys()].map((k) => k.slice(0, k.lastIndexOf(":", k.lastIndexOf(":") - 1)))), [threads]);
+  const scanned = useRef(new Map<string, Line[]>());
+  const placingBodies = useMemo(() => {
+    const next = new Map<string, Line[]>();
+    for (const [hid, body] of p.lines) {
+      const file = hunks.get(hid)?.file;
+      if (threadHunks.has(hid) || composer?.hunkId === hid || (file && (annotatedPaths.has(file.path) || (!!file.oldPath && annotatedPaths.has(file.oldPath))))) next.set(hid, body);
+    }
+    const prev = scanned.current;
+    if (next.size === prev.size && [...next].every(([hid, body]) => prev.get(hid) === body)) return prev;
+    scanned.current = next;
+    return next;
+  }, [p.lines, hunks, threadHunks, composer, annotatedPaths]);
+  const openByHunk = useMemo(() => {
+    const m = new Map<string, Set<number>>();
+    for (const key of openLines) {
+      const at = key.lastIndexOf(":");
+      const hid = key.slice(2, at);
+      m.set(hid, (m.get(hid) ?? new Set()).add(Number(key.slice(at + 1))));
+    }
+    return m;
+  }, [openLines]);
 
   const rows = useMemo(() => {
     const out: Row[] = [];
@@ -209,40 +241,60 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
           if (hCollapsed) continue;
           const extra = extraCtx.get(hid);
           if (extra) {
-            extra.lines.forEach((text, j) => {
-              const neu = extra.start + j;
-              out.push({ t: "ctx", key: `c:${hid}:${j}`, file: f, hunk: h, text, neu, old: neu - (h.newStart - h.oldStart), sectionKey: s.key });
-            });
+            const ctxRow = (from: number, to: number): Row => ({ t: "ctx", key: spanKey("c", hid, from, to), file: f, hunk: h, start: extra.start, texts: extra.lines, from, to, sectionKey: s.key });
+            if (wrap) extra.lines.forEach((_, j) => out.push(ctxRow(j, j + 1)));
+            else if (extra.lines.length) out.push(ctxRow(0, extra.lines.length));
           }
-          const body = p.lines.get(hid);
-          for (let li = 0; li < h.count; li++) {
-            out.push({ t: "line", key: `l:${hid}:${li}`, file: f, hunk: h, i: li, sectionKey: s.key });
-            const l = body?.[li];
+          const body = placingBodies.get(hid);
+          const own = openByHunk.get(hid);
+          if (!wrap && !own && !body) {
+            if (h.count) out.push({ t: "lines", key: spanKey("l", hid, 0, h.count), file: f, hunk: h, from: 0, to: h.count, sectionKey: s.key });
+            continue;
+          }
+          const after = new Map<number, Row[]>();
+          for (let li = 0; body && li < h.count; li++) {
+            const l = body[li];
             if (!l) continue;
+            const extras: Row[] = [];
             const anns = annotationsAt(annsByLine, f, l);
-            if (anns) out.push({ t: "annotation", key: `a:${hid}:${li}`, file: f, hunk: h, anns, sectionKey: s.key });
+            if (anns) extras.push({ t: "annotation", key: `a:${hid}:${li}`, file: f, hunk: h, anns, sectionKey: s.key });
             for (const side of ["LEFT", "RIGHT"] as const) {
               const n = side === "LEFT" ? (l.k === "-" ? l.o : undefined) : l.n;
               if (!n) continue;
               const th = threads.get(`${hid}:${side}:${n}`);
-              if (th) out.push({ t: "thread", key: `t:${hid}:${side}:${n}`, file: f, hunk: h, comments: th, sectionKey: s.key });
+              if (th) extras.push({ t: "thread", key: `t:${hid}:${side}:${n}`, file: f, hunk: h, comments: th, sectionKey: s.key });
               if (composer && p.canComment && composer.hunkId === hid && composer.line === n && composer.side === side)
-                out.push({ t: "composer", key: `m:${hid}`, file: f, hunk: h, line: n, side, sectionKey: s.key });
+                extras.push({ t: "composer", key: `m:${hid}`, file: f, hunk: h, line: n, side, sectionKey: s.key });
             }
+            if (extras.length) after.set(li, extras);
           }
+          let from = 0;
+          const cut = (to: number) => {
+            if (to > from) out.push({ t: "lines", key: spanKey("l", hid, from, to), file: f, hunk: h, from, to, sectionKey: s.key });
+            from = to;
+          };
+          const breaks = wrap ? Array.from({ length: h.count }, (_, li) => li) : [...new Set([...after.keys(), ...(own ?? [])])].sort((a, b) => a - b);
+          for (const li of breaks) {
+            if (wrap || own?.has(li)) cut(li);
+            cut(li + 1);
+            const extras = after.get(li);
+            if (extras) out.push(...extras);
+          }
+          cut(h.count);
         }
       }
     });
     return out;
-  }, [p.sections, p.viewed, p.lines, p.readOnly, p.canComment, files, hunks, threads, annsByLine, composer, collapsedFiles, expandedGenerated, extraCtx, showViewed]);
+  }, [p.sections, p.viewed, placingBodies, p.readOnly, p.canComment, files, hunks, threads, annsByLine, openByHunk, wrap, composer, collapsedFiles, expandedGenerated, extraCtx, showViewed]);
 
   const lineH = useMediaQuery("(pointer: coarse)") ? LINE_H_COARSE : LINE_H;
+  const getItemKey = useCallback((i: number) => rows[i].key, [rows]);
   const v = useVirtualizer({
     count: rows.length,
     getScrollElement: () => parentRef.current,
     estimateSize: (i) => {
       const r = rows[i];
-      if (r.t === "line" || r.t === "ctx") return lineH;
+      if (isSpan(r)) return (r.to - r.from) * lineH;
       if (r.t === "file") return FILE_H;
       if (r.t === "hunk") return HUNK_H;
       if (r.t === "section") return r.section.body ? 110 : 64;
@@ -251,7 +303,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       if (r.t === "composer") return 130;
       return 36;
     },
-    getItemKey: (i) => rows[i].key,
+    getItemKey,
     overscan: 30,
     scrollMargin: leadHeight,
     paddingEnd: roomAfterLastSection,
@@ -283,18 +335,34 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     reportReadingLead(readingLead);
   }, [readingLead, reportReadingLead]);
 
+  const viewHeight = v.scrollRect?.height || parentRef.current?.clientHeight || 0;
+  const [, setSpanStep] = useState(0);
+  useEffect(() => {
+    const el = parentRef.current;
+    if (!el) return;
+    const onScroll = () => setSpanStep(Math.floor(el.scrollTop / (lineH * SPAN_STEP_LINES)));
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [lineH]);
+
   // Load bodies for visible hunks plus the next few, so fast scrolling rarely shows placeholders.
   const { lines: loaded, requestLines } = p;
+  const wantFrom = Math.floor(Math.max(0, offset - SPAN_OVERSCAN_LINES * lineH) / (lineH * SPAN_STEP_LINES));
+  const wantTo = Math.ceil((offset + viewHeight + LOOKAHEAD_LINES * lineH) / (lineH * SPAN_STEP_LINES));
   useEffect(() => {
     if (lastIndex < 0) return;
     const want = new Set<string>();
-    const last = Math.min(rows.length - 1, lastIndex + 400);
-    for (let i = firstIndex; i <= last; i++) {
+    const top = wantFrom * lineH * SPAN_STEP_LINES;
+    const bottom = wantTo * lineH * SPAN_STEP_LINES;
+    for (let i = firstIndex; i < rows.length; i++) {
       const r = rows[i];
-      if ((r.t === "line" || r.t === "hunk") && !loaded.has(r.hunk.id)) want.add(r.hunk.id);
+      const at = v.measurementsCache[i];
+      if (at && at.start > bottom) break;
+      if (at && at.end < top) continue;
+      if ((r.t === "lines" || r.t === "hunk") && !loaded.has(r.hunk.id)) want.add(r.hunk.id);
     }
     if (want.size) requestLines([...want]);
-  }, [firstIndex, lastIndex, rows, loaded, requestLines]);
+  }, [firstIndex, lastIndex, wantFrom, wantTo, lineH, rows, loaded, requestLines, v]);
 
   // Where the reader is: the section and the file row that the top of the viewport belongs to.
   const { activeSection, fileIndex } = useMemo(() => {
@@ -360,14 +428,29 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     v.scrollToOffset(Math.max(0, at[0] - (under ? FILE_H : 0)));
   };
 
+  const scrollToLine = (i: number, li: number) => {
+    const r = rows[i];
+    const at = v.measurementsCache[i];
+    if (!at || !isSpan(r) || r.to - r.from === 1) return v.scrollToIndex(i, { align: "center" });
+    v.scrollToOffset(at.start + (li - r.from + 0.5) * lineH, { align: "center" });
+  };
+
   const doFocus = (f: Focus) => {
     let idx = -1;
+    let lineIndex = -1;
     if (f.filePath && f.line) {
       const left = f.side === "LEFT";
       idx = rows.findIndex((r) => {
-        if (r.t !== "line" || r.file.path !== f.filePath || (f.hunkId && r.hunk.id !== f.hunkId)) return false;
-        const l = p.lines.get(r.hunk.id)?.[r.i];
-        return left ? l?.k === "-" && l.o === f.line : l?.n === f.line;
+        if (r.t !== "lines" || r.file.path !== f.filePath || (f.hunkId && r.hunk.id !== f.hunkId)) return false;
+        const body = p.lines.get(r.hunk.id);
+        for (let li = r.from; body && li < r.to; li++) {
+          const l = body[li];
+          if (left ? l?.k === "-" && l.o === f.line : l?.n === f.line) {
+            lineIndex = li;
+            return true;
+          }
+        }
+        return false;
       });
       if (idx < 0) {
         // Line not loaded yet or outside the diff: fall back to the nearest hunk in that file.
@@ -385,7 +468,8 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     if (idx < 0 && f.filePath) idx = rows.findIndex((r) => r.t === "file" && r.file.path === f.filePath);
     if (idx < 0 && f.sectionKey) idx = rows.findIndex((r) => r.t === "section" && r.section.key === f.sectionKey);
     if (idx >= 0) {
-      if (f.line) v.scrollToIndex(idx, { align: "center" });
+      if (lineIndex >= 0) scrollToLine(idx, lineIndex);
+      else if (f.line) v.scrollToIndex(idx, { align: "center" });
       else scrollToIndex(idx);
     }
   };
@@ -417,9 +501,11 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       const r = rows[i] as HunkRowT;
       p.onViewed([r.hunk.id], !r.viewed);
       if (!r.viewed) {
+        let bodyRows = 0;
+        while (isHunkBody(rows[i + 1 + bodyRows], r.hunk.id)) bodyRows++;
         for (let j = i + 1; j < rows.length; j++) {
           if (rows[j].t === "hunk") {
-            requestAnimationFrame(() => scrollToIndex(Math.max(0, j - (showViewed ? 0 : r.hunk.count))));
+            requestAnimationFrame(() => scrollToIndex(Math.max(0, j - (showViewed ? 0 : bodyRows))));
             break;
           }
         }
@@ -437,11 +523,14 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     let first: { top: number; row: CodeRow } | undefined;
     for (const el of scroller.querySelectorAll<HTMLElement>(".vrow[data-index]")) {
       const row = rows[Number(el.dataset.index)];
-      if (!row || !isCodeRow(row) || el.querySelector(".line.placeholder")) continue;
-      const box = el.getBoundingClientRect();
-      const shown = Math.min(box.bottom, view.bottom) - Math.max(box.top, top);
-      if (shown < box.height / 2) continue;
-      if (!first || box.top < first.top) first = { top: box.top, row };
+      if (!row || !isCodeRow(row)) continue;
+      for (const part of isSpan(row) ? el.querySelectorAll<HTMLElement>(".line") : [el]) {
+        if (part.matches(".line.placeholder")) continue;
+        const box = part.getBoundingClientRect();
+        const shown = Math.min(box.bottom, view.bottom) - Math.max(box.top, top);
+        if (shown < box.height / 2) continue;
+        if (!first || box.top < first.top) first = { top: box.top, row };
+      }
     }
     return first && { sectionKey: first.row.sectionKey, filePath: first.row.file.path };
   };
@@ -501,7 +590,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   });
 
   const openLine = useEvent((key: string) => setOpenLines((s) => new Set(s).add(key)));
-  const variable = (r: Row) => wrap || (r.t !== "line" && r.t !== "ctx" && r.t !== "file" && r.t !== "hunk") || (r.t === "line" && openLines.has(r.key));
+  const variable = (r: Row) => wrap || (r.t !== "lines" && r.t !== "ctx" && r.t !== "file" && r.t !== "hunk") || (r.t === "lines" && openLines.has(r.key));
   // Collapsing from the sticky header also brings the file's own row back into view.
   const toggleStickyFile = useEvent((r: FileRowT) => {
     toggleFile(r);
@@ -561,22 +650,30 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
                 {r.t === "file" && <FileRow r={r} viewed={r.hunkIds.length > 0 && r.hunkIds.every((id) => p.viewed.has(id))} onToggle={toggleFile} onViewed={onViewed} readOnly={p.readOnly} earlier={earlierCounts.get(r.file.path)} />}
                 {r.t === "binary" && <div className="binary">{r.file.binary ? "Binary file" : r.file.status === "renamed" ? "Renamed without changes" : "No textual changes"}</div>}
                 {r.t === "hunk" && <HunkRow r={r} onViewed={onViewed} onExpand={expandUp} editing={p.editing} readOnly={p.readOnly} />}
-                {r.t === "ctx" && <CtxLine r={r} />}
-                {r.t === "line" && (
-                  <LineRow
-                    hunkId={r.hunk.id}
-                    path={r.file.path}
-                    i={r.i}
-                    lines={p.lines.get(r.hunk.id)}
-                    moves={r.hunk.moves}
-                    highlighted={highlightLine}
-                    onJump={jump}
-                    onComment={p.canComment ? commentAt : undefined}
-                    cols={wrap ? 0 : cols}
-                    open={openLines.has(r.key)}
-                    onOpen={openLine}
-                    rowKey={r.key}
-                  />
+                {isSpan(r) && (
+                  <Span r={r} top={offset - it.start} height={viewHeight} lineH={lineH}>
+                    {(i) =>
+                      r.t === "ctx" ? (
+                        <CtxLine key={i} r={r} j={i} />
+                      ) : (
+                        <LineRow
+                          key={i}
+                          hunkId={r.hunk.id}
+                          path={r.file.path}
+                          i={i}
+                          lines={p.lines.get(r.hunk.id)}
+                          moves={r.hunk.moves}
+                          highlighted={highlightLine}
+                          onJump={jump}
+                          onComment={p.canComment ? commentAt : undefined}
+                          cols={wrap ? 0 : cols}
+                          open={openLines.has(spanKey("l", r.hunk.id, i, i + 1))}
+                          onOpen={openLine}
+                          rowKey={spanKey("l", r.hunk.id, i, i + 1)}
+                        />
+                      )
+                    }
+                  </Span>
                 )}
                 {r.t === "thread" && (
                   <Thread comments={r.comments} me={p.me} onResolve={p.onResolve} onReply={p.canComment ? p.onReply : undefined} onDeletePending={p.onDeletePending} />
@@ -717,13 +814,28 @@ const HunkRow = memo(function HunkRow({
   );
 });
 
-function CtxLine({ r }: { r: Extract<Row, { t: "ctx" }> }) {
+function Span({ r, top, height, lineH, children }: { r: SpanRowT; top: number; height: number; lineH: number; children: (i: number) => ReactNode }) {
+  const count = r.to - r.from;
+  if (count === 1) return children(r.from);
+  const first = Math.max(0, Math.floor(top / lineH) - SPAN_OVERSCAN_LINES);
+  const last = Math.min(count, Math.ceil((top + height) / lineH) + SPAN_OVERSCAN_LINES);
+  const shown: ReactNode[] = [];
+  for (let k = first; k < last; k++) shown.push(children(r.from + k));
+  return (
+    <div style={{ height: count * lineH }}>
+      {shown.length > 0 && <div style={{ transform: `translateY(${first * lineH}px)` }}>{shown}</div>}
+    </div>
+  );
+}
+
+function CtxLine({ r, j }: { r: CtxRowT; j: number }) {
+  const neu = r.start + j;
   return (
     <div className="line ctx extra">
-      <span className="ln">{r.old}</span>
-      <span className="ln">{r.neu}</span>
+      <span className="ln">{neu - (r.hunk.newStart - r.hunk.oldStart)}</span>
+      <span className="ln">{neu}</span>
       <span className="sign"> </span>
-      <span className="code">{r.text}</span>
+      <span className="code">{r.texts[j]}</span>
     </div>
   );
 }

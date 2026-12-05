@@ -149,7 +149,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editing, previewing, wt.data, manifest.data]);
-  const placesEveryHunk = !!manifest.data && placesAll(manifest.data, sections);
+  const placesEveryHunk = useMemo(() => !!manifest.data && placesAll(manifest.data, sections), [manifest.data, sections]);
   const revisionOnScreen = manifest.data && (manifest.data.files.length === 0 || placesEveryHunk) ? manifest.data.to : null;
   const annotations = useMemo(() => (status.data && revisionOnScreen && status.data.headSha === revisionOnScreen ? status.data.checks.flatMap((c) => c.annotations ?? []) : []), [status.data, revisionOnScreen]);
 

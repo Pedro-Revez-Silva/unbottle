@@ -74,7 +74,7 @@ export function useLineLoader(load: (ids: string[]) => Promise<Record<string, Li
         queue.current.add(id);
         added = true;
       }
-      if (added && timer.current == null) timer.current = window.setTimeout(flush, 30);
+      if (added && timer.current == null) timer.current = window.setTimeout(flush, 0);
     },
     [flush, holdFailed],
   );
