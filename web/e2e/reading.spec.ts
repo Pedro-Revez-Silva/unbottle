@@ -522,6 +522,14 @@ test.describe("a 300,000-line PR", () => {
       if (open < 2) await page.goBack();
     }
 
+    const bottomLineShown = () => page.locator(".diff-scroll").evaluate((scroller) => {
+      const box = scroller.getBoundingClientRect();
+      return !!document.elementFromPoint(box.left + box.width / 2, box.bottom - 10)?.closest(".line:not(.placeholder)");
+    });
+    await page.setViewportSize({ width: 1440, height: 2400 });
+    await expect.poll(bottomLineShown).toBe(true);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
     await walkthrough.locator("li:not(.outline-overview) > button.outline-section").first().click();
     await walkthrough.getByRole("button", { name: "module-450.ts", exact: true }).click();
     await expect(changed(450, 0)).toBeInViewport();
@@ -531,5 +539,7 @@ test.describe("a 300,000-line PR", () => {
     await expect(changed(450, 0)).toBeInViewport();
     await page.locator(".diff-scroll").evaluate((scroller) => scroller.scrollTo(0, scroller.scrollHeight));
     await expect(changed(499, 599)).toBeInViewport();
+    await page.keyboard.press("v");
+    await expect(walkthrough.locator(".outline-progress")).toContainText("1/500 viewed");
   });
 });

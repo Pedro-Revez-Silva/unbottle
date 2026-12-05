@@ -82,7 +82,7 @@ type CtxRowT = Extract<Row, { t: "ctx" }>;
 type SpanRowT = LinesRowT | CtxRowT;
 const isSpan = (r: Row): r is SpanRowT => r.t === "lines" || r.t === "ctx";
 const spanKey = (kind: "l" | "c", hunkId: string, from: number, to: number) => (to - from === 1 ? `${kind}:${hunkId}:${from}` : `${kind}:${hunkId}:${from}-${to}`);
-const isHunkBody = (r: Row, hunkId: string) => (r.t === "lines" || r.t === "ctx" || r.t === "thread" || r.t === "annotation" || r.t === "composer") && r.hunk.id === hunkId;
+const isHunkBody = (r: Row | undefined, hunkId: string) => !!r && (r.t === "lines" || r.t === "ctx" || r.t === "thread" || r.t === "annotation" || r.t === "composer") && r.hunk.id === hunkId;
 
 export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, ref) {
   const parentRef = useRef<HTMLDivElement>(null);
@@ -336,13 +336,19 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   }, [readingLead, reportReadingLead]);
 
   const viewHeight = v.scrollRect?.height || parentRef.current?.clientHeight || 0;
-  const [, setSpanStep] = useState(0);
+  const [, setSpanWindow] = useState("");
   useEffect(() => {
     const el = parentRef.current;
     if (!el) return;
-    const onScroll = () => setSpanStep(Math.floor(el.scrollTop / (lineH * SPAN_STEP_LINES)));
-    el.addEventListener("scroll", onScroll, { passive: true });
-    return () => el.removeEventListener("scroll", onScroll);
+    const step = lineH * SPAN_STEP_LINES;
+    const follow = () => setSpanWindow(`${Math.floor(el.scrollTop / step)}:${Math.ceil(el.clientHeight / step)}`);
+    const ro = new ResizeObserver(follow);
+    ro.observe(el);
+    el.addEventListener("scroll", follow, { passive: true });
+    return () => {
+      ro.disconnect();
+      el.removeEventListener("scroll", follow);
+    };
   }, [lineH]);
 
   // Load bodies for visible hunks plus the next few, so fast scrolling rarely shows placeholders.
