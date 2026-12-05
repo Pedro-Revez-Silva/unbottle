@@ -83,7 +83,11 @@ type SpanRowT = LinesRowT | CtxRowT;
 const isSpan = (r: Row): r is SpanRowT => r.t === "lines" || r.t === "ctx";
 const spanKey = (kind: "l" | "c", hunkId: string, from: number, to: number) => (to - from === 1 ? `${kind}:${hunkId}:${from}` : `${kind}:${hunkId}:${from}-${to}`);
 const spanLineKey = /^([lc]):(.+):(\d+)$/;
-const isHunkBody = (r: Row | undefined, hunkId: string) => !!r && (r.t === "lines" || r.t === "ctx" || r.t === "thread" || r.t === "annotation" || r.t === "composer") && r.hunk.id === hunkId;
+const lineRows = (r: Row) => (isSpan(r) ? r.to - r.from : 1);
+const lineRowAt = (rows: Row[], target: number) => {
+  for (let i = 0, at = 0; i < rows.length; at += lineRows(rows[i]), i++) if (target < at + lineRows(rows[i])) return { i, line: target - at };
+  return null;
+};
 
 export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, ref) {
   const parentRef = useRef<HTMLDivElement>(null);
@@ -295,25 +299,48 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   const lineH = useMediaQuery("(pointer: coarse)") ? LINE_H_COARSE : LINE_H;
   const getItemKey = useCallback((i: number) => rows[i].key, [rows]);
   const virtualizer = useRef<Virtualizer<HTMLDivElement, Element> | null>(null);
+  const [scrolled, setScrolled] = useState("");
+  useEffect(() => {
+    const el = parentRef.current;
+    if (!el) return;
+    const follow = () => setScrolled(`${el.scrollTop}:${el.clientHeight}`);
+    const ro = new ResizeObserver(follow);
+    ro.observe(el);
+    el.addEventListener("scroll", follow, { passive: true });
+    return () => {
+      ro.disconnect();
+      el.removeEventListener("scroll", follow);
+    };
+  }, []);
+  const drawnLines = useRef(new Map<number, [number, number]>());
   const rangeExtractor = useCallback(
     (range: Range) => {
       const vz = virtualizer.current;
       const placed = vz?.measurementsCache;
+      const drawn = new Map<number, [number, number]>();
+      drawnLines.current = drawn;
+      if (!vz || placed?.length !== range.count || rows.length !== range.count) {
+        return Array.from({ length: range.endIndex - range.startIndex + 1 }, (_, k) => range.startIndex + k);
+      }
+      const size = (i: number) => lineRows(rows[i]);
+      const lineAt = (i: number, y: number, round: (n: number) => number) => (size(i) > 1 ? Math.min(size(i) - 1, Math.max(0, round((y - placed[i].start) / lineH))) : 0);
+      const top = vz.scrollOffset ?? 0;
+      const bottom = top + (vz.scrollRect?.height ?? 0);
       let first = range.startIndex;
+      let from = lineAt(first, top, Math.floor) - SPAN_OVERSCAN_LINES;
+      while (from < 0 && first > 0) from += size(--first);
+      from = Math.max(0, from);
       let last = range.endIndex;
-      if (vz && placed?.length === range.count && rows.length === range.count) {
-        const top = vz.scrollOffset ?? 0;
-        const bottom = top + (vz.scrollRect?.height ?? 0);
-        const linesIn = (i: number) => (isSpan(rows[i]) ? (rows[i] as SpanRowT).to - (rows[i] as SpanRowT).from : 1);
-        const linesBeyond = (i: number, edge: number) => (isSpan(rows[i]) ? Math.max(0, Math.floor(edge / lineH)) : 0);
-        let above = SPAN_OVERSCAN_LINES - linesBeyond(first, top - placed[first].start);
-        while (first > 0 && above > 0) above -= linesIn(--first);
-        let below = SPAN_OVERSCAN_LINES - linesBeyond(last, placed[last].end - bottom);
-        while (last < range.count - 1 && below > 0) below -= linesIn(++last);
+      let to = lineAt(last, bottom, (n) => Math.ceil(n) - 1) + SPAN_OVERSCAN_LINES + 1;
+      while (to > size(last) && last < range.count - 1) to -= size(last++);
+      to = Math.min(to, size(last));
+      for (let i = first; i <= last; i++) {
+        const r = rows[i];
+        if (isSpan(r)) drawn.set(i, [r.from + (i === first ? from : 0), r.from + (i === last ? to : size(i))]);
       }
       return Array.from({ length: last - first + 1 }, (_, k) => first + k);
     },
-    [rows, lineH],
+    [rows, lineH, scrolled],
   );
   const v = useVirtualizer({
     count: rows.length,
@@ -363,21 +390,6 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   }, [readingLead, reportReadingLead]);
 
   const viewHeight = v.scrollRect?.height || parentRef.current?.clientHeight || 0;
-  const [, setSpanWindow] = useState("");
-  useEffect(() => {
-    const el = parentRef.current;
-    if (!el) return;
-    const step = lineH * SPAN_STEP_LINES;
-    const follow = () => setSpanWindow(`${Math.floor(el.scrollTop / step)}:${Math.ceil(el.clientHeight / step)}`);
-    const ro = new ResizeObserver(follow);
-    ro.observe(el);
-    el.addEventListener("scroll", follow, { passive: true });
-    return () => {
-      ro.disconnect();
-      el.removeEventListener("scroll", follow);
-    };
-  }, [lineH]);
-
   // Load bodies for visible hunks plus the next few, so fast scrolling rarely shows placeholders.
   const { lines: loaded, requestLines } = p;
   const wantFrom = Math.floor(Math.max(0, offset - SPAN_OVERSCAN_LINES * lineH) / (lineH * SPAN_STEP_LINES));
@@ -562,10 +574,10 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       if (!r.viewed) {
         const j = rows.findIndex((row, k) => k > i && row.t === "hunk");
         if (j < 0) return;
-        let body = i + 1;
-        while (isHunkBody(rows[body], r.hunk.id)) body++;
-        const between = [r.key, ...rows.slice(body, j).map((row) => row.key)];
-        requestAnimationFrame(() => landPast(rows[j].key, between));
+        const target = Math.max(0, lineRowsBefore(j) - (showViewed ? 0 : r.hunk.count));
+        const was = lineRowAt(rows, target);
+        const under = !!was && rows[was.i].t !== "file" && rows[was.i].t !== "section";
+        requestAnimationFrame(() => landOnLineRow(target, under));
       }
     },
     toggleWrap: () => hasFiles && setWrap(!wrap),
@@ -591,22 +603,12 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     }
     return first && { sectionKey: first.row.sectionKey, filePath: first.row.file.path };
   };
-  const landPast = useEvent((key: string, between: string[]) => {
-    let i = rows.findIndex((r) => r.key === key);
-    if (i < 0) return;
-    const present = new Set(rows.map((r) => r.key));
-    let line = 0;
-    for (let steps = between.filter((k) => !present.has(k)).length; steps > 0 && i < rows.length; steps--) {
-      const r = rows[i];
-      if (isSpan(r) && line + 1 < r.to - r.from) line++;
-      else if (i + 1 < rows.length) {
-        i++;
-        line = 0;
-      } else break;
-    }
-    const at = v.measurementsCache[i];
-    if (line === 0 || !at) return scrollToIndex(i);
-    v.scrollToOffset(Math.max(0, at.start + line * lineH - FILE_H));
+  const lineRowsBefore = (end: number) => rows.slice(0, end).reduce((n, r) => n + lineRows(r), 0);
+  const landOnLineRow = useEvent((target: number, under: boolean) => {
+    const at = lineRowAt(rows, target) ?? (rows.length ? { i: rows.length - 1, line: lineRows(rows[rows.length - 1]) - 1 } : null);
+    const placed = at && v.measurementsCache[at.i];
+    if (!at || !placed) return;
+    v.scrollToOffset(Math.max(0, v.getOffsetForAlignment(placed.start + at.line * lineH, "start") - (under ? FILE_H : 0)));
   });
 
   const focusedControl = useRef<{ el: Element; line: string; control: string } | null>(null);
@@ -738,7 +740,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
                 {r.t === "binary" && <div className="binary">{r.file.binary ? "Binary file" : r.file.status === "renamed" ? "Renamed without changes" : "No textual changes"}</div>}
                 {r.t === "hunk" && <HunkRow r={r} onViewed={onViewed} onExpand={expandUp} editing={p.editing} readOnly={p.readOnly} />}
                 {isSpan(r) && (
-                  <Span r={r} top={offset - it.start} height={viewHeight} lineH={lineH}>
+                  <Span r={r} drawn={drawnLines.current.get(it.index) ?? [r.from, Math.min(r.to, r.from + SPAN_OVERSCAN_LINES)]} lineH={lineH}>
                     {(i) =>
                       r.t === "ctx" ? (
                         <CtxLine key={i} r={r} j={i} />
@@ -901,16 +903,14 @@ const HunkRow = memo(function HunkRow({
   );
 });
 
-function Span({ r, top, height, lineH, children }: { r: SpanRowT; top: number; height: number; lineH: number; children: (i: number) => ReactNode }) {
+function Span({ r, drawn, lineH, children }: { r: SpanRowT; drawn: [number, number]; lineH: number; children: (i: number) => ReactNode }) {
   const count = r.to - r.from;
   if (count === 1) return children(r.from);
-  const first = Math.max(0, Math.floor(top / lineH) - SPAN_OVERSCAN_LINES);
-  const last = Math.min(count, Math.ceil((top + height) / lineH) + SPAN_OVERSCAN_LINES);
   const shown: ReactNode[] = [];
-  for (let k = first; k < last; k++) shown.push(children(r.from + k));
+  for (let i = drawn[0]; i < drawn[1]; i++) shown.push(children(i));
   return (
     <div style={{ height: count * lineH }}>
-      {shown.length > 0 && <div style={{ transform: `translateY(${first * lineH}px)` }}>{shown}</div>}
+      {shown.length > 0 && <div style={{ transform: `translateY(${(drawn[0] - r.from) * lineH}px)` }}>{shown}</div>}
     </div>
   );
 }
