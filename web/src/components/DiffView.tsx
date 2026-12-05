@@ -83,6 +83,7 @@ type SpanRowT = LinesRowT | CtxRowT;
 const isSpan = (r: Row): r is SpanRowT => r.t === "lines" || r.t === "ctx";
 const spanKey = (kind: "l" | "c", hunkId: string, from: number, to: number) => (to - from === 1 ? `${kind}:${hunkId}:${from}` : `${kind}:${hunkId}:${from}-${to}`);
 const spanLineKey = /^([lc]):(.+):(\d+)$/;
+const isHunkBody = (r: Row | undefined, hunkId: string) => !!r && (r.t === "lines" || r.t === "ctx" || r.t === "thread" || r.t === "annotation" || r.t === "composer") && r.hunk.id === hunkId;
 
 export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, ref) {
   const parentRef = useRef<HTMLDivElement>(null);
@@ -294,21 +295,25 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   const lineH = useMediaQuery("(pointer: coarse)") ? LINE_H_COARSE : LINE_H;
   const getItemKey = useCallback((i: number) => rows[i].key, [rows]);
   const virtualizer = useRef<Virtualizer<HTMLDivElement, Element> | null>(null);
-  const overscanPx = SPAN_OVERSCAN_LINES * lineH;
   const rangeExtractor = useCallback(
     (range: Range) => {
-      const placed = virtualizer.current?.measurementsCache;
+      const vz = virtualizer.current;
+      const placed = vz?.measurementsCache;
       let first = range.startIndex;
       let last = range.endIndex;
-      if (placed?.length === range.count) {
-        const top = placed[first].start - overscanPx;
-        const bottom = placed[last].end + overscanPx;
-        while (first > 0 && placed[first - 1].end > top) first--;
-        while (last < range.count - 1 && placed[last + 1].start < bottom) last++;
+      if (vz && placed?.length === range.count && rows.length === range.count) {
+        const top = vz.scrollOffset ?? 0;
+        const bottom = top + (vz.scrollRect?.height ?? 0);
+        const linesIn = (i: number) => (isSpan(rows[i]) ? (rows[i] as SpanRowT).to - (rows[i] as SpanRowT).from : 1);
+        const linesBeyond = (i: number, edge: number) => (isSpan(rows[i]) ? Math.max(0, Math.floor(edge / lineH)) : 0);
+        let above = SPAN_OVERSCAN_LINES - linesBeyond(first, top - placed[first].start);
+        while (first > 0 && above > 0) above -= linesIn(--first);
+        let below = SPAN_OVERSCAN_LINES - linesBeyond(last, placed[last].end - bottom);
+        while (last < range.count - 1 && below > 0) below -= linesIn(++last);
       }
       return Array.from({ length: last - first + 1 }, (_, k) => first + k);
     },
-    [overscanPx],
+    [rows, lineH],
   );
   const v = useVirtualizer({
     count: rows.length,
@@ -555,8 +560,12 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       const r = rows[i] as HunkRowT;
       p.onViewed([r.hunk.id], !r.viewed);
       if (!r.viewed) {
-        const next = rows.slice(i + 1).find((row) => row.t === "hunk");
-        if (next) requestAnimationFrame(() => scrollToRow(next.key));
+        const j = rows.findIndex((row, k) => k > i && row.t === "hunk");
+        if (j < 0) return;
+        let body = i + 1;
+        while (isHunkBody(rows[body], r.hunk.id)) body++;
+        const between = [r.key, ...rows.slice(body, j).map((row) => row.key)];
+        requestAnimationFrame(() => landPast(rows[j].key, between));
       }
     },
     toggleWrap: () => hasFiles && setWrap(!wrap),
@@ -582,9 +591,22 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     }
     return first && { sectionKey: first.row.sectionKey, filePath: first.row.file.path };
   };
-  const scrollToRow = useEvent((key: string) => {
-    const i = rows.findIndex((r) => r.key === key);
-    if (i >= 0) scrollToIndex(i);
+  const landPast = useEvent((key: string, between: string[]) => {
+    let i = rows.findIndex((r) => r.key === key);
+    if (i < 0) return;
+    const present = new Set(rows.map((r) => r.key));
+    let line = 0;
+    for (let steps = between.filter((k) => !present.has(k)).length; steps > 0 && i < rows.length; steps--) {
+      const r = rows[i];
+      if (isSpan(r) && line + 1 < r.to - r.from) line++;
+      else if (i + 1 < rows.length) {
+        i++;
+        line = 0;
+      } else break;
+    }
+    const at = v.measurementsCache[i];
+    if (line === 0 || !at) return scrollToIndex(i);
+    v.scrollToOffset(Math.max(0, at.start + line * lineH - FILE_H));
   });
 
   const focusedControl = useRef<{ el: Element; line: string; control: string } | null>(null);

@@ -513,13 +513,19 @@ const uncovered = (line: ReturnType<typeof longLine>) =>
     return document.elementFromPoint(r.left + 160, r.top + r.height / 2)?.closest(".line") === el;
   });
 
-test("v on a file's only hunk lands on the next file's first line, below its pinned header", async ({ app, page }) => {
+test("v on a file's only hunk shows the next file's first line, even in a diff pane a few lines tall", async ({ app, page }) => {
   await longFilesPR(app, page);
+  const paneHeight = () => page.locator(".diff-scroll").evaluate((el) => el.clientHeight);
+  await page.setViewportSize({ width: 1440, height: 300 });
+  await expect.poll(paneHeight).toBeLessThan(300);
+  await page.setViewportSize({ width: 1440, height: 300 - (await paneHeight()) + 55 });
+  await expect.poll(paneHeight).toBe(55);
   await longLine(page, 0, 0).evaluate((row) => {
     const scroller = row.closest(".diff-scroll")!;
-    scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 100;
+    scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
   });
   await page.keyboard.press("v");
+  await expect(page.getByRole("navigation", { name: "Walkthrough" }).locator(".outline-progress")).toContainText(/^1\/\d+ viewed/);
   await expect(longLine(page, 1, 0)).toBeInViewport();
   await expect.poll(() => uncovered(longLine(page, 1, 0))).toBe(true);
   await page.waitForTimeout(300);
@@ -538,7 +544,7 @@ test("w keeps keyboard focus on the line control that had it", async ({ app, pag
   await expect(comment()).toBeFocused();
 });
 
-test("scrolling back towards a file with an open draft stays where the reader scrolled", async ({ app, page }) => {
+test("scrolling back towards an open draft, from another file or within its hunk, stays where the reader scrolled", async ({ app, page }) => {
   await longFilesPR(app, page);
   const scroller = page.locator(".diff-scroll");
   const start = await longLine(page, 0, 0).evaluate((row) => {
@@ -547,21 +553,54 @@ test("scrolling back towards a file with an open draft stays where the reader sc
   });
   const fileHeight = 240 * 20 + 60;
   const scrollTo = async (y: number) => {
-    await scroller.evaluate((el, top) => el.scrollTo(0, top), y);
+    await scroller.evaluate((el, top) => el.scrollTo(0, top), Math.round(y));
     await page.waitForTimeout(300);
   };
-  await scrollTo(start + 960);
-  await longLine(page, 0, 55).getByRole("button", { name: "Comment on line 56" }).focus();
+  await scrollTo(start + 4000);
+  await longLine(page, 0, 209).getByRole("button", { name: "Comment on line 210" }).focus();
   await page.keyboard.press("Enter");
   const draft = page.getByRole("textbox", { name: "Comment", exact: true });
   await expect(draft).toBeFocused();
-  await draft.fill("Draft between two code lines");
-  await scrollTo(start + 20 * fileHeight);
-  await expect(draft).toHaveCount(0);
-  const back = Math.round(start + 4 * fileHeight);
-  await scrollTo(back);
-  expect(Math.abs((await scroller.evaluate((el) => el.scrollTop)) - back)).toBeLessThan(2);
-  await expect(draft).toHaveCount(0);
+  await draft.fill("Draft near the end of the hunk");
+  for (const back of [start + 4 * fileHeight, start + 100]) {
+    await scrollTo(start + 20 * fileHeight);
+    await expect(draft).toHaveCount(0);
+    await scrollTo(back);
+    expect(Math.abs((await scroller.evaluate((el) => el.scrollTop)) - Math.round(back))).toBeLessThan(2);
+    await expect(draft).toHaveCount(0);
+  }
+});
+
+test("with lines wrapped, a focused line control keeps focus while the reader scrolls past a tall thread below it and back", async ({ app, page }) => {
+  const pr = await longFilesPR(app, page);
+  const tall = Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1} of the tall discussion.`).join("\n\n");
+  await app.api(page, "POST", `/api/prs/${pr.id}/comments`, { body: tall, filePath: "mod-000.ts", line: 120, side: "RIGHT" });
+  await page.reload();
+  await expect(longLine(page, 0, 0)).toBeInViewport();
+  await page.keyboard.press("w");
+  await expect(page.getByRole("checkbox", { name: "Wrap lines" })).toBeChecked();
+  const scroller = page.locator(".diff-scroll");
+  await longLine(page, 0, 0).evaluate((row) => {
+    const el = row.closest(".diff-scroll")!;
+    el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top + 110 * 20;
+  });
+  const thread = scroller.locator(".thread").filter({ hasText: "tall discussion" });
+  await expect(thread).toBeVisible();
+  const control = longLine(page, 0, 119).getByRole("button", { name: "Comment on line 120" });
+  await control.focus();
+  await page.waitForTimeout(300);
+  const { reading, past } = await thread.evaluate((el) => {
+    const s = el.closest(".diff-scroll")!;
+    return { reading: s.scrollTop, past: s.scrollTop + el.getBoundingClientRect().bottom - s.getBoundingClientRect().top + 85 };
+  });
+  await scroller.evaluate((el, y) => el.scrollTo(0, y), past);
+  await page.waitForTimeout(300);
+  await scroller.evaluate((el, y) => el.scrollTo(0, y), past);
+  await expect(longLine(page, 0, 126)).toBeInViewport();
+  await expect(control).toBeFocused();
+  await scroller.evaluate((el, y) => el.scrollTo(0, y), reading);
+  await expect(control).toBeInViewport();
+  await expect(control).toBeFocused();
 });
 
 test("a Conversation link to a line just below a long, unmeasured thread brings that line into view", async ({ app, page }) => {
@@ -597,6 +636,7 @@ test.describe("a 300,000-line PR", () => {
     const link = page.locator(`a[href="/prs/${pr.id}"]`).first();
     const walkthrough = page.getByRole("navigation", { name: "Walkthrough" });
     const changed = (file: number, line: number) => page.locator(".diff-scroll .line.add").filter({ hasText: `"fixture-${file}-${line}"` });
+    const openings: number[] = [];
     for (let open = 0; open < 3; open += 1) {
       const { longestFrame, openedMs } = await link.evaluate((element) => new Promise<{ longestFrame: number; openedMs: number }>((resolve) => {
         const frames: number[] = [];
@@ -604,8 +644,13 @@ test.describe("a 300,000-line PR", () => {
         observer.observe({ type: "long-animation-frame" });
         const clicked = performance.now();
         (element as HTMLAnchorElement).click();
+        const onScreen = (line: Element) => {
+          const box = line.getBoundingClientRect();
+          const view = line.closest(".diff-scroll")!.getBoundingClientRect();
+          return box.bottom > view.top && box.top < view.bottom;
+        };
         const opened = () => !!document.querySelector('nav[aria-label="Walkthrough"] .outline-list li:not(.outline-overview)') &&
-          [...document.querySelectorAll(".diff-scroll .line.add")].some((line) => line.textContent?.includes('"fixture-0-0"'));
+          [...document.querySelectorAll(".diff-scroll .line.add")].some((line) => line.textContent?.includes('"fixture-0-0"') && onScreen(line));
         const frame = () => {
           if (!opened()) return requestAnimationFrame(frame);
           const openedMs = performance.now() - clicked;
@@ -617,10 +662,12 @@ test.describe("a 300,000-line PR", () => {
         requestAnimationFrame(frame);
       }));
       expect(longestFrame, "no frame while opening the PR blocks the page for 120 ms or more").toBeLessThan(120);
-      expect(openedMs, "the walkthrough and the first changed line appear within 300 ms of the click").toBeLessThan(300);
+      expect(openedMs, "the walkthrough and the first changed line appear on screen within 300 ms of the click").toBeLessThan(300);
+      openings.push(openedMs);
       await expect(changed(0, 0)).toBeInViewport();
       if (open < 2) await page.goBack();
     }
+    expect(Math.min(...openings), "an opening of the already indexed PR shows them within 100 ms").toBeLessThan(100);
 
     const bottomLineShown = () => page.locator(".diff-scroll").evaluate((scroller) => {
       const box = scroller.getBoundingClientRect();
