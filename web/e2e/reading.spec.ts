@@ -120,10 +120,12 @@ test("wrapping long lines measures rows and unwrapping restores fixed heights", 
 async function expectNoOverlap(page: Page) {
   await expect
     .poll(() =>
-      page.locator(".diff-scroll .vrow").evaluateAll((rows) => {
-        const boxes = rows.map((r) => r.getBoundingClientRect()).sort((a, b) => a.top - b.top);
-        return boxes.every((b, i) => i === 0 || b.top >= boxes[i - 1].bottom - 0.5);
-      }),
+      page.locator(".diff-scroll").evaluate((scroller) =>
+        [".vrow", ".line"].every((selector) => {
+          const boxes = [...scroller.querySelectorAll(selector)].map((r) => r.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+          return boxes.every((b, i) => i === 0 || b.top >= boxes[i - 1].bottom - 0.5);
+        }),
+      ),
     )
     .toBe(true);
 }
@@ -488,6 +490,101 @@ test("refreshing to a new head drops context expanded for the old one", async ({
   await expect(page.locator(".line.extra")).toHaveCount(0);
 });
 
+async function longFilesPR(app: App & { url: string; signIn: (page: Page) => Promise<void>; createPR: (page: Page) => Promise<{ id: number }> }, page: Page) {
+  await app.signIn(page);
+  const source = app.git("rev-parse", "--show-toplevel");
+  for (let file = 0; file < 25; file++) {
+    const body = Array.from({ length: 240 }, (_, row) => `export const x${row} = "longfile-${file}-${row}-end";`).join("\n") + "\n";
+    writeFileSync(resolve(source, `mod-${String(file).padStart(3, "0")}.ts`), body);
+  }
+  app.git("add", ".");
+  app.git("-c", "commit.gpgsign=false", "commit", "-qm", "Many long files");
+  await app.api(page, "POST", "/api/repos/project/fetch");
+  const pr = await app.createPR(page);
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(longLine(page, 0, 0)).toBeInViewport();
+  return pr;
+}
+
+const longLine = (page: Page, file: number, row: number) => page.locator(".diff-scroll .line.add").filter({ hasText: `longfile-${file}-${row}-end` });
+const uncovered = (line: ReturnType<typeof longLine>) =>
+  line.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return document.elementFromPoint(r.left + 160, r.top + r.height / 2)?.closest(".line") === el;
+  });
+
+test("v on a file's only hunk lands on the next file's first line, below its pinned header", async ({ app, page }) => {
+  await longFilesPR(app, page);
+  await longLine(page, 0, 0).evaluate((row) => {
+    const scroller = row.closest(".diff-scroll")!;
+    scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 100;
+  });
+  await page.keyboard.press("v");
+  await expect(longLine(page, 1, 0)).toBeInViewport();
+  await expect.poll(() => uncovered(longLine(page, 1, 0))).toBe(true);
+  await page.waitForTimeout(300);
+  expect(await uncovered(longLine(page, 1, 0))).toBe(true);
+});
+
+test("w keeps keyboard focus on the line control that had it", async ({ app, page }) => {
+  await longFilesPR(app, page);
+  const comment = () => longLine(page, 0, 2).getByRole("button", { name: "Comment on line 3" });
+  await comment().focus();
+  await page.keyboard.press("w");
+  await expect(page.getByRole("checkbox", { name: "Wrap lines" })).toBeChecked();
+  await expect(comment()).toBeFocused();
+  await page.keyboard.press("w");
+  await expect(page.getByRole("checkbox", { name: "Wrap lines" })).not.toBeChecked();
+  await expect(comment()).toBeFocused();
+});
+
+test("scrolling back towards a file with an open draft stays where the reader scrolled", async ({ app, page }) => {
+  await longFilesPR(app, page);
+  const scroller = page.locator(".diff-scroll");
+  const start = await longLine(page, 0, 0).evaluate((row) => {
+    const el = row.closest(".diff-scroll")!;
+    return el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top;
+  });
+  const fileHeight = 240 * 20 + 60;
+  const scrollTo = async (y: number) => {
+    await scroller.evaluate((el, top) => el.scrollTo(0, top), y);
+    await page.waitForTimeout(300);
+  };
+  await scrollTo(start + 960);
+  await longLine(page, 0, 55).getByRole("button", { name: "Comment on line 56" }).focus();
+  await page.keyboard.press("Enter");
+  const draft = page.getByRole("textbox", { name: "Comment", exact: true });
+  await expect(draft).toBeFocused();
+  await draft.fill("Draft between two code lines");
+  await scrollTo(start + 20 * fileHeight);
+  await expect(draft).toHaveCount(0);
+  const back = Math.round(start + 4 * fileHeight);
+  await scrollTo(back);
+  expect(Math.abs((await scroller.evaluate((el) => el.scrollTop)) - back)).toBeLessThan(2);
+  await expect(draft).toHaveCount(0);
+});
+
+test("a Conversation link to a line just below a long, unmeasured thread brings that line into view", async ({ app, page }) => {
+  const pr = await longFilesPR(app, page);
+  const long = Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1} of the preceding discussion.`).join("\n\n");
+  await app.api(page, "POST", `/api/prs/${pr.id}/comments`, { body: long, filePath: "mod-018.ts", line: 120, side: "RIGHT" });
+  await app.api(page, "POST", `/api/prs/${pr.id}/comments`, { body: "Jump target on line 123", filePath: "mod-018.ts", line: 123, side: "RIGHT" });
+  await page.reload();
+  const merge = page.getByRole("button", { name: "Merge…", exact: true });
+  const everyBody = page.waitForResponse(async (r) => r.url().includes("/hunks?") && Object.keys(await r.json()).length > 15);
+  await merge.click();
+  await everyBody;
+  await merge.click();
+  await page.getByRole("tab", { name: /Conversation/ }).click();
+  await expect(page.locator(".diff-scroll .thread").filter({ hasText: "preceding discussion" })).toHaveCount(0);
+  await page.getByRole("button", { name: "mod-018.ts:123", exact: true }).click();
+  const target = page.locator(".diff-scroll .line.focus").filter({ hasText: "longfile-18-122-end" });
+  await expect(target).toBeInViewport();
+  await page.waitForTimeout(500);
+  await expect(target).toBeInViewport();
+  expect(await uncovered(target)).toBe(true);
+});
+
 test.describe("a 300,000-line PR", () => {
   test.use({ serverEnv: { UNBOTTLE_LARGE_REVIEW: "1" } });
 
@@ -501,23 +598,26 @@ test.describe("a 300,000-line PR", () => {
     const walkthrough = page.getByRole("navigation", { name: "Walkthrough" });
     const changed = (file: number, line: number) => page.locator(".diff-scroll .line.add").filter({ hasText: `"fixture-${file}-${line}"` });
     for (let open = 0; open < 3; open += 1) {
-      const longestFrame = await link.evaluate((element) => new Promise<number>((resolve) => {
+      const { longestFrame, openedMs } = await link.evaluate((element) => new Promise<{ longestFrame: number; openedMs: number }>((resolve) => {
         const frames: number[] = [];
         const observer = new PerformanceObserver((list) => list.getEntries().forEach((entry) => frames.push(entry.duration)));
         observer.observe({ type: "long-animation-frame" });
+        const clicked = performance.now();
         (element as HTMLAnchorElement).click();
         const opened = () => !!document.querySelector('nav[aria-label="Walkthrough"] .outline-list li:not(.outline-overview)') &&
           [...document.querySelectorAll(".diff-scroll .line.add")].some((line) => line.textContent?.includes('"fixture-0-0"'));
         const frame = () => {
           if (!opened()) return requestAnimationFrame(frame);
+          const openedMs = performance.now() - clicked;
           setTimeout(() => {
             observer.disconnect();
-            resolve(Math.max(0, ...frames));
+            resolve({ longestFrame: Math.max(0, ...frames), openedMs });
           }, 200);
         };
         requestAnimationFrame(frame);
       }));
       expect(longestFrame, "no frame while opening the PR blocks the page for 120 ms or more").toBeLessThan(120);
+      expect(openedMs, "the walkthrough and the first changed line appear within 300 ms of the click").toBeLessThan(300);
       await expect(changed(0, 0)).toBeInViewport();
       if (open < 2) await page.goBack();
     }

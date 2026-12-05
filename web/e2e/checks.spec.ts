@@ -96,7 +96,8 @@ async function hosted(info: TestInfo, browser: Browser) {
 
 const lineAbove = async (ann: Locator) => ann.evaluate((el) => {
   const index = Number(el.closest("[data-index]")?.getAttribute("data-index"));
-  return el.closest(".vrow")?.parentElement?.querySelector(`[data-index="${index - 1}"]`)?.textContent ?? "";
+  const above = el.closest(".vrow")?.parentElement?.querySelector(`[data-index="${index - 1}"]`);
+  return [...(above?.querySelectorAll(".line") ?? [])].pop()?.textContent ?? "";
 });
 
 const marker = (page: Page) => page.evaluate(() => ((window as any).__noReload = "kept"));

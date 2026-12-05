@@ -332,10 +332,12 @@ test("touch screens get 24 px code lines with a visible comment button, and the 
   // Rows are placed at the 24 px estimate all the way down: none overlap, and the last line is reachable.
   const scroller = page.locator(".diff-scroll");
   const noOverlap = () =>
-    page.locator(".diff-scroll .vrow").evaluateAll((rows) => {
-      const boxes = rows.map((r) => r.getBoundingClientRect()).sort((a, b) => a.top - b.top);
-      return boxes.every((b, i) => i === 0 || b.top >= boxes[i - 1].bottom - 0.5);
-    });
+    page.locator(".diff-scroll").evaluate((scroller) =>
+      [".vrow", ".line"].every((selector) => {
+        const boxes = [...scroller.querySelectorAll(selector)].map((r) => r.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+        return boxes.every((b, i) => i === 0 || b.top >= boxes[i - 1].bottom - 0.5);
+      }),
+    );
   for (const top of [1500, 4000]) {
     await scroller.evaluate((e, top) => e.scrollTo(0, top), top);
     await expect.poll(noOverlap).toBe(true);

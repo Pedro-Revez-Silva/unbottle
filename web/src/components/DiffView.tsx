@@ -1,4 +1,4 @@
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { useVirtualizer, type Range, type Virtualizer } from "@tanstack/react-virtual";
 import { flushSync } from "react-dom";
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, owns, type Annotation, type Comment, type DiffManifest, type FileDiff, type Hunk, type Line, type MoveRef, type Section } from "../lib/api";
@@ -82,7 +82,7 @@ type CtxRowT = Extract<Row, { t: "ctx" }>;
 type SpanRowT = LinesRowT | CtxRowT;
 const isSpan = (r: Row): r is SpanRowT => r.t === "lines" || r.t === "ctx";
 const spanKey = (kind: "l" | "c", hunkId: string, from: number, to: number) => (to - from === 1 ? `${kind}:${hunkId}:${from}` : `${kind}:${hunkId}:${from}-${to}`);
-const isHunkBody = (r: Row | undefined, hunkId: string) => !!r && (r.t === "lines" || r.t === "ctx" || r.t === "thread" || r.t === "annotation" || r.t === "composer") && r.hunk.id === hunkId;
+const spanLineKey = /^([lc]):(.+):(\d+)$/;
 
 export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, ref) {
   const parentRef = useRef<HTMLDivElement>(null);
@@ -99,6 +99,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   // probe line, so rows keep their fixed heights and nothing is measured per line.
   const [cols, setCols] = useState(0);
   const [openLines, setOpenLines] = useState<Set<string>>(() => new Set());
+  const [lineFocus, setLineFocus] = useState<{ hunkId: string; line: number } | null>(null);
   const [shownDiff, setShownDiff] = useState(p.diffKey);
   if (shownDiff !== p.diffKey) {
     setShownDiff(p.diffKey);
@@ -108,6 +109,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     setExtraCtx(new Map());
     setHighlightLine(null);
     setOpenLines(new Set());
+    setLineFocus(null);
   }
   const currentDiff = useRef(p.diffKey);
   currentDiff.current = p.diffKey;
@@ -197,15 +199,16 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     scanned.current = next;
     return next;
   }, [p.lines, hunks, threadHunks, composer, annotatedPaths]);
-  const openByHunk = useMemo(() => {
+  const ownRows = useMemo(() => {
     const m = new Map<string, Set<number>>();
+    const own = (hid: string, line: number) => m.set(hid, (m.get(hid) ?? new Set()).add(line));
     for (const key of openLines) {
       const at = key.lastIndexOf(":");
-      const hid = key.slice(2, at);
-      m.set(hid, (m.get(hid) ?? new Set()).add(Number(key.slice(at + 1))));
+      own(key.slice(2, at), Number(key.slice(at + 1)));
     }
+    if (lineFocus) own(lineFocus.hunkId, lineFocus.line);
     return m;
-  }, [openLines]);
+  }, [openLines, lineFocus]);
 
   const rows = useMemo(() => {
     const out: Row[] = [];
@@ -246,7 +249,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
             else if (extra.lines.length) out.push(ctxRow(0, extra.lines.length));
           }
           const body = placingBodies.get(hid);
-          const own = openByHunk.get(hid);
+          const own = ownRows.get(hid);
           if (!wrap && !own && !body) {
             if (h.count) out.push({ t: "lines", key: spanKey("l", hid, 0, h.count), file: f, hunk: h, from: 0, to: h.count, sectionKey: s.key });
             continue;
@@ -275,6 +278,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
           };
           const breaks = wrap ? Array.from({ length: h.count }, (_, li) => li) : [...new Set([...after.keys(), ...(own ?? [])])].sort((a, b) => a - b);
           for (const li of breaks) {
+            if (li >= h.count) break;
             if (wrap || own?.has(li)) cut(li);
             cut(li + 1);
             const extras = after.get(li);
@@ -285,10 +289,27 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       }
     });
     return out;
-  }, [p.sections, p.viewed, placingBodies, p.readOnly, p.canComment, files, hunks, threads, annsByLine, openByHunk, wrap, composer, collapsedFiles, expandedGenerated, extraCtx, showViewed]);
+  }, [p.sections, p.viewed, placingBodies, p.readOnly, p.canComment, files, hunks, threads, annsByLine, ownRows, wrap, composer, collapsedFiles, expandedGenerated, extraCtx, showViewed]);
 
   const lineH = useMediaQuery("(pointer: coarse)") ? LINE_H_COARSE : LINE_H;
   const getItemKey = useCallback((i: number) => rows[i].key, [rows]);
+  const virtualizer = useRef<Virtualizer<HTMLDivElement, Element> | null>(null);
+  const overscanPx = SPAN_OVERSCAN_LINES * lineH;
+  const rangeExtractor = useCallback(
+    (range: Range) => {
+      const placed = virtualizer.current?.measurementsCache;
+      let first = range.startIndex;
+      let last = range.endIndex;
+      if (placed?.length === range.count) {
+        const top = placed[first].start - overscanPx;
+        const bottom = placed[last].end + overscanPx;
+        while (first > 0 && placed[first - 1].end > top) first--;
+        while (last < range.count - 1 && placed[last + 1].start < bottom) last++;
+      }
+      return Array.from({ length: last - first + 1 }, (_, k) => first + k);
+    },
+    [overscanPx],
+  );
   const v = useVirtualizer({
     count: rows.length,
     getScrollElement: () => parentRef.current,
@@ -304,10 +325,11 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       return 36;
     },
     getItemKey,
-    overscan: 30,
+    rangeExtractor,
     scrollMargin: leadHeight,
     paddingEnd: roomAfterLastSection,
   });
+  virtualizer.current = v;
 
   useLayoutEffect(() => {
     const lastSection = rows.map((r) => r.t).lastIndexOf("section");
@@ -396,15 +418,29 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     if (!p.readOnly || anchoredManifest.current === p.manifest) return;
     anchoredManifest.current = p.manifest;
     const a = anchor.current;
-    const k = a ? a.keys.findIndex((key) => rows.some((r) => r.key === key)) : -1;
-    const start = k >= 0 ? v.measurementsCache[rows.findIndex((r) => r.key === a!.keys[k])]?.start : undefined;
-    if (start !== undefined) v.scrollToOffset(start + a!.deltas[k]);
+    for (let k = 0; a && k < a.keys.length; k++) {
+      const start = startOf(a.keys[k]);
+      if (start === undefined) continue;
+      v.scrollToOffset(start + a.deltas[k]);
+      break;
+    }
   }, [rows, p.readOnly, p.manifest, v]);
   useEffect(() => {
     const top = items.find((it) => it.end > offset + 1);
+    const row = top && rows[top.index];
     const file = fileIndex >= 0 ? v.measurementsCache[fileIndex] : undefined;
-    anchor.current =
-      top && rows[top.index] ? { keys: [rows[top.index].key, ...(file ? [rows[fileIndex].key] : [])], deltas: [offset - top.start, ...(file ? [offset - file.start] : [])] } : null;
+    if (!top || !row) {
+      anchor.current = null;
+      return;
+    }
+    let key = row.key;
+    let delta = offset - top.start;
+    if (isSpan(row) && row.to - row.from > 1) {
+      const li = Math.min(row.to - 1, row.from + Math.floor(delta / lineH));
+      key = spanKey(row.t === "ctx" ? "c" : "l", row.hunk.id, li, li + 1);
+      delta -= (li - row.from) * lineH;
+    }
+    anchor.current = { keys: [key, ...(file ? [rows[fileIndex].key] : [])], deltas: [delta, ...(file ? [offset - file.start] : [])] };
   });
   useEffect(() => {
     if (activeSection) p.onActiveSection(activeSection, fileRow?.file.path);
@@ -434,16 +470,28 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     v.scrollToOffset(Math.max(0, at[0] - (under ? FILE_H : 0)));
   };
 
-  const scrollToLine = (i: number, li: number) => {
-    const r = rows[i];
-    const at = v.measurementsCache[i];
-    if (!at || !isSpan(r) || r.to - r.from === 1) return v.scrollToIndex(i, { align: "center" });
-    v.scrollToOffset(at.start + (li - r.from + 0.5) * lineH, { align: "center" });
+  const startOf = (key: string) => {
+    const line = spanLineKey.exec(key);
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const at = v.measurementsCache[i];
+      if (r.key === key) return at?.start;
+      if (!line || !at || !isSpan(r) || r.t !== (line[1] === "l" ? "lines" : "ctx") || r.hunk.id !== line[2]) continue;
+      const n = Number(line[3]);
+      if (n >= r.from && n < r.to) return at.start + (n - r.from) * lineH;
+    }
+    return undefined;
   };
+
+  useLayoutEffect(() => {
+    if (!lineFocus) return;
+    const i = rows.findIndex((r) => r.key === spanKey("l", lineFocus.hunkId, lineFocus.line, lineFocus.line + 1));
+    if (i >= 0) v.scrollToIndex(i, { align: "center" });
+  }, [lineFocus]);
 
   const doFocus = (f: Focus) => {
     let idx = -1;
-    let lineIndex = -1;
+    let target: { hunkId: string; line: number } | null = null;
     if (f.filePath && f.line) {
       const left = f.side === "LEFT";
       idx = rows.findIndex((r) => {
@@ -452,7 +500,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
         for (let li = r.from; body && li < r.to; li++) {
           const l = body[li];
           if (left ? l?.k === "-" && l.o === f.line : l?.n === f.line) {
-            lineIndex = li;
+            target = { hunkId: r.hunk.id, line: li };
             return true;
           }
         }
@@ -474,7 +522,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     if (idx < 0 && f.filePath) idx = rows.findIndex((r) => r.t === "file" && r.file.path === f.filePath);
     if (idx < 0 && f.sectionKey) idx = rows.findIndex((r) => r.t === "section" && r.section.key === f.sectionKey);
     if (idx >= 0) {
-      if (lineIndex >= 0) scrollToLine(idx, lineIndex);
+      if (target) setLineFocus(target);
       else if (f.line) v.scrollToIndex(idx, { align: "center" });
       else scrollToIndex(idx);
     }
@@ -507,14 +555,8 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       const r = rows[i] as HunkRowT;
       p.onViewed([r.hunk.id], !r.viewed);
       if (!r.viewed) {
-        let bodyRows = 0;
-        while (isHunkBody(rows[i + 1 + bodyRows], r.hunk.id)) bodyRows++;
-        for (let j = i + 1; j < rows.length; j++) {
-          if (rows[j].t === "hunk") {
-            requestAnimationFrame(() => scrollToIndex(Math.max(0, j - (showViewed ? 0 : bodyRows))));
-            break;
-          }
-        }
+        const next = rows.slice(i + 1).find((row) => row.t === "hunk");
+        if (next) requestAnimationFrame(() => scrollToRow(next.key));
       }
     },
     toggleWrap: () => hasFiles && setWrap(!wrap),
@@ -540,6 +582,23 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     }
     return first && { sectionKey: first.row.sectionKey, filePath: first.row.file.path };
   };
+  const scrollToRow = useEvent((key: string) => {
+    const i = rows.findIndex((r) => r.key === key);
+    if (i >= 0) scrollToIndex(i);
+  });
+
+  const focusedControl = useRef<{ el: Element; line: string; control: string } | null>(null);
+  const active = typeof document === "undefined" ? null : document.activeElement;
+  const activeLine = active instanceof HTMLButtonElement && parentRef.current?.contains(active) ? active.closest<HTMLElement>("[data-line]")?.dataset.line : undefined;
+  focusedControl.current = active && activeLine ? { el: active, line: activeLine, control: active.className } : null;
+  useLayoutEffect(() => {
+    const was = focusedControl.current;
+    if (!was || was.el.isConnected) return;
+    focusedControl.current = null;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const line = [...(parentRef.current?.querySelectorAll<HTMLElement>("[data-line]") ?? [])].find((l) => l.dataset.line === was.line);
+    [...(line?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.className === was.control)?.focus({ preventScroll: true });
+  });
   const reportCodeOnScreen = useEvent(() => p.onCodeOnScreen?.(!!codeOnScreen()));
   useEffect(() => {
     reportCodeOnScreen();
@@ -887,7 +946,7 @@ const LineRow = memo(function LineRow({
   // The move link takes about 30 columns of the row.
   const cut = !open && cols > 0 && l.t.length * 4 > cols && textCols(l.t) > cols - (moveLink ? 30 : 0) - (l.noeol ? 2 : 0);
   return (
-    <div className={`line ${cls}${moveCls} ${hl ? "focus" : ""} ${open ? "open" : ""}`}>
+    <div className={`line ${cls}${moveCls} ${hl ? "focus" : ""} ${open ? "open" : ""}`} data-line={rowKey}>
       <span className="ln" onClick={() => onComment?.(hunkId, num, side)}>
         {l.o ?? ""}
       </span>

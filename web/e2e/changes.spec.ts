@@ -376,6 +376,68 @@ test("change page: where it stands in each state, description, diff, overlaps, l
   }
 });
 
+async function twoBlocks(w: World, wholeLine = false) {
+  const block = (label: string) => Array.from({ length: 130 }, (_, i) => `${label}-${i}-end`);
+  const prefix = block("prefix").slice(0, 15);
+  const middle = block("middle").slice(0, 20);
+  if (wholeLine) middle[2] += " a lengthy line".repeat(60);
+  const text = (...parts: string[][]) => parts.flat().join("\n") + "\n";
+  w.push({ "anchor.txt": text(prefix, block("old"), middle, block("old")) }, "Two copies of one block");
+  let c = await create(w.b, "Replace one copy");
+  c = await save(w.b, c, [put("anchor.txt", text(["edited-prefix", ...prefix.slice(1)], block("new"), middle, block("old")))]);
+  const page = w.alice;
+  await page.goto(`${w.S.url}/repos/atlas/changes/${c.id}`);
+  const scroller = page.getByLabel("Diff").locator(".diff-scroll");
+  await expect(scroller.locator(".line").filter({ hasText: "edited-prefix" })).toBeVisible();
+  const resave = async () => {
+    const lines = page.waitForResponse((r) => r.url().includes(`${CH}/${c.id}/hunks?`) && r.ok(), { timeout: 15_000 });
+    c = await save(w.b, c, [put("anchor.txt", text(prefix, block("old"), middle, block("new")))]);
+    await lines;
+  };
+  return { page, scroller, resave };
+}
+
+test("a save that drops context from the hunk being read keeps the reader on the same line", async ({ browser }, info) => {
+  test.setTimeout(90_000);
+  const S = await server(info);
+  try {
+    const { scroller, resave, page } = await twoBlocks(await world(S, browser));
+    await scroller.evaluate((el) => (el.scrollTop = 3200));
+    const topLine = () =>
+      scroller.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return document.elementFromPoint(box.left + 160, box.top + 40)?.closest(".line")?.querySelector(".code")?.textContent ?? "";
+      });
+    await expect.poll(topLine).toMatch(/^new-\d+-end$/);
+    const reading = await topLine();
+    await resave();
+    await page.waitForTimeout(300);
+    expect(await topLine()).toBe(reading);
+  } finally {
+    await S.close();
+  }
+});
+
+test("a line shown in full before a save that shortens its hunk adds no lines to the new version", async ({ browser }, info) => {
+  test.setTimeout(90_000);
+  const S = await server(info);
+  try {
+    const { scroller, resave, page } = await twoBlocks(await world(S, browser), true);
+    await scroller.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    const whole = scroller.locator(".line").filter({ hasText: "middle-2-end" });
+    await whole.getByRole("button", { name: /^Show all of line/ }).click();
+    await expect(whole).toHaveClass(/open/);
+    await resave();
+    await scroller.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await expect(scroller.locator(".line").filter({ hasText: "new-129-end" })).toBeVisible();
+    await page.waitForTimeout(300);
+    await expect(scroller.locator(".line.placeholder")).toHaveCount(0);
+    await expect(scroller.locator(".line").last()).toContainText("new-129-end");
+  } finally {
+    await S.close();
+  }
+});
+
 test("land and abandon from the change page: the branch moves, a conflicting land leaves it alone, abandon closes the change", async ({ browser }, info) => {
   test.setTimeout(120_000);
   const S = await server(info);

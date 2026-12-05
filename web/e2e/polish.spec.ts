@@ -38,10 +38,12 @@ async function longLinePR(app: App, page: Page) {
 async function expectNoOverlap(page: Page) {
   await expect
     .poll(() =>
-      page.locator(".diff-scroll .vrow").evaluateAll((rows) => {
-        const boxes = rows.map((r) => r.getBoundingClientRect()).sort((a, b) => a.top - b.top);
-        return boxes.every((b, i) => i === 0 || b.top >= boxes[i - 1].bottom - 0.5);
-      }),
+      page.locator(".diff-scroll").evaluate((scroller) =>
+        [".vrow", ".line"].every((selector) => {
+          const boxes = [...scroller.querySelectorAll(selector)].map((r) => r.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+          return boxes.every((b, i) => i === 0 || b.top >= boxes[i - 1].bottom - 0.5);
+        }),
+      ),
     )
     .toBe(true);
 }
