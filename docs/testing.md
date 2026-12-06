@@ -833,6 +833,17 @@ diff where it is, and that in a range with no changes the steps offer no button 
 ordering, edit, removal, deletion, the stale warning after a push, another PR's diagram
 staying in its own Overview, and one moved to another PR while the request runs; and
 `web/unit/evidence.test.ts` each link outcome.
+A placed video is covered by placement from the media panel and not from its chapter editor,
+no autoplay and no video data before play, a chapter seeking and playing it while the diff
+stays put, a line chapter shown as not linked with its file offered, a section chapter and a
+file outside the changes by keyboard, playback in the panel pausing the Overview's and back,
+a whole-file link landing on its file, a reader seeking without removal or placement, the
+inline warning after a push changes a chapter's file, the phone fold drawing no player until
+opened, seeking by touch, and removal returning focus to the Overview heading.
+`server/internal/api/video_placement_test.go` covers video placement rights, refusal while
+processing or failed, mixed ordering with a diagram, chapter edits, removal, deletion and
+the stale warning after a push; `web/unit/evidence.test.ts` covers which videos are shown,
+the fold's count and each chapter link outcome.
 Evidence and demonstrations use synthetic data.
 
 `recording.spec.ts` uses a canvas screen and oscillator microphone with Chromium's

@@ -1,9 +1,11 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, type Media, type MediaList } from "../lib/api";
-import { placedCount, placedInOverview, stepLink, withPlacement, type CodeShown, type CodeTarget } from "../lib/evidence";
+import { chapterLink, placedCount, placedInOverview, stepLink, withPlacement, type CodeShown, type CodeTarget } from "../lib/evidence";
+import { clock } from "../lib/util";
 import { CompareSlider } from "./CompareSlider";
 import { DiagramPlayer } from "./DiagramPlayer";
+import { VideoPlayer } from "./VideoPlayer";
 
 export type EvidenceCheck = "current" | "confirming" | "checking" | "failed";
 
@@ -53,7 +55,9 @@ export function OverviewEvidence({ prId, media, canPlace, check, open, shown, on
       <div id={EVIDENCE_ROW} className="evidence-row">
         {placed.map((m) => (
           <EvidenceFigure key={m.id} prId={prId} media={m} canRemove={canPlace} othersPlaced={placed.length > 1}>
-            {m.kind === "compare" ? <CompareSlider media={m} loading="lazy" /> : <PlacedDiagram media={m} shown={shown} onGo={onGo} />}
+            {m.kind === "compare" && <CompareSlider media={m} loading="lazy" />}
+            {m.kind === "diagram" && <PlacedDiagram media={m} shown={shown} onGo={onGo} />}
+            {m.kind === "video" && <PlacedVideo media={m} shown={shown} onGo={onGo} />}
           </EvidenceFigure>
         ))}
       </div>
@@ -61,7 +65,7 @@ export function OverviewEvidence({ prId, media, canPlace, check, open, shown, on
   );
 }
 
-function PlacedDiagram({ media, shown, onGo }: { media: Media; shown: () => CodeShown; onGo: (target: CodeTarget) => void }) {
+function useSeen() {
   const holder = useRef<HTMLDivElement>(null);
   const [seen, setSeen] = useState(false);
   useEffect(() => {
@@ -71,6 +75,37 @@ function PlacedDiagram({ media, shown, onGo }: { media: Media; shown: () => Code
     io.observe(el);
     return () => io.disconnect();
   }, [seen]);
+  return { holder, seen };
+}
+
+type PlacedProps = { media: Media; shown: () => CodeShown; onGo: (target: CodeTarget) => void };
+
+function PlacedVideo({ media, shown, onGo }: PlacedProps) {
+  const { holder, seen } = useSeen();
+  const chapters = media.chapters.length;
+  if (!seen)
+    return (
+      <div ref={holder} className="video video-waiting">
+        <div className="video-frame" />
+        <p className="muted small">
+          {[media.duration > 0 && clock(media.duration), chapters > 0 && `${chapters} ${chapters === 1 ? "chapter" : "chapters"}`].filter(Boolean).join(" · ")}
+        </p>
+      </div>
+    );
+  return (
+    <VideoPlayer
+      media={media}
+      follow={false}
+      onFocus={() => {}}
+      preload="none"
+      transcript={false}
+      chapterLink={(i) => <StepLinkLine link={chapterLink(media, i, shown())} onGo={onGo} />}
+    />
+  );
+}
+
+function PlacedDiagram({ media, shown, onGo }: PlacedProps) {
+  const { holder, seen } = useSeen();
   const steps = media.diagram?.steps ?? [];
   if (!seen)
     return (

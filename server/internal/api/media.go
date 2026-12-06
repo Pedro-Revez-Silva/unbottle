@@ -806,8 +806,8 @@ func (s *Server) placeMedia(w http.ResponseWriter, r *http.Request) error {
 	if in.Place != placeOverview {
 		return errf(400, "place must be %q", placeOverview)
 	}
-	var kind, afterKey, beforeKey string
-	err = s.DB.QueryRowContext(r.Context(), `SELECT kind, object_key, before_key FROM media WHERE id=? AND pr_id=?`, mid, prID).Scan(&kind, &afterKey, &beforeKey)
+	var kind, afterKey, beforeKey, status string
+	err = s.DB.QueryRowContext(r.Context(), `SELECT kind, object_key, before_key, status FROM media WHERE id=? AND pr_id=?`, mid, prID).Scan(&kind, &afterKey, &beforeKey, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errf(404, "not found")
 	}
@@ -816,6 +816,10 @@ func (s *Server) placeMedia(w http.ResponseWriter, r *http.Request) error {
 	}
 	switch kind {
 	case "diagram":
+	case "video":
+		if status != "ready" {
+			return errf(422, "a video can be placed in the Overview once it has finished processing")
+		}
 	case "compare":
 		still, err := s.comparisonIsStill(r.Context(), beforeKey, afterKey)
 		if err != nil {
@@ -825,7 +829,7 @@ func (s *Server) placeMedia(w http.ResponseWriter, r *http.Request) error {
 			return errf(422, "only comparisons of still PNG, JPEG or WebP images can be placed in the Overview")
 		}
 	default:
-		return errf(422, "only diagrams and before/after image comparisons can be placed in the Overview")
+		return errf(422, "only videos, diagrams and before/after image comparisons can be placed in the Overview")
 	}
 	if _, err := s.DB.ExecContext(r.Context(), `INSERT INTO media_placements(media_id, place, position)
 		SELECT id, ?, (SELECT COALESCE(MAX(mp.position), 0) + 1 FROM media_placements mp JOIN media pm ON pm.id=mp.media_id WHERE pm.pr_id=? AND mp.place=?)

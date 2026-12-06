@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type Chapter, type Media } from "../lib/api";
 import { clock } from "../lib/util";
 import type { Focus } from "./DiffView";
@@ -12,11 +12,17 @@ export function VideoPlayer({
   follow,
   onFocus,
   seekTo,
+  preload = "metadata",
+  transcript = true,
+  chapterLink,
 }: {
   media: Media;
   follow: boolean;
   onFocus: (f: Focus) => void;
   seekTo?: { sec: number; nonce: number } | null;
+  preload?: "metadata" | "none";
+  transcript?: boolean;
+  chapterLink?: (chapter: number) => ReactNode;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   const [t, setT] = useState(0);
@@ -60,7 +66,8 @@ export function VideoPlayer({
         src={media.url}
         poster={media.posterUrl}
         controls
-        preload="metadata"
+        preload={preload}
+        onPlay={(e) => pauseOtherVideos(e.currentTarget)}
         onTimeUpdate={(e) => setT(e.currentTarget.currentTime)}
         onLoadedMetadata={(e) => {
           setFailed(false);
@@ -120,7 +127,8 @@ export function VideoPlayer({
           ))}
         </ol>
       )}
-      {media.transcript === "ready" && (
+      {active >= 0 && chapterLink?.(active)}
+      {transcript && media.transcript === "ready" && (
         <Transcript
           mediaId={media.id}
           t={t}
@@ -131,10 +139,14 @@ export function VideoPlayer({
           }}
         />
       )}
-      {media.transcript === "processing" && <p className="muted small">Transcribing…</p>}
-      {media.transcript === "failed" && <p className="warn small" title={media.transcriptError}>Transcription failed.</p>}
+      {transcript && media.transcript === "processing" && <p className="muted small">Transcribing…</p>}
+      {transcript && media.transcript === "failed" && <p className="warn small" title={media.transcriptError}>Transcription failed.</p>}
     </div>
   );
+}
+
+function pauseOtherVideos(playing: HTMLVideoElement) {
+  for (const other of document.querySelectorAll("video")) if (other !== playing) other.pause();
 }
 
 // Transcript lines follow playback; clicking one seeks the video there.

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Media } from "../src/lib/api";
-import { placedCount, placedInOverview, stepLink, withPlacement } from "../src/lib/evidence";
+import { chapterLink, placedCount, placedInOverview, stepLink, withPlacement } from "../src/lib/evidence";
 
 const HEAD = "f".repeat(40);
 const media = (m: Partial<Media>): Media => ({
@@ -111,5 +111,54 @@ describe("placed diagrams", () => {
       reason: "Line 3 isn't linked here: Unbottle doesn't record which version of a.go it was written against.",
       file: undefined,
     });
+  });
+});
+
+describe("placed videos", () => {
+  const chapters = [
+    { startSec: 0, title: "Line", filePath: "a.go", line: 3, sectionKey: "auto:core" },
+    { startSec: 5, title: "Section", sectionKey: "auto:core" },
+    { startSec: 9, title: "File", filePath: "a.go" },
+    { startSec: 12, title: "Unlinked" },
+    { startSec: 20, title: "Gone file", filePath: "b.go" },
+  ];
+  const video = (m: Partial<Media> = {}) =>
+    media({ id: 9, kind: "video", title: "Tour", contentType: "video/mp4", duration: 42, beforeUrl: undefined, chapters, placement: { place: "overview", position: 1 }, ...m });
+  const hunk = { id: "h1", oldStart: 1, oldLines: 2, newStart: 2, newLines: 4, header: "", adds: 2, dels: 0, count: 4 };
+  const shown = {
+    files: [{ path: "a.go", status: "modified" as const, adds: 2, dels: 0, hunks: [hunk] }],
+    sections: [{ key: "auto:core", title: "Core", body: "", auto: true, hunks: [{ file: "a.go", hunkId: "h1" }] }],
+  };
+
+  test("are shown only once processed, beside other placed kinds in placed order", () => {
+    const steps = [{ title: "Entry", source: "graph LR; A-->B" }];
+    const placed = placedInOverview([
+      video({ id: 1, placement: { place: "overview", position: 3 } }),
+      media({ id: 2, placement: { place: "overview", position: 1 } }),
+      media({ id: 3, kind: "diagram", url: undefined, beforeUrl: undefined, diagram: { steps }, placement: { place: "overview", position: 2 } }),
+      video({ id: 4, status: "processing", url: undefined, placement: { place: "overview", position: 4 } }),
+      video({ id: 5, status: "failed", url: undefined, placement: { place: "overview", position: 5 } }),
+      video({ id: 6, placement: undefined }),
+    ]);
+    expect(placed.map((m) => m.id)).toEqual([2, 3, 1]);
+    expect(placedCount(placed)).toBe("1 comparison, 1 diagram, 1 video");
+    expect(placedCount([video({ id: 1 }), video({ id: 2 })])).toBe("2 videos");
+  });
+
+  test("chapters follow the same rules as diagram steps, in a chapter's words", () => {
+    expect(chapterLink(video(), 0, shown)).toEqual({
+      kind: "unavailable",
+      reason: "Line 3 isn't linked here: Unbottle doesn't record which version of a.go it was written against.",
+      file: { label: "Open a.go", target: { filePath: "a.go" } },
+    });
+    expect(chapterLink(video(), 1, shown)).toEqual({
+      kind: "unavailable",
+      reason: "Section links aren't followed here: Unbottle can't confirm the section is still the one this chapter was written for.",
+    });
+    expect(chapterLink(video(), 2, shown)).toEqual({ kind: "go", label: "Open a.go", target: { filePath: "a.go" } });
+    expect(chapterLink(video(), 3, shown)).toEqual({ kind: "none" });
+    expect(chapterLink(video(), 4, shown)).toEqual({ kind: "unavailable", reason: "b.go isn't in the changes shown." });
+    expect(chapterLink(video(), -1, shown)).toEqual({ kind: "none" });
+    expect(chapterLink(video({ chapters: [] }), 0, shown)).toEqual({ kind: "none" });
   });
 });

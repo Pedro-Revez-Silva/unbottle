@@ -16,7 +16,7 @@ commenting).
 | `GET /api/prs/{id}/media/search?q=` | Search video transcripts |
 | `GET /api/media/{mid}/transcript` | Transcript segments as JSON |
 | `GET /media/{mid}/captions.vtt` | Transcript as a WebVTT caption track |
-| `PUT /api/media/{mid}/placement` | Show a comparison or diagram in the PR's Overview |
+| `PUT /api/media/{mid}/placement` | Show a comparison, diagram or video in the PR's Overview |
 | `DELETE /api/media/{mid}/placement` | Take it out of the Overview |
 
 `{repo}` is the repository's name in Unbottle (see `unbottle repo add`, usually the GitHub repo
@@ -101,6 +101,28 @@ The media panel is unchanged: as with a placed comparison, it still opens on its
 so a placed diagram that is the first item is also shown there, with its own player.
 
 The media list and the placement request are unchanged apart from accepting diagrams.
+
+### Showing a video in the Overview
+
+A video is placed the same way once it has finished processing; while it is still processing,
+or if processing failed, placement answers `422` ("a video can be placed in the Overview once
+it has finished processing"). Images and HTML reports still get `422`. A placed video shares the row with placed comparisons and diagrams in placement order,
+and the phone fold names it ("1 comparison, 1 video").
+
+Reviewers play it inline with the browser's own video controls and its captions; it never
+plays by itself, and its player is drawn only once it scrolls near the screen (or, on a
+phone, once the fold is opened) and then fetches no video data until it is played. Its
+transcript stays in the media panel. Playing it pauses any other video on the page, such as
+the same video in the media panel, which is drawn there too when it is the panel's selected
+or first item, as a placed comparison or diagram is.
+
+Each chapter is a button that moves the video to its start and plays it; a chapter never moves
+the diff by itself. Under the player, the chapter being played offers a link only where its
+target can be established, by the same rules as a placed diagram's steps: a whole file opens if
+it is in the changes shown, while a section or a line is never a jump and the chapter says why,
+offering a line chapter's file instead when it is shown. A push that changes a file a chapter
+names (or, for a video without chapters, any file in the PR) shows the media's warning inline.
+In the media panel, chapters and **Follow along in code** work as before.
 
 ## GitHub Actions
 

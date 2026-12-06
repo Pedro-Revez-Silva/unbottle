@@ -305,6 +305,13 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .overview-evidence .large .diagram { width: 100%; max-width: 100%; }
 .overview-evidence .large .diagram-canvas { height: auto; min-height: 220px; }
 .overview-evidence .large .diagram-canvas svg { max-height: 75vh; }
+.overview-evidence .video { flex: 0 1 auto; display: flex; flex-direction: column; gap: 4px; width: 360px; min-width: 0; max-width: calc(100% - 102px); }
+.overview-evidence .video video, .overview-evidence .video-frame { height: var(--evidence-height); width: 100%; object-fit: contain; }
+.overview-evidence .video-frame { border-radius: 8px; background: var(--bg3); }
+.overview-evidence .video .chapters { max-height: 7.5em; overflow-y: auto; }
+.overview-evidence .video-waiting p { margin: 0; }
+.overview-evidence .large .video { width: 100%; max-width: 100%; }
+.overview-evidence .large .video video { height: auto; max-height: 75vh; }
 .overview-evidence figcaption { flex: 0 1 220px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; font-size: 13px; min-width: 88px; overflow-wrap: anywhere; }
 .overview-evidence figcaption > strong, .overview-evidence .evidence-warning { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .overview-evidence .evidence-warning { margin: 0; }

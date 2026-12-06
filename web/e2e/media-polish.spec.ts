@@ -1058,3 +1058,163 @@ test("placing the diagram another writer is editing keeps their editor and unsav
   await expect(panel.locator(".steps-list")).toContainText("One");
   await expect(panel.locator(".steps-list")).not.toContainText("Two");
 });
+
+test("an author places a processed video in the Overview, reviewers play it inline and seek by chapter, and its line and section links are never offered as jumps", async ({ app, page, browser }, info) => {
+  let ffmpeg = true;
+  try {
+    execFileSync("ffmpeg", ["-version"], { stdio: "ignore" });
+  } catch {
+    ffmpeg = false;
+  }
+  test.skip(!ffmpeg, "ffmpeg is needed to make and process the test video");
+  const c = captions(info);
+  const file = info.outputPath("tour.mp4");
+  execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:d=10:r=24", "-c:v", "libx264", "-pix_fmt", "yuv420p", file]);
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await openMedia(page);
+  await fileInput(page).setInputFiles(file);
+  await expect(page.locator(".media-panel .video video")).toBeVisible({ timeout: 30_000 });
+  const [tour] = (await app.api(page, "GET", `/api/prs/${pr.id}/media`)) as { id: number }[];
+  await app.api(page, "PUT", `/api/media/${tour.id}/chapters`, [
+    { startSec: 0, title: "The greeting", filePath: "greeting.go", line: 4 },
+    { startSec: 3, title: "The test", filePath: "greeting_test.go" },
+    { startSec: 5, title: "The walkthrough", sectionKey: "auto:greeting" },
+    { startSec: 7, title: "The readme", filePath: "README.md" },
+  ]);
+  const outside: string[] = [];
+  const watch = (p: Page) =>
+    p.on("request", (r) => {
+      const url = new URL(r.url());
+      if (![new URL(app.url).origin, new URL(app.github).origin].includes(url.origin) && !url.protocol.startsWith("data") && !url.protocol.startsWith("blob")) outside.push(r.url());
+    });
+  watch(page);
+
+  const overview = page.getByRole("region", { name: "Overview" });
+  const figure = overview.getByRole("figure", { name: "tour" });
+  const inline = figure.locator("video");
+  const chapters = figure.getByRole("list", { name: "Chapters" });
+  const link = figure.locator(".diagram-link");
+  const time = (v: typeof inline) => v.evaluate((el: HTMLVideoElement) => el.currentTime);
+  const paused = (v: typeof inline) => v.evaluate((el: HTMLVideoElement) => el.paused);
+  const nothingLoaded = (v: typeof inline) => v.evaluate((el: HTMLVideoElement) => el.readyState === HTMLMediaElement.HAVE_NOTHING && el.buffered.length === 0);
+
+  await expect(overview.locator("video")).toHaveCount(0);
+
+  await c.step(page, "The author shows the video in the Overview from the media panel");
+  await expect(page.locator(".media-panel").getByRole("button", { name: "Edit chapters", exact: true })).toBeVisible();
+  await page.locator(".media-panel").getByRole("button", { name: "Show in Overview", exact: true }).click();
+  await expect(page.locator(".media-panel").getByRole("button", { name: "Remove from Overview", exact: true })).toBeFocused();
+  await page.locator(".media-panel").getByRole("button", { name: "Edit chapters", exact: true }).click();
+  await expect(page.locator(".media-panel").getByRole("button", { name: /Overview$/ })).toHaveCount(0);
+  await page.locator(".chapter-editor").getByRole("button", { name: "Cancel" }).click();
+
+  await c.step(page, "A reload shows it inline, paused, with no video data fetched before play");
+  await page.getByRole("button", { name: "Hide panel" }).click();
+  await page.reload();
+  await expect(inline).toBeVisible();
+  await expect(inline).toHaveAttribute("preload", "none");
+  await expect(inline).not.toHaveAttribute("autoplay");
+  await expect(page.locator(".diff-pane .line.add").first()).toBeInViewport();
+  await page.waitForTimeout(500);
+  expect(await paused(inline)).toBe(true);
+  expect(await nothingLoaded(inline)).toBe(true);
+  await expect(chapters.getByRole("button")).toHaveText([/0:00\s+The greeting/, /0:03\s+The test/, /0:05\s+The walkthrough/, /0:07\s+The readme/]);
+  await expect(link).toHaveText("Line 4 isn't linked here: Unbottle doesn't record which version of greeting.go it was written against. Open greeting.go");
+
+  await c.step(page, "A chapter seeks and plays its video, and never moves the code");
+  const scrollBefore = await page.locator(".diff-scroll").evaluate((e) => e.scrollTop);
+  const focusedLines = () => page.locator(".diff-scroll .line.focus").allTextContents();
+  const focusBefore = await focusedLines();
+  await chapters.getByRole("button", { name: /The test/ }).click();
+  await expect.poll(() => time(inline)).toBeGreaterThanOrEqual(3);
+  expect(await paused(inline)).toBe(false);
+  await expect(chapters.getByRole("button", { name: /The test/ })).toHaveAttribute("aria-current", "true");
+  await expect(link).toHaveText("Open greeting_test.go");
+  await page.waitForTimeout(300);
+  expect(await page.locator(".diff-scroll").evaluate((e) => e.scrollTop)).toBe(scrollBefore);
+  expect(await focusedLines()).toEqual(focusBefore);
+
+  await c.step(page, "Keyboard: a section chapter says why it isn't followed, and a file outside the changes says so");
+  await inline.evaluate((el: HTMLVideoElement) => el.pause());
+  await chapters.getByRole("button", { name: /The walkthrough/ }).focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => time(inline)).toBeGreaterThanOrEqual(5);
+  await expect(link).toHaveText("Section links aren't followed here: Unbottle can't confirm the section is still the one this chapter was written for.");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => time(inline)).toBeGreaterThanOrEqual(7);
+  await expect(link).toHaveText("README.md isn't in the changes shown.");
+  await expect(link.getByRole("button")).toHaveCount(0);
+
+  await c.step(page, "Playing it in the media panel pauses it in the Overview, and the other way round");
+  await page.getByRole("button", { name: /^Panel/ }).click();
+  await openMedia(page);
+  const panelVideo = page.locator(".media-panel .video video");
+  await page.locator(".media-panel").getByRole("list", { name: "Chapters" }).getByRole("button", { name: /The greeting/ }).click();
+  await expect.poll(() => paused(panelVideo)).toBe(false);
+  expect(await paused(inline)).toBe(true);
+  await chapters.getByRole("button", { name: /The test/ }).click();
+  await expect.poll(() => paused(inline)).toBe(false);
+  expect(await paused(panelVideo)).toBe(true);
+  await inline.evaluate((el: HTMLVideoElement) => el.pause());
+
+  await c.step(page, "Opening the whole file a chapter names lands on it");
+  await figure.getByRole("button", { name: "Open greeting_test.go", exact: true }).click();
+  await expect(page.locator(".diff-scroll .file-row").filter({ hasText: "greeting_test.go" }).first()).toBeInViewport();
+  expect(outside).toEqual([]);
+
+  await c.step(page, "A reader plays it and seeks without removal, and can't place or remove it");
+  expect((await fetch(`${app.github}/_fake/permission?repo=fixture/project&login=reviewer&perm=pull`, { method: "POST" })).ok).toBe(true);
+  const reviewerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const reviewer = await reviewerContext.newPage();
+  await app.signIn(reviewer, "reviewer");
+  await reviewer.goto(`${app.url}/prs/${pr.id}`);
+  const seen = reviewer.getByRole("region", { name: "Overview" }).getByRole("figure", { name: "tour" });
+  await seen.getByRole("list", { name: "Chapters" }).getByRole("button", { name: /The readme/ }).click();
+  await expect.poll(() => time(seen.locator("video"))).toBeGreaterThanOrEqual(7);
+  await expect(seen.getByRole("button", { name: "Remove from Overview" })).toHaveCount(0);
+  expect(await app.api(reviewer, "DELETE", `/api/media/${tour.id}/placement`).catch((e: Error) => e.message)).toContain("403");
+  expect(await app.api(reviewer, "PUT", `/api/media/${tour.id}/placement`, { place: "overview" }).catch((e: Error) => e.message)).toContain("403");
+  await reviewerContext.close();
+
+  await c.step(page, "After a push changes a file a chapter names, the video warns inline");
+  app.git("checkout", "-q", "feature/greeting");
+  writeFileSync(`${app.git("rev-parse", "--show-toplevel")}/greeting.go`, 'package greeting\n\nfunc Message() string {\n\treturn "Hello from Unbottle!"\n}\n');
+  app.git("-c", "commit.gpgsign=false", "commit", "-qam", "Exclaim");
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(figure).toContainText("Changed since attached: greeting.go");
+
+  await c.step(page, "On a phone it folds behind one control and draws no player until opened; chapters seek by touch");
+  const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 }, screen: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const phone = await phoneContext.newPage();
+  watch(phone);
+  await app.signIn(phone);
+  await phone.goto(`${app.url}/prs/${pr.id}`);
+  const phoneOverview = phone.getByRole("region", { name: "Overview" });
+  const toggle = phoneOverview.getByRole("button", { name: "1 video, changed since attached" });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(phone.locator(".diff-pane .line.add").first()).toBeInViewport({ ratio: 1 });
+  await phone.waitForTimeout(500);
+  await expect(phoneOverview.locator("video")).toHaveCount(0);
+  await toggle.tap();
+  const onPhone = phoneOverview.getByRole("figure", { name: "tour" });
+  await onPhone.scrollIntoViewIfNeeded();
+  await expect(onPhone.locator("video")).toBeVisible();
+  expect(await nothingLoaded(onPhone.locator("video"))).toBe(true);
+  await onPhone.getByRole("list", { name: "Chapters" }).getByRole("button", { name: /The test/ }).tap();
+  await expect.poll(() => time(onPhone.locator("video"))).toBeGreaterThanOrEqual(3);
+  await onPhone.locator("video").evaluate((el: HTMLVideoElement) => el.pause());
+  expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+
+  await c.step(page, "Removing it on the phone returns focus to the Overview's heading");
+  await onPhone.getByRole("button", { name: "Remove from Overview", exact: true }).tap();
+  await expect(phoneOverview.getByRole("figure")).toHaveCount(0);
+  await expect(phone.locator("#overview-title")).toBeFocused();
+  await phoneContext.close();
+  await page.reload();
+  await expect(overview.getByRole("figure")).toHaveCount(0);
+  expect(outside).toEqual([]);
+  await c.hold(page);
+});

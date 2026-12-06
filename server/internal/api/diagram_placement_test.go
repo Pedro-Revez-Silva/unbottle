@@ -77,13 +77,13 @@ func TestOverviewPlacementOfDiagrams(t *testing.T) {
 	if code := place(f.outsider, flow.ID, nil); code != 404 {
 		t.Fatalf("an outsider placed a diagram: %d", code)
 	}
-	var video int64
-	f.srv.DB.QueryRow(`INSERT INTO media(pr_id, kind, title, status) VALUES(?, 'video', 'Walkthrough', 'ready') RETURNING id`, f.pr.ID).Scan(&video)
-	if code := place(f.writer, video, nil); code != 422 {
-		t.Fatalf("a video was placed: %d", code)
+	var report int64
+	f.srv.DB.QueryRow(`INSERT INTO media(pr_id, kind, title, status) VALUES(?, 'html', 'Report', 'ready') RETURNING id`, f.pr.ID).Scan(&report)
+	if code := place(f.writer, report, nil); code != 422 {
+		t.Fatalf("an HTML report was placed: %d", code)
 	}
-	if m := f.listed(f.reader); m[flow.ID].Placement != nil || m[video].Placement != nil {
-		t.Fatalf("a refused placement was stored: %+v %+v", m[flow.ID], m[video])
+	if m := f.listed(f.reader); m[flow.ID].Placement != nil || m[report].Placement != nil {
+		t.Fatalf("a refused placement was stored: %+v %+v", m[flow.ID], m[report])
 	}
 
 	var placed placement
