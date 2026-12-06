@@ -221,15 +221,24 @@ func (s *Server) discoverPRs(ctx context.Context, client *gh.Client, repo Repo) 
 }
 
 func (s *Server) noteListed(repoID int64, err error) {
+	var prevListed, prevErr string
+	var tenantID int64
+	s.DB.QueryRow(`SELECT COALESCE(rs.listed_at,''), COALESCE(rs.error,''), r.tenant_id FROM repos r LEFT JOIN repo_sync rs ON rs.repo_id=r.id WHERE r.id=?`, repoID).Scan(&prevListed, &prevErr, &tenantID)
 	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 	if err != nil {
 		s.DB.Exec(`INSERT INTO repo_sync(repo_id, attempted_at, error) VALUES(?,?,?)
 			ON CONFLICT(repo_id) DO UPDATE SET attempted_at=excluded.attempted_at, error=excluded.error`, repoID, now, err.Error())
+		if tenantID > 0 && prevListed == "" && prevErr != err.Error() {
+			s.Events.Publish(Event{Type: "repos", Tenant: tenantID})
+		}
 		return
 	}
 	s.ghOK()
 	s.DB.Exec(`INSERT INTO repo_sync(repo_id, listed_at, attempted_at, error) VALUES(?,?,?,'')
 		ON CONFLICT(repo_id) DO UPDATE SET listed_at=excluded.listed_at, attempted_at=excluded.attempted_at, error=''`, repoID, now, now)
+	if tenantID > 0 && (prevListed == "" || prevErr != "") {
+		s.Events.Publish(Event{Type: "repos", Tenant: tenantID})
+	}
 }
 
 func (s *Server) runInbound(ctx context.Context, key string, repoID int64, number int) error {

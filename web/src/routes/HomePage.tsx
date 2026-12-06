@@ -10,7 +10,23 @@ import { VisibilityBadge } from "./Publications";
 import { ago } from "../lib/util";
 
 export function HomePage() {
-  const [state, setState] = useState("inbox");
+  const navigate = useNavigate();
+  const search = useSearch({ strict: false }) as { view?: "inbox" | "open" | "closed" | "merged" | "all"; repo?: string; q?: string };
+  const state = search.view ?? "inbox";
+  const repoFilter = search.repo ?? "";
+  const query = search.q ?? "";
+  const setSearch = (patch: Partial<{ view?: "inbox" | "open" | "closed" | "merged" | "all"; repo?: string; q?: string }>) => {
+    const next = { view: state, repo: repoFilter || undefined, q: query || undefined, ...patch };
+    void navigate({
+      to: "/",
+      search: {
+        ...(next.view && next.view !== "inbox" ? { view: next.view } : {}),
+        ...(next.repo ? { repo: next.repo } : {}),
+        ...(next.q ? { q: next.q } : {}),
+      },
+      replace: true,
+    });
+  };
   // The GitHub repository picker, opened from the Repositories panel or the empty inbox.
   const [picking, setPicking] = useState(false);
   const inbox = useQuery({ queryKey: ["prs", "inbox"], queryFn: api.inbox, enabled: state === "inbox" });
@@ -18,23 +34,60 @@ export function HomePage() {
   const repos = useQuery({ queryKey: ["repos"], queryFn: api.repos });
   const me = useQuery({ queryKey: ["me"], queryFn: api.me, staleTime: Infinity });
   const ib = inbox.data;
-  const total = ib ? ib.reviewRequested.length + ib.mine.length + ib.updatedSinceReview.length + ib.assigned.length + ib.recent.length : 0;
+  const qLower = query.trim().toLowerCase();
+  const matches = (p: PR) =>
+    (!repoFilter || p.repo === repoFilter) &&
+    (!qLower || p.title.toLowerCase().includes(qLower) || p.repo.toLowerCase().includes(qLower) || p.author.toLowerCase().includes(qLower) || (p.githubNumber > 0 && `#${p.githubNumber}`.includes(qLower)));
+  const filterItems = <T extends PR>(xs: T[]) => (repoFilter || qLower ? xs.filter(matches) : xs);
+  const fReview = ib ? filterItems(ib.reviewRequested) : [];
+  const fUpdated = ib ? filterItems(ib.updatedSinceReview) : [];
+  const fMine = ib ? filterItems(ib.mine) : [];
+  const fAssigned = ib ? filterItems(ib.assigned) : [];
+  const fRecent = ib ? filterItems(ib.recent) : [];
+  const rawTotal = ib ? ib.reviewRequested.length + ib.mine.length + ib.updatedSinceReview.length + ib.assigned.length + ib.recent.length : 0;
+  const shownTotal = fReview.length + fUpdated.length + fMine.length + fAssigned.length + fRecent.length;
+  const fPRs = prs.data ? filterItems(prs.data) : [];
+  const importingRepos = (repos.data ?? []).filter((r) => r.importState === "importing");
   const list = state === "inbox" ? inbox : prs;
+  const filtering = !!(repoFilter || qLower);
+  const showFilters = (repos.data?.length ?? 0) > 1 || rawTotal > 0 || (prs.data?.length ?? 0) > 0 || filtering;
 
   return (
     <>
       <AppBar />
       <div className="home">
-        <main className="home-main">
+        <main className="home-main" id="main-content">
           <div className="home-head">
             <h1>{state === "inbox" ? "Inbox" : "Pull requests"}</h1>
-            <select value={state} aria-label="Show" onChange={(e) => setState(e.target.value)}>
-              <option value="inbox">Inbox</option>
-              <option value="open">All open</option>
-              <option value="closed">Closed</option>
-              <option value="merged">Merged</option>
-              <option value="all">All</option>
-            </select>
+            <div className="home-filters">
+              {showFilters && (
+                <input
+                  type="search"
+                  className="home-search"
+                  aria-label="Filter pull requests"
+                  placeholder="Filter PRs…"
+                  value={query}
+                  onChange={(e) => setSearch({ q: e.target.value })}
+                />
+              )}
+              {(repos.data?.length ?? 0) > 1 && (
+                <select value={repoFilter} aria-label="Filter by repository" onChange={(e) => setSearch({ repo: e.target.value })}>
+                  <option value="">All repositories</option>
+                  {repos.data!.map((r) => (
+                    <option key={r.id} value={r.name}>
+                      {r.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <select value={state} aria-label="Show" onChange={(e) => setSearch({ view: e.target.value as "inbox" | "open" | "closed" | "merged" | "all" })}>
+                <option value="inbox">Inbox</option>
+                <option value="open">All open</option>
+                <option value="closed">Closed</option>
+                <option value="merged">Merged</option>
+                <option value="all">All</option>
+              </select>
+            </div>
           </div>
           <GitHubNotice refreshOn={list.dataUpdatedAt || undefined} />
           {list.isPending && <ListSkeleton />}
@@ -47,12 +100,19 @@ export function HomePage() {
           )}
           {state === "inbox" && ib && (
             <>
-              {total === 0 && <EmptyInbox hasRepos={!!repos.data?.length} me={me.data} onPick={() => setPicking(true)} />}
-              <Group title="Needs your review" items={ib.reviewRequested} accent />
-              <Group title="Updated since your review" items={ib.updatedSinceReview} />
-              <Group title="Your pull requests" items={ib.mine} />
-              <Group title="Assigned to you" items={ib.assigned} />
-              <Group title="Other open pull requests" items={ib.recent} />
+              {rawTotal === 0 && <EmptyInbox hasRepos={!!repos.data?.length} importing={importingRepos.length > 0} me={me.data} onPick={() => setPicking(true)} />}
+              {rawTotal > 0 && shownTotal === 0 && (
+                <div className="empty-card">
+                  <strong>No matching pull requests</strong>
+                  <span>No open pull requests match the current filter.</span>
+                  <button onClick={() => setSearch({ repo: "", q: "" })}>Clear filters</button>
+                </div>
+              )}
+              <Group title="Needs your review" items={fReview} accent />
+              <Group title="Updated since your review" items={fUpdated} />
+              <Group title="Your pull requests" items={fMine} />
+              <Group title="Assigned to you" items={fAssigned} />
+              <Group title="Other open pull requests" items={fRecent} />
             </>
           )}
           {state !== "inbox" && prs.data && (
@@ -67,7 +127,13 @@ export function HomePage() {
                   )}
                 </div>
               )}
-              {prs.data.length > 0 && <ul className="pr-list">{prs.data.map((p) => <PRRow key={p.id} p={p} />)}</ul>}
+              {prs.data.length > 0 && fPRs.length === 0 && (
+                <div className="empty-card">
+                  <strong>No matching pull requests</strong>
+                  <button onClick={() => setSearch({ repo: "", q: "" })}>Clear filters</button>
+                </div>
+              )}
+              {fPRs.length > 0 && <ul className="pr-list">{fPRs.map((p) => <PRRow key={p.id} p={p} />)}</ul>}
             </>
           )}
         </main>
@@ -124,10 +190,12 @@ function Group({ title, items, accent }: { title: string; items: InboxItem[]; ac
 }
 
 function PRRow({ p, item }: { p: PR; item?: InboxItem }) {
+  const stateLabel = p.draft && p.state === "open" ? "draft" : p.state;
   return (
     <li>
       <Link to="/prs/$id" params={{ id: String(p.id) }}>
-        <span className={`state-dot state-${p.draft && p.state === "open" ? "draft" : p.state}`} aria-hidden />
+        <span className={`state-dot state-${stateLabel}`} aria-hidden />
+        <span className="sr-only">{stateLabel} pull request: </span>
         <div className="pr-row-main">
           <div className="row">
             <span className="pr-list-title">{p.title}</span>
@@ -144,12 +212,37 @@ function PRRow({ p, item }: { p: PR; item?: InboxItem }) {
         <span className="spacer" />
         <span className="pr-row-side">
           {p.draft && p.state === "open" && <span className="tag">Draft</span>}
-          {item && item.approvals > 0 && <span className="pill good" title={`${item.approvals} approval${item.approvals > 1 ? "s" : ""}`}>✓ {item.approvals}</span>}
-          {item && item.changesRequested > 0 && <span className="pill bad" title="Changes requested">✕ {item.changesRequested}</span>}
-          {item && item.openThreads > 0 && <span className="muted small">💬 {item.openThreads} open</span>}
-          {!!p.stats?.media && <span className="tag" title="Videos, images and diagrams">▶ {p.stats.media}</span>}
+          {item && item.approvals > 0 && (
+            <span className="pill good" title={`${item.approvals} approval${item.approvals > 1 ? "s" : ""}`} aria-label={`${item.approvals} approval${item.approvals > 1 ? "s" : ""}`}>
+              <span aria-hidden>✓ </span>
+              {item.approvals}
+            </span>
+          )}
+          {item && item.changesRequested > 0 && (
+            <span className="pill bad" title="Changes requested" aria-label={`${item.changesRequested} changes requested`}>
+              <span aria-hidden>✕ </span>
+              {item.changesRequested}
+            </span>
+          )}
+          {item && item.openThreads > 0 && (
+            <span className="muted small" aria-label={`${item.openThreads} unresolved thread${item.openThreads > 1 ? "s" : ""}`}>
+              <span aria-hidden>💬 </span>
+              {item.openThreads} open
+            </span>
+          )}
+          {!!p.stats?.media && (
+            <span className="tag" title="Videos, images and diagrams" aria-label={`${p.stats.media} media attachment${p.stats.media > 1 ? "s" : ""}`}>
+              <span aria-hidden>▶ </span>
+              {p.stats.media}
+            </span>
+          )}
         </span>
       </Link>
+      {item?.updatedSinceReview && item.lastReviewed && (
+        <Link className="button small accent-btn pr-row-since" to="/prs/$id" params={{ id: String(p.id) }} search={{ since: item.lastReviewed }}>
+          Review new changes
+        </Link>
+      )}
     </li>
   );
 }
@@ -179,8 +272,16 @@ function useLinkGitHub() {
 
 // What an empty inbox can offer depends on how this person can get a repository: from
 // GitHub (linked, or linking possible), by an administrator's grant, or by creating one.
-function EmptyInbox({ hasRepos, me, onPick }: { hasRepos: boolean; me?: Me; onPick: () => void }) {
+function EmptyInbox({ hasRepos, importing, me, onPick }: { hasRepos: boolean; importing: boolean; me?: Me; onPick: () => void }) {
   const link = useLinkGitHub();
+  if (hasRepos && importing)
+    return (
+      <div className="empty-card" role="status" aria-busy="true">
+        <span className="spinner" aria-hidden />
+        <strong>Importing open pull requests from GitHub…</strong>
+        <span>Pull requests will appear here automatically once discovery finishes.</span>
+      </div>
+    );
   if (hasRepos)
     return (
       <div className="empty-card">
@@ -314,6 +415,11 @@ function Repos({ github, picking, setPicking }: { github: boolean; picking: bool
               ) : (
               <div className="row small">
                 <span className="muted">fetched {r.lastFetched ? ago(r.lastFetched) : "never"}</span>
+                {r.importState === "importing" && (
+                  <span className="muted" role="status">
+                    importing PRs…
+                  </span>
+                )}
                 <button className="link" onClick={() => fetchRepo.mutate(r.name)} disabled={fetchRepo.isPending} title="Fetch the latest branches">
                   {fetchRepo.isPending && fetchRepo.variables === r.name ? "Fetching…" : "Fetch"}
                 </button>
@@ -581,14 +687,20 @@ export function NewPRPage() {
         <label htmlFor="pr-description">Description</label>
         <textarea id="pr-description" rows={8} value={body} placeholder="Why this change? What should reviewers focus on? (Markdown)" onChange={(e) => setBody(e.target.value)} />
         <label htmlFor="pr-reviewers">Reviewers</label>
-        <input id="pr-reviewers" value={reviewers} placeholder="@alice, @bob, org/team" disabled={!publish || !canPublish} onChange={(e) => setReviewers(e.target.value)} />
+        <input
+          id="pr-reviewers"
+          value={reviewers}
+          placeholder={repoInfo?.native ? "@alice, @bob" : "@alice, @bob, org/team"}
+          disabled={!repoInfo?.native && (!publish || !canPublish)}
+          onChange={(e) => setReviewers(e.target.value)}
+        />
         <label />
         <div className="row">
           <label className="check" title={canPublish ? "" : repoInfo?.native ? "Hosted by Unbottle: there's no GitHub copy" : "Needs a linked GitHub account or the Unbottle bot"}>
             <input type="checkbox" checked={publish && canPublish} disabled={!canPublish} onChange={(e) => setPublish(e.target.checked)} /> Open on GitHub
           </label>
           <label className="check">
-            <input type="checkbox" checked={draft} disabled={!publish || !canPublish} onChange={(e) => setDraft(e.target.checked)} /> Draft
+            <input type="checkbox" checked={draft} disabled={!repoInfo?.native && (!publish || !canPublish)} onChange={(e) => setDraft(e.target.checked)} /> Draft
           </label>
           <span className="spacer" />
           <button className="primary" disabled={!repo || !head || !title.trim() || head === base || create.isPending} onClick={() => create.mutate()}>

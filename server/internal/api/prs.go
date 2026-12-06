@@ -31,6 +31,7 @@ type PR struct {
 	MergeBase             string        `json:"mergeBase"`
 	State                 string        `json:"state"`
 	Draft                 bool          `json:"draft"`
+	GitHubLinked          bool          `json:"githubLinked,omitempty"`
 	GitHubNumber          int           `json:"githubNumber"`
 	GitHubURL             string        `json:"githubUrl"`
 	CreatedAt             string        `json:"createdAt"`
@@ -146,7 +147,7 @@ func (s *Server) listPRsFor(ctx context.Context, state, repoName string) ([]PR, 
 	if caller == nil {
 		return []PR{}, nil
 	}
-	q := `SELECT ` + prCols + `, p.repo_id,
+	q := `SELECT ` + prCols + `, p.repo_id, r.github_owner,
 		(SELECT COUNT(*) FROM comments c WHERE c.pr_id=p.id AND (c.pending=0 OR c.author_id=?)),
 		(SELECT COUNT(*) FROM media m WHERE m.pr_id=p.id)
 		FROM prs p JOIN repos r ON r.id=p.repo_id`
@@ -171,11 +172,12 @@ func (s *Server) listPRsFor(ctx context.Context, state, repoName string) ([]PR, 
 	for rows.Next() {
 		var p PR
 		var repoID int64
-		var meta string
+		var ghOwner, meta string
 		st := &PRStats{}
-		if err := rows.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &meta, &p.AuthorID, &p.TextRevision, &repoID, &st.Comments, &st.Media); err != nil {
+		if err := rows.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &meta, &p.AuthorID, &p.TextRevision, &repoID, &ghOwner, &st.Comments, &st.Media); err != nil {
 			return nil, err
 		}
+		p.GitHubLinked = ghOwner != ""
 		p.Meta = parseMeta(meta)
 		if !readable[repoID] {
 			continue
@@ -340,6 +342,7 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request) error {
 	if level < permRead {
 		return errf(404, "PR not found")
 	}
+	p.GitHubLinked = repo.GitHubOwner != ""
 	p.Permission = level.String()
 	return ok(w, p)
 }

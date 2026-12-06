@@ -160,10 +160,47 @@ func (s *Server) listRepos(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	type syncState struct {
+		listedAt string
+		err      string
+	}
+	synced := map[int64]syncState{}
+	if srows, err := s.DB.QueryContext(r.Context(), `SELECT rs.repo_id, COALESCE(rs.listed_at,''), COALESCE(rs.error,'') FROM repo_sync rs JOIN repos r ON r.id=rs.repo_id WHERE r.tenant_id=?`, id.Tenant.ID); err == nil {
+		for srows.Next() {
+			var rid int64
+			var st syncState
+			if srows.Scan(&rid, &st.listedAt, &st.err) == nil {
+				synced[rid] = st
+			}
+		}
+		srows.Close()
+	}
+	pendingList := map[int64]bool{}
+	if prows, err := s.DB.QueryContext(r.Context(), `SELECT t.repo_id FROM inbound_tasks t JOIN repos r ON r.id=t.repo_id WHERE r.tenant_id=? AND t.key LIKE 'list:%'`, id.Tenant.ID); err == nil {
+		for prows.Next() {
+			var rid int64
+			if prows.Scan(&rid) == nil {
+				pendingList[rid] = true
+			}
+		}
+		prows.Close()
+	}
 	out := []any{}
 	for _, x := range repos {
 		if readable[x.ID] {
-			out = append(out, repoListItem{Repo: x, View: viewFull, InEffect: s.visibilityInEffect(x)})
+			item := repoListItem{Repo: x, View: viewFull, InEffect: s.visibilityInEffect(x)}
+			if x.GitHubOwner != "" {
+				st := synced[x.ID]
+				if st.listedAt == "" {
+					if st.err != "" {
+						item.ImportState = "error"
+						item.ImportError = st.err
+					} else if pendingList[x.ID] {
+						item.ImportState = "importing"
+					}
+				}
+			}
+			out = append(out, item)
 		} else if item, ok := s.publishedListItem(r.Context(), x); ok {
 			out = append(out, item)
 		}

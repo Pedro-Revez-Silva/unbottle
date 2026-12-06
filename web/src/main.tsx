@@ -139,7 +139,17 @@ function NotFound() {
 }
 
 const rootRoute = createRootRoute({ component: Shell, notFoundComponent: NotFound });
-const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: HomePage });
+const homeView = (v: unknown) => (v === "inbox" || v === "open" || v === "closed" || v === "merged" || v === "all" ? v : undefined);
+const homeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/",
+  validateSearch: (s: Record<string, unknown>): { view?: "inbox" | "open" | "closed" | "merged" | "all"; repo?: string; q?: string } => ({
+    view: homeView(s.view),
+    repo: typeof s.repo === "string" && s.repo ? s.repo : undefined,
+    q: typeof s.q === "string" && s.q ? s.q : undefined,
+  }),
+  component: HomePage,
+});
 const newRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/new",

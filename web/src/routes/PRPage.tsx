@@ -473,6 +473,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
               GitHub #{p.githubNumber} ↗
             </a>
           ) : (
+            p.githubLinked &&
             me.data?.github &&
             canWrite &&
             !p.sync?.publish && (

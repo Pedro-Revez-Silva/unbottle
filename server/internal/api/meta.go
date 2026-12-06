@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 )
 
@@ -201,8 +202,34 @@ func (s *Server) candidates(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if repo.GitHubOwner == "" {
+		// Native Unbottle-hosted repository: offer active workspace members granted access to it.
+		rows, err := s.DB.QueryContext(r.Context(), `SELECT u.id, u.login, u.name, u.email
+			FROM repo_grants g
+			JOIN tenant_members m ON m.tenant_id=g.tenant_id AND m.user_id=g.user_id AND m.status='active'
+			JOIN users u ON u.id=g.user_id AND u.status='active'
+			WHERE g.repo_id=? AND g.tenant_id=? AND g.source='local' AND g.perm>=?
+			ORDER BY lower(u.name), u.id`, repo.ID, repo.TenantID, int(permRead))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		out := []gh.Candidate{}
+		for rows.Next() {
+			var u auth.User
+			if err := rows.Scan(&u.ID, &u.Login, &u.Name, &u.Email); err != nil {
+				return err
+			}
+			handle := displayHandle(u)
+			if handle == "" || strings.EqualFold(handle, p.Author) || (p.AuthorID > 0 && u.ID == p.AuthorID) {
+				continue
+			}
+			out = append(out, gh.Candidate{Login: handle, Name: u.Name})
+		}
+		return ok(w, map[string]any{"people": out, "labels": []gh.Label{}})
+	}
 	c := s.ghc(r.Context(), repo)
-	if c == nil || repo.GitHubOwner == "" {
+	if c == nil {
 		return ok(w, map[string]any{"people": []any{}, "labels": []any{}})
 	}
 	people, labels, err := c.Candidates(r.Context(), repo.GitHubOwner, repo.GitHubRepo)

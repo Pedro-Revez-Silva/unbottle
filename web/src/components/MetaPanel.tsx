@@ -6,12 +6,11 @@ import { api, type Candidate, type Label, type PR } from "../lib/api";
 export function MetaPanel({ pr, canEdit }: { pr: PR; canEdit: boolean }) {
   const qc = useQueryClient();
   const m = pr.meta;
-  const cands = useQuery({ queryKey: ["candidates", pr.id], queryFn: () => api.candidates(pr.id), enabled: canEdit && pr.githubNumber > 0, staleTime: 5 * 60_000 });
+  const cands = useQuery({ queryKey: ["candidates", pr.id], queryFn: () => api.candidates(pr.id), enabled: canEdit, staleTime: 5 * 60_000 });
   const update = useMutation({
     mutationFn: (body: Parameters<typeof api.updateMeta>[1]) => api.updateMeta(pr.id, body),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["pr", pr.id] }),
   });
-  if (!pr.githubNumber) return null;
   const org = cands.data?.org;
   const requested = [...m.reviewers, ...m.teamReviewers.map((t) => `${org ?? ""}/${t}`)];
 

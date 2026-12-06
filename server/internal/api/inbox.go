@@ -31,18 +31,19 @@ type Inbox struct {
 }
 
 func (s *Server) inbox(w http.ResponseWriter, r *http.Request) error {
-	// GitHub logins match requested reviewers and assignees (GitHub metadata); authorship
-	// and review state use the stable local user ID.
-	me := strings.ToLower(s.user(r))
-	if id, ok := auth.FromContext(r.Context()); !ok || id.User.GitHubID == 0 {
-		me = ""
+	// GitHub-backed PR metadata names GitHub logins, so only match those when the caller has
+	// a linked GitHub account. Native Unbottle-hosted PRs match the caller's local handle.
+	localMe := strings.ToLower(s.user(r))
+	ghMe := ""
+	if id, ok := auth.FromContext(r.Context()); ok && id.User.GitHubID != 0 {
+		ghMe = localMe
 	}
 	uid := userIDOf(r.Context())
 	readable, err := s.readableRepoIDs(r.Context())
 	if err != nil {
 		return err
 	}
-	rows, err := s.DB.QueryContext(r.Context(), `SELECT `+prCols+`, p.repo_id,
+	rows, err := s.DB.QueryContext(r.Context(), `SELECT `+prCols+`, p.repo_id, r.github_owner,
 		(SELECT COUNT(*) FROM comments c WHERE c.pr_id=p.id AND (c.pending=0 OR c.author_id=?)),
 		(SELECT COUNT(*) FROM media m WHERE m.pr_id=p.id),
 		(SELECT COUNT(*) FROM comments c WHERE c.pr_id=p.id AND c.parent_id=0 AND c.resolved=0 AND c.pending=0 AND c.file_path<>''),
@@ -56,16 +57,17 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) error {
 	for rows.Next() {
 		var it InboxItem
 		var repoID int64
-		var meta, lastSeen string
+		var ghOwner, meta, lastSeen string
 		st := &PRStats{}
 		if err := rows.Scan(&it.ID, &it.Repo, &it.Title, &it.Body, &it.Author, &it.BaseRef, &it.HeadRef, &it.BaseSHA, &it.HeadSHA, &it.MergeBase, &it.State, &it.Draft,
-			&it.GitHubNumber, &it.GitHubURL, &it.CreatedAt, &it.UpdatedAt, &meta, &it.AuthorID, &it.TextRevision, &repoID, &st.Comments, &st.Media, &it.Open, &lastSeen); err != nil {
+			&it.GitHubNumber, &it.GitHubURL, &it.CreatedAt, &it.UpdatedAt, &meta, &it.AuthorID, &it.TextRevision, &repoID, &ghOwner, &st.Comments, &st.Media, &it.Open, &lastSeen); err != nil {
 			rows.Close()
 			return err
 		}
 		if !readable[repoID] {
 			continue
 		}
+		it.GitHubLinked = ghOwner != ""
 		it.Meta = parseMeta(meta)
 		it.Stats = st
 		it.Body = ""
@@ -116,6 +118,10 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) error {
 		}
 		it.Updated = it.LastReviewed != "" && it.LastReviewed != it.HeadSHA
 		mine := uid != 0 && it.AuthorID == uid
+		me := localMe
+		if it.GitHubLinked {
+			me = ghMe
+		}
 		requested := me != "" && containsFold(it.Meta.Reviewers, me)
 		assigned := me != "" && containsFold(it.Meta.Assignees, me)
 		placed := false
@@ -155,7 +161,7 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) error {
 
 func waitingOn(it *InboxItem) (string, string) {
 	switch {
-	case it.GitHubNumber == 0:
+	case it.GitHubLinked && it.GitHubNumber == 0:
 		return "me", "Not opened on GitHub yet"
 	case it.Draft:
 		return "me", "Draft"

@@ -15,6 +15,8 @@ export type Repo = {
   visibility?: Visibility;
   visibilityInEffect?: Visibility;
   view?: RepoView;
+  importState?: "importing" | "error";
+  importError?: string;
 };
 
 export type Visibility = "private" | "workspace" | "public";
@@ -69,6 +71,7 @@ export type PR = {
   mergeBase: string;
   state: string;
   draft: boolean;
+  githubLinked?: boolean;
   githubNumber: number;
   githubUrl: string;
   createdAt: string;

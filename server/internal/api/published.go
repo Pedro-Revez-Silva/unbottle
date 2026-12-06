@@ -1019,8 +1019,10 @@ type publishedRepoSummary struct {
 
 type repoListItem struct {
 	Repo
-	View     repoView `json:"view"`
-	InEffect string   `json:"visibilityInEffect"`
+	View        repoView `json:"view"`
+	InEffect    string   `json:"visibilityInEffect"`
+	ImportState string   `json:"importState,omitempty"`
+	ImportError string   `json:"importError,omitempty"`
 }
 
 func (s *Server) visibilityInEffect(repo Repo) string {

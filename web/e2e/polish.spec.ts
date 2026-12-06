@@ -345,14 +345,24 @@ test("without GitHub linking the inbox, panel and new-PR page offer only working
     expect(((await (await page.request.get(`${url}/api/prs/${prId}`)).json()) as { permission: string }).permission).toBe("admin");
     await expect(page.getByRole("navigation", { name: "Walkthrough" }).getByRole("button", { name: "Edit", exact: true })).toBeVisible();
     // Hosted PRs merge in Unbottle (phase 2), never through GitHub.
+    await expect(page.getByRole("button", { name: "Open on GitHub" })).toHaveCount(0);
     await page.locator(".review-bar").getByRole("button", { name: /^Merge/ }).click();
     await expect(page.getByRole("dialog", { name: "Merge into main" })).toContainText("Merges exactly");
     await page.keyboard.press("Escape");
+    // Native PRs expose Reviewers/Assignees/Labels/Draft metadata in the Details panel.
+    await page.getByRole("tab", { name: "Details" }).click();
+    await expect(page.locator(".meta-panel")).toContainText("Reviewers");
+    await expect(page.locator(".meta-panel").getByRole("button", { name: "Convert to draft" })).toBeVisible();
     const overview = page.getByRole("region", { name: "Overview" });
     await overview.getByRole("button", { name: "Edit title and description" }).click();
     await overview.getByRole("textbox", { name: "Title" }).fill("Add a subtitle to the notes page");
     await overview.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Add a subtitle to the notes page", exact: true })).toBeVisible();
+    // Native PR shows accurate non-GitHub waiting reason in Inbox.
+    await page.getByRole("link", { name: "Inbox", exact: true }).click();
+    const mineRow = page.locator(".pr-list li").filter({ hasText: "Add a subtitle to the notes page" });
+    await expect(mineRow).toContainText("No reviewers requested");
+    await expect(mineRow).not.toContainText("Not opened on GitHub yet");
     expect(errors).toEqual([]);
     succeeded = true;
   } finally {
@@ -1143,4 +1153,39 @@ test("on a conflict, a blank title can't be sent with Replace it with mine any m
   await expect(card.locator(".md")).toHaveText("The author's draft.");
   expect(saves).toHaveLength(2);
   expect(await app.api(page, "GET", `/api/prs/${pr.id}`)).toMatchObject({ title: "A clearer greeting", body: "The author's draft.", textRevision: 3 });
+});
+
+test("inbox filters sync to the URL and updated PRs link straight to changes since last review", async ({ app, page, browser }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  const reviewer = await (await browser.newContext()).newPage();
+  await app.signIn(reviewer, "reviewer");
+  const headBefore = ((await app.api(reviewer, "GET", `/api/prs/${pr.id}`)) as { headSha: string }).headSha;
+  await app.api(reviewer, "POST", `/api/prs/${pr.id}/reviews`, { event: "APPROVE", expectedHeadSha: headBefore });
+
+  // Push a new commit to the branch and refresh so the PR enters "Updated since your review".
+  const source = app.git("rev-parse", "--show-toplevel");
+  writeFileSync(resolve(source, "followup.txt"), "follow-up change\n");
+  app.git("add", "followup.txt");
+  app.git("-c", "commit.gpgsign=false", "commit", "-qm", "Follow-up");
+  await app.api(reviewer, "POST", `/api/prs/${pr.id}/refresh`);
+
+  await reviewer.goto(app.url);
+  const updatedSection = reviewer.locator(".inbox-group").filter({ hasText: "Updated since your review" });
+  await expect(updatedSection).toContainText("A clearer greeting");
+  const sinceLink = updatedSection.getByRole("link", { name: "Review new changes" });
+  await expect(sinceLink).toBeVisible();
+
+  // Text filter syncs to URL and filters Inbox rows.
+  const search = reviewer.getByRole("searchbox", { name: "Filter pull requests" });
+  await search.fill("nomatch-xyz");
+  await expect(reviewer).toHaveURL(/q=nomatch-xyz/);
+  await expect(reviewer.getByText("No matching pull requests")).toBeVisible();
+  await search.fill("clearer");
+  await expect(updatedSection).toContainText("A clearer greeting");
+
+  // Clicking "Review new changes" opens the PR directly in ?since=<headBefore> compare mode.
+  await sinceLink.click();
+  await expect(reviewer).toHaveURL(new RegExp(`/prs/${pr.id}\\?since=${headBefore}`));
+  await expect(reviewer.locator(".since-banner")).toContainText(`Showing changes since ${headBefore.slice(0, 7)}`);
 });
