@@ -104,7 +104,7 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .app-bar.compact .app-nav a { padding: 4px 10px; }
 .app-bar.compact .pr-title-row { flex: 1 1 auto; }
 .app-bar.compact > *, .app-bar.compact .pr-title-row > * { flex-shrink: 0; }
-.app-bar.compact .pr-title-row, .app-bar.compact .pr-title-row h1, .app-bar.compact .crumbs { flex-shrink: 1; min-width: 0; }
+.app-bar.compact .pr-title-row, .app-bar.compact .pr-title-row h1, .app-bar.compact .pr-crumbs { flex-shrink: 1; min-width: 0; }
 .pr-details-heading { display: none; }
 .pr-labels { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; max-height: 20px; overflow: hidden; container-type: inline-size; }
 .pr-labels .label-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
@@ -175,11 +175,11 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .pr-header { padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--bg2); display: flex; flex-direction: column; gap: 6px; }
 .pr-title-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .pr-title-row h1 { font-size: 18px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.crumbs ol { display: flex; align-items: center; gap: 6px; list-style: none; margin: 0; padding: 0; }
-.crumbs li { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.crumbs li::after { content: "/" / ""; color: var(--muted); }
-.crumbs a { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 24ch; }
-.crumbs a:hover, .crumbs a:focus-visible { color: var(--fg); }
+.pr-crumbs ol { display: flex; align-items: center; gap: 6px; list-style: none; margin: 0; padding: 0; }
+.pr-crumbs li { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pr-crumbs li::after { content: "/" / ""; color: var(--muted); }
+.pr-crumbs a { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 24ch; }
+.pr-crumbs a:hover, .pr-crumbs a:focus-visible { color: var(--fg); }
 .pr-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
 .pr-meta code { overflow-wrap: anywhere; }
 .pr-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
@@ -588,8 +588,17 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   .diff-toggles { gap: 8px; }
   .thread, .composer, .annotations { margin-left: 12px; }
   .form-grid { grid-template-columns: 1fr; gap: 6px; }
-  .app-bar.compact { flex-wrap: wrap; height: auto; min-height: 40px; padding: 4px 12px; row-gap: 4px; }
+  .app-bar.compact { display: grid; grid-template-columns: auto auto minmax(0, max-content) auto 1fr auto auto auto; grid-template-areas: "brand nav crumb state . details help account" "title title title title title title title title"; height: auto; min-height: 40px; padding: 4px 12px; row-gap: 4px; }
   .app-bar.compact .pr-title-row { display: contents; }
+  .app-bar.compact .brand { grid-area: brand; }
+  .app-bar.compact .app-nav { grid-area: nav; }
+  .app-bar.compact .pr-crumbs { grid-area: crumb; }
+  .app-bar.compact .state { grid-area: state; justify-self: start; }
+  .app-bar.compact .details-toggle { grid-area: details; }
+  .app-bar.compact .help-toggle { grid-area: help; }
+  .app-bar.compact .account { grid-area: account; }
+  .app-bar.compact h1 { grid-area: title; }
+  .app-bar.compact .spacer { display: none; }
   .app-bar.compact .account { position: static; }
   .app-bar.compact .account-menu { top: 100%; right: 8px; }
   /* The title gets its own line instead of shrinking to nothing beside the chips. */
@@ -604,7 +613,7 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   .pr-meta > .muted { display: none; }
   .diff-stats .lines { display: none; }
   .app-nav a:not(.button) { padding: 6px; }
-  .app-bar.compact { gap: 6px; }
+  .app-bar.compact { gap: 6px; grid-template-columns: auto minmax(0, max-content) auto 1fr auto auto auto; grid-template-areas: "nav crumb state . details help account" "title title title title title title title"; }
   .app-bar.compact .nav-settings, .app-bar.compact .brand { display: none; }
   /* Walkthrough, file count and Panel share the first toolbar row; the view toggles get the next. */
   .diff-toolbar .side-toggle { order: 2; }
@@ -646,7 +655,7 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   .details-toggle { display: inline-block; }
   .app-bar.compact .pr-labels { display: none; }
   .pr-header.details-open .pr-details-heading { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-  .pr-details-heading p { margin: 0; font-size: 16px; line-height: 1.4; font-weight: 600; max-height: max(4.2em, 25vh); overflow-y: auto; overflow-wrap: anywhere; }
+  .pr-details-heading p { margin: 0; font-size: 16px; line-height: 1.4; font-weight: 600; overflow-wrap: anywhere; }
   .pr-details-heading .pr-labels { flex-wrap: nowrap; max-height: none; overflow-x: auto; scrollbar-width: thin; }
   .pr-details-heading .label-chip { flex-shrink: 0; }
   .pr-header:not(.details-open) .pr-who,
@@ -666,11 +675,16 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
 }
 /* Landscape: the title shares the first row instead of taking up to three lines. */
 @media (max-height: 560px) and (min-width: 561px) {
-  .app-bar.compact { flex-wrap: nowrap; }
+  .app-bar.compact { display: flex; flex-wrap: nowrap; }
   .app-bar.compact .pr-title-row { display: flex; }
+  .app-bar.compact .spacer { display: block; }
+  .app-bar.compact .pr-crumbs { min-width: 4.5em; }
   .pr-title-row { flex-wrap: nowrap; }
   .pr-title-row h1 { order: 0; flex: 1 1 auto; font-size: 15px; display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
   .review-bar { margin-top: 2px; }
+}
+@media (max-height: 560px) and (min-width: 561px) and (max-width: 700px) {
+  .app-bar.compact .nav-settings { display: none; }
 }
 /* Compact titles show at most two lines (one in landscape); Details shows the whole title. */
 @media (max-width: 860px), (max-height: 560px) {
@@ -718,7 +732,7 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   button.small, .button.small, button.ghost { min-height: 32px; }
   select { min-height: 32px; }
   .hunk-row select { min-height: 0; height: 24px; }
-  .brand, .crumbs a, .pr-meta > a, .home-side a, .account-menu a, .account-menu .link { min-height: 32px; display: inline-flex; align-items: center; }
+  .brand, .pr-crumbs a, .pr-meta > a, .home-side a, .account-menu a, .account-menu .link { min-height: 32px; display: inline-flex; align-items: center; }
   .brand { min-width: 32px; justify-content: center; }
   .comment-head a, .check-row a { min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; }
   input:not([type="checkbox"]):not([type="radio"]):not([type="file"]) { min-height: 32px; }

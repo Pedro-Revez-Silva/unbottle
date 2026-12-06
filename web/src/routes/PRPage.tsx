@@ -378,7 +378,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
         compact
         context={
           <div className="pr-title-row">
-            <nav className="crumbs" aria-label="Breadcrumbs">
+            <nav className="pr-crumbs" aria-label="Breadcrumbs">
               <ol>
                 <li>
                   <Link to="/repos/$name" params={{ name: p.repo }} title={`Repository ${p.repo}`}>
@@ -396,7 +396,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
         <button className="link small details-toggle" aria-expanded={details} onClick={() => setDetails(!details)} title="Full title, branches, compare and refresh">
           {details ? "Fewer details" : "Details"}
         </button>
-        <button className="ghost small" onClick={() => setHelp(true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
+        <button className="ghost small help-toggle" onClick={() => setHelp(true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
           ?
         </button>
       </AppBar>

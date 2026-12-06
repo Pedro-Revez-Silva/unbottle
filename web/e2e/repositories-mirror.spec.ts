@@ -60,6 +60,7 @@ test("GitHub mirror: directory, keyboard folder navigation, read-only branches a
   await expect(page.getByRole("region", { name: "Contents of cmd/tool/main.go" })).toContainText("idempotencyKey");
   const crumbs = page.getByRole("navigation", { name: "Location" });
   await expect(crumbs.locator("[aria-current]")).toHaveText("main.go");
+  expect(await crumbs.locator("li").evaluateAll((items) => items.map((li) => getComputedStyle(li, "::after").content))).toEqual(["none", "none", "none", "none"]);
   await crumbs.getByRole("link", { name: "cmd" }).click();
   await expect(page.getByRole("list", { name: "Contents of cmd" })).toBeVisible();
   await shot(page, "desktop-folder");

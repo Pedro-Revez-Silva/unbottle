@@ -160,9 +160,17 @@ test("labels never squeeze out the repository link or the title, and the account
   const title = page.getByRole("heading", { name: pr.title, level: 1 });
   const readable = (e: Element) => e.clientWidth > 0 && e.scrollWidth <= e.clientWidth;
   const account = page.getByRole("button", { name: /^Account/ });
+  const crumbStyle = () => repo.evaluate((e) => [e, e.closest("nav")!, e.closest("li")!].map((n) => { const c = getComputedStyle(n); return [c.display, c.flexWrap, c.fontFamily, c.maxWidth].join(" "); }));
+  const reviewCrumbStyle = await crumbStyle();
+  await repo.tap();
+  await expect(page.getByRole("heading", { name: "project", level: 1 })).toBeVisible();
+  await page.goBack();
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  expect(await crumbStyle()).toEqual(reviewCrumbStyle);
   for (const [width, height] of [[320, 568], [360, 640], [402, 681], [756, 352], [861, 900], [1024, 900], [1180, 820], [1440, 900]] as const) {
     await page.setViewportSize({ width, height });
     expect(await repo.evaluate(readable), `repository link at ${width}x${height}`).toBe(true);
+    await repo.click({ trial: true, timeout: 2000 });
     expect(await title.evaluate(readable), `title at ${width}x${height}`).toBe(true);
     await account.click();
     await expect(page.getByRole("link", { name: "Settings & API tokens" })).toBeVisible();
@@ -170,6 +178,10 @@ test("labels never squeeze out the repository link or the title, and the account
     await page.keyboard.press("Escape");
     await expect(account).toBeFocused();
     await expectNoZoomOut(page, width);
+  }
+  for (const [width, height] of [[561, 350], [600, 350]] as const) {
+    await page.setViewportSize({ width, height });
+    await repo.click({ trial: true, timeout: 2000 });
   }
 
   await page.setViewportSize({ width: 402, height: 681 });
