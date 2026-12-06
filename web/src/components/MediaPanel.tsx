@@ -17,6 +17,7 @@ type Props = {
   storage: boolean;
   currentCode: () => CodeOnScreen | undefined;
   codeOnScreen: boolean;
+  onLinkingCode?: (active: boolean) => void;
   canPlace: boolean;
 };
 
@@ -24,12 +25,17 @@ type Upload = { id: number; name: string; file: Blob; progress: number; error?: 
 
 type SectionChange = { media: Media; sectionId: number } | { media: Media; remove: SectionPlacement };
 
-export function MediaPanel({ prId, media, sections, onFocus, storage, currentCode, codeOnScreen, canPlace }: Props) {
+export function MediaPanel({ prId, media, sections, onFocus, storage, currentCode, codeOnScreen, onLinkingCode, canPlace }: Props) {
   const qc = useQueryClient();
   // The media shown; null (or an item not listed yet) falls back to the first one.
   const [selected, setSelected] = useState<number | null>(null);
   const [follow, setFollow] = useState(true);
   const [mode, setMode] = useState<"view" | "chapters" | "diagram" | "new-diagram" | "new-compare">("view");
+  const linkingCode = mode === "chapters" || mode === "diagram" || mode === "new-diagram";
+  useEffect(() => {
+    onLinkingCode?.(linkingCode);
+    return () => onLinkingCode?.(false);
+  }, [linkingCode, onLinkingCode]);
   const [openGroups, setOpenGroups] = useState<Set<string>>(new Set());
   const [seekTo, setSeekTo] = useState<{ sec: number; nonce: number } | null>(null);
   const [uploads, setUploads] = useState<Upload[]>([]);

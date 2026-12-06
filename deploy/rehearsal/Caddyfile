@@ -9,6 +9,7 @@
 
 https://{$SITE_HOST}:{$PROXY_PORT} {
 	tls /certs/site.crt /certs/site.key
+	encode zstd gzip
 	reverse_proxy unbottle:7420 {
 		flush_interval -1
 	}

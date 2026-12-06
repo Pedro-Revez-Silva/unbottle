@@ -1124,6 +1124,12 @@ test("an author places a processed video in the Overview, reviewers play it inli
   const captionsShown = { mode: "showing", loaded: true, cue: "Hello from the captions" };
   await withCaptions(page);
   await page.getByRole("button", { name: "Hide panel" }).click();
+  const prePlayRequests: string[] = [];
+  const watchPrePlay = (req: import("@playwright/test").Request) => {
+    const p = new URL(req.url()).pathname;
+    if (p === `/media/${tour.id}/file` || p === `/media/${tour.id}/captions.vtt`) prePlayRequests.push(p);
+  };
+  page.on("request", watchPrePlay);
   await page.reload();
   await expect(inline).toBeVisible();
   await expect(inline).toHaveAttribute("preload", "none");
@@ -1131,6 +1137,8 @@ test("an author places a processed video in the Overview, reviewers play it inli
   await expect(inline).toHaveAttribute("playsinline", "");
   await expect(page.locator(".diff-pane .line.add").first()).toBeInViewport();
   await page.waitForTimeout(500);
+  expect(prePlayRequests, "neither video bytes nor captions are requested before play while the panel is hidden").toEqual([]);
+  page.off("request", watchPrePlay);
   expect(await paused(inline)).toBe(true);
   expect(await nothingLoaded(inline)).toBe(true);
   await expect(figure.locator("track")).toHaveCount(0);

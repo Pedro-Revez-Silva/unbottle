@@ -28,7 +28,7 @@ export function VideoPlayer({
   const [loadedDur, setLoadedDur] = useState(0);
   const [failed, setFailed] = useState(false);
   const lastChapter = useRef(-1);
-  const [playRequested, setPlayRequested] = useState(!inline);
+  const [playRequested, setPlayRequested] = useState(false);
   const chapters = media.chapters;
 
   const active = chapters.reduce((acc, c, i) => (t + 0.05 >= c.startSec ? i : acc), -1);
@@ -43,6 +43,7 @@ export function VideoPlayer({
 
   useEffect(() => {
     if (seekTo && ref.current) {
+      setPlayRequested(true);
       ref.current.currentTime = seekTo.sec;
       ref.current.play().catch(() => {});
     }
@@ -50,6 +51,7 @@ export function VideoPlayer({
 
   const seek = (c: Chapter, i: number) => {
     if (!ref.current) return;
+    setPlayRequested(true);
     ref.current.currentTime = c.startSec;
     lastChapter.current = i;
     onFocus({ sectionKey: c.sectionKey, filePath: c.filePath, line: c.line });
@@ -65,7 +67,7 @@ export function VideoPlayer({
         src={media.url}
         poster={media.posterUrl}
         controls
-        preload={inline ? "none" : "metadata"}
+        preload="none"
         playsInline={inline}
         onPlay={(e) => {
           pauseOtherVideos(e.currentTarget);

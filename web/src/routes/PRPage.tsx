@@ -92,6 +92,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const description = useDescriptionDraft(id);
   const [readingOverview, setReadingOverview] = useState(true);
   const [codeOnScreen, setCodeOnScreen] = useState(false);
+  const [linkingCode, setLinkingCode] = useState(false);
   // Viewed writes not yet confirmed, newest per hunk. Confirmed writes land in the walkthrough cache.
   const [pendingViewed, setPendingViewed] = useState<Map<string, { seq: number; v: boolean }>>(() => new Map());
   const [viewedError, setViewedError] = useState<string | null>(null);
@@ -709,7 +710,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             }}
             diffKey={diffKey}
             onReadingLead={setReadingOverview}
-            onCodeOnScreen={setCodeOnScreen}
+            onCodeOnScreen={sideOpen && tab === "media" && linkingCode ? setCodeOnScreen : undefined}
             onVisibleHunks={handleVisibleHunks}
             toolbarStart={outlineToggle}
             toolbarEnd={sideToggle}
@@ -781,12 +782,12 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             </button>
           </div>
           <div role="tabpanel" id="side-panel" aria-labelledby={tab ? `side-tab-${tab}` : undefined} className="side-panel">
-          {!tab && (
+          {sideOpen && !tab && (
             <div className="loading" aria-busy="true">
               <span className="spinner" aria-label="Loading" />
             </div>
           )}
-          {tab === "media" && (
+          {sideOpen && tab === "media" && (
             <MediaPanel
               prId={id}
               media={mediaItems ?? []}
@@ -795,16 +796,17 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
               onFocus={(f) => setFocus({ ...f })}
               currentCode={currentCode}
               codeOnScreen={codeOnScreen}
+              onLinkingCode={setLinkingCode}
               canPlace={canWrite}
             />
           )}
-          {tab === "details" && (
+          {sideOpen && tab === "details" && (
             <>
               <MetaPanel pr={p} canEdit={canWrite} />
-              <Commits pr={p} />
+              <Commits pr={p} manifest={manifest.data} />
             </>
           )}
-          {tab === "conversation" && (
+          {sideOpen && tab === "conversation" && (
             <Conversation
               id={id}
               comments={comments.data ?? []}
@@ -906,12 +908,13 @@ function ProposalBanner({
   );
 }
 
-function Commits({ pr: p }: { pr: PR }) {
+function Commits({ pr: p, manifest }: { pr: PR; manifest?: DiffManifest }) {
+  const stats = p.stats ?? (manifest ? { files: manifest.files.length, adds: manifest.adds, dels: manifest.dels } : undefined);
   return (
     <div className="commits-panel">
-      {p.stats && (
+      {stats && (
         <p className="muted small">
-          {p.stats.files} files · <span className="add">+{p.stats.adds}</span> <span className="del">−{p.stats.dels}</span>
+          {stats.files} files · <span className="add">+{stats.adds}</span> <span className="del">−{stats.dels}</span>
         </p>
       )}
       <strong>Commits ({p.commits?.length ?? 0})</strong>

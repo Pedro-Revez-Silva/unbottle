@@ -321,7 +321,9 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request) error {
 		if m, err := s.mirror(repo); err == nil {
 			p.Commits, _ = m.Log(r.Context(), p.MergeBase, p.HeadSHA)
 		}
-		if d, err := s.diffFor(r.Context(), repo, p.MergeBase, p.HeadSHA); err == nil {
+		// Never block PR details on a cold diff parse: include stats when cached, and let
+		// the page's parallel /diff read supply them otherwise.
+		if d, ok := s.Cache.Peek(repoCacheKey(repo)+":"+p.MergeBase, p.HeadSHA); ok {
 			p.Stats = &PRStats{Files: len(d.Files), Adds: d.Adds, Dels: d.Dels}
 		}
 	}

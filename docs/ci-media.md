@@ -166,9 +166,10 @@ image. It fetches no video data until it is played, and its caption track is add
 playback is first requested, including captions that become ready later. The browser then
 shows them as its caption preferences allow, and the player's own menu can turn them on or
 off. Its transcript stays in the media panel. Playing it pauses any other video on the page,
-such as the same video in the media panel, which is drawn there too when it is the panel's
-selected or first item, as a placed comparison or diagram is; that player, even with the
-panel hidden, loads the video's metadata and captions as it did before.
+such as the same video in the media panel, which is drawn there too when the panel is open and
+it is the panel's selected or first item, as a placed comparison or diagram is; while the panel
+is hidden its player is not mounted, and when open it also defers video data and captions until
+playback is requested.
 
 Each chapter is a button that moves the video to its start and plays it; a chapter never moves
 the diff by itself. Under the player, the chapter being played offers a link only where its

@@ -371,13 +371,19 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   });
   virtualizer.current = v;
 
+  const lastSectionIndex = useMemo(() => {
+    for (let i = rows.length - 1; i >= 0; i--) if (rows[i].t === "section") return i;
+    return -1;
+  }, [rows]);
+  const placedMeasurements = v.measurementsCache;
+  const lastRowEnd = placedMeasurements.length ? placedMeasurements[placedMeasurements.length - 1].end : 0;
+  const lastSectionStart = lastSectionIndex >= 0 && lastSectionIndex < placedMeasurements.length ? placedMeasurements[lastSectionIndex].start : 0;
+  const scrollRectHeight = v.scrollRect?.height ?? 0;
   useLayoutEffect(() => {
-    const lastSection = rows.map((r) => r.t).lastIndexOf("section");
-    const placed = v.measurementsCache;
-    const lastSectionHeight = lastSection >= 0 && placed.length ? placed[placed.length - 1].end - placed[lastSection].start : 0;
-    const room = lastSectionHeight ? Math.max(0, Math.round((v.scrollRect?.height ?? 0) - lastSectionHeight)) : 0;
+    const lastSectionHeight = lastSectionIndex >= 0 && lastRowEnd > lastSectionStart ? lastRowEnd - lastSectionStart : 0;
+    const room = lastSectionHeight ? Math.max(0, Math.round(scrollRectHeight - lastSectionHeight)) : 0;
     if (room !== roomAfterLastSection) setRoomAfterLastSection(room);
-  });
+  }, [lastSectionIndex, lastRowEnd, lastSectionStart, scrollRectHeight, roomAfterLastSection]);
 
   // Wrapped lines have measured heights; drop them when going back to fixed-height lines,
   // and re-place every row when the line height changes with the pointer.
@@ -666,8 +672,9 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   });
   const reportCodeOnScreen = useEvent(() => p.onCodeOnScreen?.(!!codeOnScreen()));
   useEffect(() => {
+    if (!p.onCodeOnScreen) return;
     reportCodeOnScreen();
-  });
+  }, [p.onCodeOnScreen, firstIndex, lastIndex, offset, rows, leadHeight, reportCodeOnScreen]);
 
   // Stable handlers for the memoized rows; they read the latest state when called.
   const onViewed = useEvent((ids: string[], val: boolean) => p.onViewed(ids, val));
