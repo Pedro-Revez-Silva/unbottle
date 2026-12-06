@@ -97,8 +97,7 @@ function PlacedVideo({ media, shown, onGo }: PlacedProps) {
       media={media}
       follow={false}
       onFocus={() => {}}
-      preload="none"
-      transcript={false}
+      inline
       chapterLink={(i) => <StepLinkLine link={chapterLink(media, i, shown())} onGo={onGo} />}
     />
   );

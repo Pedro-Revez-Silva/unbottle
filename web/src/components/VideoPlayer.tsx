@@ -12,16 +12,14 @@ export function VideoPlayer({
   follow,
   onFocus,
   seekTo,
-  preload = "metadata",
-  transcript = true,
+  inline = false,
   chapterLink,
 }: {
   media: Media;
   follow: boolean;
   onFocus: (f: Focus) => void;
   seekTo?: { sec: number; nonce: number } | null;
-  preload?: "metadata" | "none";
-  transcript?: boolean;
+  inline?: boolean;
   chapterLink?: (chapter: number) => ReactNode;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
@@ -30,8 +28,7 @@ export function VideoPlayer({
   const [loadedDur, setLoadedDur] = useState(0);
   const [failed, setFailed] = useState(false);
   const lastChapter = useRef(-1);
-  const captionsUntilPlayed = preload === "none";
-  const captionsShown = useRef(!captionsUntilPlayed);
+  const [playRequested, setPlayRequested] = useState(!inline);
   const chapters = media.chapters;
 
   const active = chapters.reduce((acc, c, i) => (t + 0.05 >= c.startSec ? i : acc), -1);
@@ -68,11 +65,11 @@ export function VideoPlayer({
         src={media.url}
         poster={media.posterUrl}
         controls
-        preload={preload}
+        preload={inline ? "none" : "metadata"}
+        playsInline={inline}
         onPlay={(e) => {
           pauseOtherVideos(e.currentTarget);
-          if (!captionsShown.current) showCaptions(e.currentTarget);
-          captionsShown.current = true;
+          setPlayRequested(true);
         }}
         onTimeUpdate={(e) => setT(e.currentTarget.currentTime)}
         onLoadedMetadata={(e) => {
@@ -81,7 +78,7 @@ export function VideoPlayer({
         }}
         onError={() => setFailed(true)}
       >
-        {media.captionsUrl && <track kind="captions" src={media.captionsUrl} srcLang="en" label="Transcript" default={!captionsUntilPlayed} />}
+        {playRequested && media.captionsUrl && <track kind="captions" src={media.captionsUrl} srcLang="en" label="Transcript" default />}
       </video>
       {failed && (
         <div className="media-problem" role="alert">
@@ -134,7 +131,7 @@ export function VideoPlayer({
         </ol>
       )}
       {active >= 0 && chapterLink?.(active)}
-      {transcript && media.transcript === "ready" && (
+      {!inline && media.transcript === "ready" && (
         <Transcript
           mediaId={media.id}
           t={t}
@@ -145,18 +142,14 @@ export function VideoPlayer({
           }}
         />
       )}
-      {transcript && media.transcript === "processing" && <p className="muted small">Transcribing…</p>}
-      {transcript && media.transcript === "failed" && <p className="warn small" title={media.transcriptError}>Transcription failed.</p>}
+      {!inline && media.transcript === "processing" && <p className="muted small">Transcribing…</p>}
+      {!inline && media.transcript === "failed" && <p className="warn small" title={media.transcriptError}>Transcription failed.</p>}
     </div>
   );
 }
 
 function pauseOtherVideos(playing: HTMLVideoElement) {
   for (const other of document.querySelectorAll("video")) if (other !== playing) other.pause();
-}
-
-function showCaptions(video: HTMLVideoElement) {
-  for (const track of video.textTracks) if (track.kind === "captions" && track.mode === "disabled") track.mode = "showing";
 }
 
 // Transcript lines follow playback; clicking one seeks the video there.

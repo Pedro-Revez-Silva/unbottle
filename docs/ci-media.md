@@ -110,11 +110,12 @@ or if processing failed, placement answers `422` ("a video can be placed in the 
 it has finished processing"). Images and HTML reports still get `422`. A placed video shares the row with placed comparisons and diagrams in placement order,
 and the phone fold names it ("1 comparison, 1 video").
 
-Reviewers play it inline with the browser's own video controls; it never plays by itself.
-Its player is drawn only once it scrolls near the screen (or, on a phone, once the fold is
-opened), when it fetches its poster image; it fetches no video data and no captions until it
-is played, and then shows its captions, which the player's own menu can turn off. Its
-transcript stays in the media panel. Playing it pauses any other video on the page, such as
+Reviewers play it inline with the browser's own video controls, also on a phone, where it
+doesn't switch to full screen; it never plays by itself. Its player is drawn only once it
+scrolls near the screen (or, on a phone, once the fold is opened), when it fetches its poster
+image. It fetches no video data until it is played, and its caption track is added only once
+playback is first requested, including captions that become ready later; the player then
+shows them, and its own menu can turn them off. Its transcript stays in the media panel. Playing it pauses any other video on the page, such as
 the same video in the media panel, which is drawn there too when it is the panel's selected
 or first item, as a placed comparison or diagram is.
 
@@ -123,7 +124,8 @@ the diff by itself. Under the player, the chapter being played offers a link onl
 target can be established, by the same rules as a placed diagram's steps: a whole file opens if
 it is in the changes shown, while a section or a line is never a jump and the chapter says why,
 offering a line chapter's file instead when it is shown. A push that changes a file a chapter
-names (or, for a video without chapters, any file in the PR) shows the media's warning inline.
+names (or, for a video none of whose chapters names a file, any file in the PR) shows the
+media's warning inline.
 In the media panel, chapters and **Follow along in code** work as before.
 
 ## GitHub Actions
