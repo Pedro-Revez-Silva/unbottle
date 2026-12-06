@@ -647,9 +647,11 @@ test("large wheel steps inside one run of lines leave visible, uncovered code at
     const samples: { offset: number; blank: number }[] = [];
     const view = el.getBoundingClientRect();
     let last = el.scrollTop;
-    let frames = 0;
+    let still = 0;
     const frame = () => {
+      still++;
       if (el.scrollTop !== last) {
+        still = 0;
         last = el.scrollTop;
         const blank = [80, view.height / 2, view.height - 20].filter((y) => {
           const code = document.elementFromPoint(view.left + 130, view.top + y)?.closest(".line .code");
@@ -657,12 +659,15 @@ test("large wheel steps inside one run of lines leave visible, uncovered code at
         }).length;
         samples.push({ offset: last, blank });
       }
-      if (++frames < 55) requestAnimationFrame(frame);
-      else done(samples);
+      if (el.dataset.wheelDone && still >= 10) done(samples);
+      else requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
   }));
-  for (const delta of [1500, 1500, 1500, 1500, -1800, -1800, 1800, 1800, 1800, -1800, -1800, -1800]) await page.mouse.wheel(0, delta);
+  const deltas = [1500, 1500, 1500, 1500, -1800, -1800, 1800, 1800, 1800, -1800, -1800, -1800];
+  for (const delta of deltas) await page.mouse.wheel(0, delta);
+  await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBe(1000 + deltas.reduce((a, b) => a + b, 0));
+  await scroller.evaluate((el) => (el.dataset.wheelDone = "1"));
   const samples = await sampled;
   expect(samples.length).toBeGreaterThanOrEqual(8);
   expect(samples.filter((s) => s.blank > 0)).toEqual([]);
@@ -745,7 +750,13 @@ test.describe("a 300,000-line PR", () => {
           const box = el.getBoundingClientRect();
           const x = box.left + Math.min(box.width / 2, 20);
           const y = box.top + box.height / 2;
-          return box.width > 0 && box.height > 0 && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && document.elementFromPoint(x, y)?.closest(target) === el;
+          const inked = (color: string) => color !== "transparent" && !/^rgba\(.*,\s*0\)$/.test(color);
+          const readable = (part: Element) => {
+            const style = getComputedStyle(part);
+            return part.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && inked(style.color) && inked(style.webkitTextFillColor);
+          };
+          const texts = [el, ...el.querySelectorAll("*")].filter((part) => [...part.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()));
+          return box.width > 0 && box.height > 0 && texts.length > 0 && texts.every(readable) && document.elementFromPoint(x, y)?.closest(target) === el;
         };
         const opened = () => exposed(document.querySelector('nav[aria-label="Walkthrough"] .outline-list li:not(.outline-overview) .outline-section'), ".outline-section") &&
           [...document.querySelectorAll(".diff-scroll .line.add .code")].some((code) => code.textContent?.includes('"fixture-0-0"') && exposed(code, ".code"));
