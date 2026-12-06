@@ -827,9 +827,10 @@ changes a file a step names, the player moving to the last step when the diagram
 the phone fold loading no diagram code until opened, stepping by touch and keyboard, and
 removal keeping the comparison. A diagram that is the only media is drawn once, with the
 media panel saying it is in the Overview until asked to show it, and on a phone loads no
-diagram code while folded. `reading.spec.ts` checks where a placed diagram's section link,
-file link and a line step's file lead in a two-section PR, that stepping leaves the diff where
-it is, and that in a range with no changes the steps offer no button and say why.
+diagram code while folded, and placing the diagram a writer is editing keeps their editor and
+unsaved draft. `reading.spec.ts` checks where a placed diagram's file link and a line step's
+file lead in a two-section PR, that a section step offers no jump, that stepping leaves the
+diff where it is, and that in a range with no changes the steps offer no button and say why.
 `server/internal/api/diagram_placement_test.go` covers diagram placement rights, mixed
 ordering, edit, removal, deletion, the stale warning after a push, another PR's diagram
 staying in its own Overview, and one moved to another PR while the request runs; and

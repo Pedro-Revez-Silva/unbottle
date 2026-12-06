@@ -1078,3 +1078,21 @@ test("a placed diagram that is the only media is drawn once: the media panel say
   await phoneContext.close();
 });
 
+test("placing the diagram another writer is editing keeps their editor and unsaved draft", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  const first = (await app.api(page, "POST", `/api/prs/${pr.id}/diagrams`, { title: "First flow", steps: [{ title: "One", source: "flowchart LR\n  A --> B" }] })) as { id: number };
+  await app.api(page, "POST", `/api/prs/${pr.id}/diagrams`, { title: "Second flow", steps: [{ title: "Two", source: "flowchart LR\n  C --> D" }] });
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await openMedia(page);
+  const panel = page.locator(".media-panel");
+  await panel.getByRole("button", { name: "Edit", exact: true }).click();
+  const title = panel.getByRole("textbox", { name: "Diagram title" });
+  await expect(title).toHaveValue("First flow");
+  await title.fill("First flow, renamed but not saved");
+  await app.api(page, "PUT", `/api/media/${first.id}/placement`, { place: "overview" });
+  await expect(page.getByRole("region", { name: "Overview" }).getByRole("figure", { name: "First flow" })).toBeVisible();
+  await expect(title).toHaveValue("First flow, renamed but not saved");
+  await expect(panel.locator(".steps-list")).toContainText("One");
+  await expect(panel.locator(".steps-list")).not.toContainText("Two");
+});

@@ -203,7 +203,7 @@ test("a diagram step naming a section and file opens that section's part, while 
   await expect(bigStart(page)).toHaveClass(/\bfocus\b/);
 });
 
-test("a diagram placed in the Overview opens the section and file its steps name, and offers a step's line only as its file", async ({ app, page }) => {
+test("a diagram placed in the Overview opens the files its steps name, and offers neither a section nor a line as a jump", async ({ app, page }) => {
   await app.signIn(page);
   const pr = await twoSectionPR(app, page);
   await app.api(page, "POST", `/api/prs/${pr.id}/diagrams`, { title: "Notes", steps: [{ title: "Unlinked", source: "graph LR\n  A --> B" }] });
@@ -222,12 +222,10 @@ test("a diagram placed in the Overview opens the section and file its steps name
   const section = (title: string) => outline.locator("button.outline-section").filter({ hasText: title });
   const figure = page.getByRole("region", { name: "Overview" }).getByRole("figure", { name: "Big, end to start" });
 
-  await figure.getByRole("button", { name: "Go to section “Where Big ends”", exact: true }).click();
-  await expect(page.locator(`[id="section-${pr.ends}"]`)).toBeInViewport();
-  await expect(bigStart(page)).not.toBeInViewport();
-  await expect(section("Where Big ends")).toHaveAttribute("aria-current", "location");
+  await expect(figure.locator(".diagram-link")).toHaveText("Section links aren't followed here: Unbottle can't confirm the section is still the one this step was written for.");
+  await expect(figure.locator(".diagram-link").getByRole("button")).toHaveCount(0);
+  await expect(page.locator(`[id="section-${pr.ends}"]`)).not.toBeInViewport();
 
-  await page.locator(".diff-scroll").evaluate((el) => el.scrollTo(0, 0));
   await figure.getByRole("button", { name: "Step 2: Package seven" }).click();
   await figure.getByRole("button", { name: "Open pkg07.go", exact: true }).click();
   await expect(page.locator(".diff-scroll .file-row").filter({ hasText: "pkg07.go" })).toBeInViewport();
@@ -249,7 +247,7 @@ test("a diagram placed in the Overview opens the section and file its steps name
   await page.goto(`${app.url}/prs/${pr.id}?since=${head}`);
   await expect(page.getByText("No changes in this range.")).toBeVisible();
   await expect(figure.locator(".diagram-caption")).toHaveText("The end");
-  await expect(figure.locator(".diagram-link")).toHaveText("The section this step links to isn't in the changes shown.");
+  await expect(figure.locator(".diagram-link")).toHaveText("Section links aren't followed here: Unbottle can't confirm the section is still the one this step was written for.");
   await figure.getByRole("button", { name: "Step 2: Package seven" }).click();
   await expect(figure.locator(".diagram-link")).toHaveText("pkg07.go isn't in the changes shown.");
   await expect(figure.locator(".diagram-link").getByRole("button")).toHaveCount(0);

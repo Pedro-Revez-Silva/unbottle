@@ -58,6 +58,7 @@ describe("placed diagrams", () => {
     { title: "Elsewhere", source: "graph LR; A-->B", filePath: "b.go", line: 1 },
     { title: "Gone section", source: "graph LR; A-->B", sectionKey: "auto:gone" },
     { title: "Gone file", source: "graph LR; A-->B", filePath: "b.go", sectionKey: "auto:core" },
+    { title: "File in a section", source: "graph LR; A-->B", filePath: "a.go", sectionKey: "auto:other" },
   ];
   const diagram = (m: Partial<Media> = {}) =>
     media({ id: 7, kind: "diagram", title: "Flow", url: undefined, beforeUrl: undefined, diagram: { steps }, placement: { place: "overview", position: 1 }, ...m });
@@ -79,7 +80,7 @@ describe("placed diagrams", () => {
     expect(stepLink(diagram(), 0, shown)).toEqual({
       kind: "unavailable",
       reason: "Line 3 isn't linked here: Unbottle doesn't record which version of a.go it was written against.",
-      file: { label: "Open a.go", target: { sectionKey: "auto:core", filePath: "a.go" } },
+      file: { label: "Open a.go", target: { filePath: "a.go" } },
     });
     expect(stepLink(diagram(), 4, shown)).toEqual({
       kind: "unavailable",
@@ -88,11 +89,18 @@ describe("placed diagrams", () => {
     });
   });
 
-  test("link sections and whole files that are on screen, and say when they aren't", () => {
-    expect(stepLink(diagram(), 1, shown)).toEqual({ kind: "go", label: "Go to section “Core”", target: { sectionKey: "auto:core" } });
-    expect(stepLink(diagram(), 2, shown)).toEqual({ kind: "go", label: "Open a.go", target: { sectionKey: undefined, filePath: "a.go" } });
+  const sectionReason = "Section links aren't followed here: Unbottle can't confirm the section is still the one this step was written for.";
+
+  test("never offer a jump to a section, whether or not it is on screen", () => {
+    expect(stepLink(diagram(), 1, shown)).toEqual({ kind: "unavailable", reason: sectionReason });
+    expect(stepLink(diagram(), 5, shown)).toEqual({ kind: "unavailable", reason: sectionReason });
+    expect(stepLink(diagram(), 1, { files: [], sections: [] })).toEqual({ kind: "unavailable", reason: sectionReason });
+  });
+
+  test("open whole files that are on screen, without their section, and say when they aren't", () => {
+    expect(stepLink(diagram(), 2, shown)).toEqual({ kind: "go", label: "Open a.go", target: { filePath: "a.go" } });
+    expect(stepLink(diagram(), 7, shown)).toEqual({ kind: "go", label: "Open a.go", target: { filePath: "a.go" } });
     expect(stepLink(diagram(), 3, shown)).toEqual({ kind: "none" });
-    expect(stepLink(diagram(), 5, shown)).toEqual({ kind: "unavailable", reason: "The section this step links to isn't in the changes shown." });
     expect(stepLink(diagram(), 6, shown)).toEqual({ kind: "unavailable", reason: "b.go isn't in the changes shown." });
     expect(stepLink(diagram(), 9, shown)).toEqual({ kind: "none" });
     const unlisted = { ...shown, sections: [{ ...shown.sections[0], hunks: [] }] };
@@ -102,6 +110,5 @@ describe("placed diagrams", () => {
       reason: "Line 3 isn't linked here: Unbottle doesn't record which version of a.go it was written against.",
       file: undefined,
     });
-    expect(stepLink(diagram(), 1, { files: [], sections: [] })).toEqual({ kind: "unavailable", reason: "The section this step links to isn't in the changes shown." });
   });
 });

@@ -43,9 +43,8 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
   const invalidate = () => qc.invalidateQueries({ queryKey: ["media", prId] });
 
   const chosen = media.find((m) => m.id === selected);
-  const inOverview = new Set(placedInOverview(media).map((m) => m.id));
-  const current = chosen ?? media.find((m) => !inOverview.has(m.id)) ?? media[0];
-  const shownInOverview = !chosen && !!current && inOverview.has(current.id) && mode === "view";
+  const current = chosen ?? media[0];
+  const shownInOverview = !chosen && !!current && placedInOverview(media).includes(current) && mode === "view";
 
   // Each upload keeps its own id: several files can be in flight, and a failed one keeps its
   // file so it can be retried.
