@@ -595,7 +595,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                                 className={`link ${f === activeFile ? "current" : ""}`}
                                 aria-current={f === activeFile ? "location" : undefined}
                                 onClick={() => {
-                                  setFocus({ filePath: f });
+                                  setFocus({ sectionKey: s.key, filePath: f });
                                   setOutlineOpen(false);
                                 }}
                                 title={f}
