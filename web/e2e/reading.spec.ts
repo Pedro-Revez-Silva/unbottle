@@ -203,6 +203,46 @@ test("a diagram step naming a section and file opens that section's part, while 
   await expect(bigStart(page)).toHaveClass(/\bfocus\b/);
 });
 
+test("a diagram placed in the Overview opens the section and file its steps name, and offers a step's line only as its file", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await twoSectionPR(app, page);
+  await app.api(page, "POST", `/api/prs/${pr.id}/diagrams`, { title: "Notes", steps: [{ title: "Unlinked", source: "graph LR\n  A --> B" }] });
+  const placed = (await app.api(page, "POST", `/api/prs/${pr.id}/diagrams`, {
+    title: "Big, end to start",
+    steps: [
+      { title: "The end", source: "graph LR\n  A --> B", sectionKey: pr.ends },
+      { title: "Package seven", source: "graph LR\n  A --> C", filePath: "pkg07.go" },
+      { title: "The start, named by line", source: "graph LR\n  A --> D", sectionKey: pr.starts, filePath: "big.go", line: 14 },
+    ],
+  })) as { id: number };
+  await app.api(page, "PUT", `/api/media/${placed.id}/placement`, { place: "overview" });
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".line:not(.placeholder)").first()).toBeVisible();
+  const outline = page.getByRole("navigation", { name: "Walkthrough" });
+  const section = (title: string) => outline.locator("button.outline-section").filter({ hasText: title });
+  const figure = page.getByRole("region", { name: "Overview" }).getByRole("figure", { name: "Big, end to start" });
+
+  await figure.getByRole("button", { name: "Go to section “Where Big ends”", exact: true }).click();
+  await expect(page.locator(`[id="section-${pr.ends}"]`)).toBeInViewport();
+  await expect(bigStart(page)).not.toBeInViewport();
+  await expect(section("Where Big ends")).toHaveAttribute("aria-current", "location");
+
+  await page.locator(".diff-scroll").evaluate((el) => el.scrollTo(0, 0));
+  await figure.getByRole("button", { name: "Step 2: Package seven" }).click();
+  await figure.getByRole("button", { name: "Open pkg07.go", exact: true }).click();
+  await expect(page.locator(".diff-scroll .file-row").filter({ hasText: "pkg07.go" })).toBeInViewport();
+  await expect(bigStart(page)).not.toBeInViewport();
+
+  await page.locator(".diff-scroll").evaluate((el) => el.scrollTo(0, 0));
+  await figure.getByRole("button", { name: "Step 3: The start, named by line" }).click();
+  await expect(figure.locator(".diagram-link")).toHaveText("Line 14 isn't linked here: Unbottle doesn't record which version of big.go it was written against. Open big.go");
+  await figure.getByRole("button", { name: "Open big.go", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".diff-scroll .file-row").filter({ hasText: "big.go" }).first()).toBeInViewport();
+  await expect(section("Where Big starts")).toHaveAttribute("aria-current", "location");
+  await expect(page.locator(".diff-scroll .line.focus")).toHaveCount(0);
+});
+
 test("a line link naming another section lands on the hunk that holds the line while hunk bodies are still loading, and stays there once they arrive", async ({ app, page }) => {
   await app.signIn(page);
   const pr = await twoSectionPR(app, page);

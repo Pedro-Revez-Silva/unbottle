@@ -76,28 +76,22 @@ The placement request answers with the placement itself, `{"place": "overview", 
 
 A diagram is placed the same way, and shares the row with placed comparisons in the order
 they were placed. Reviewers step through it inline with the diagram's own controls (arrow
-buttons, play, and one button per step), by mouse, touch or keyboard. The diagram's code is
-loaded only when a placed diagram scrolls into view, so a review with no diagram placed, or
-with the row folded on a phone, loads nothing more. A diagram with no steps is not shown.
+buttons, play, and one button per step), by mouse, touch or keyboard. The Overview loads the
+diagram code only when a placed diagram scrolls into view, so with no diagram placed, or with
+the row folded on a phone, it loads nothing more. A diagram with no steps is not shown. When
+a diagram loses steps while a reader is on a later one, the player moves to its last step.
 
-In the Overview a step's code link moves the diff only when it lands exactly where it was
-written:
+In the Overview, stepping never moves the diff by itself, and a step's link is offered only
+where its target can be established:
 
-- A link to a section goes to that section, if the walkthrough on screen has it.
+- A link to a walkthrough section goes to that section, if the walkthrough on screen has it.
 - A link to a whole file opens that file, if it is in the changes shown.
-- A link to a line is offered as **Go to path:line** only when the line is in the changes
-  shown and Unbottle can confirm which code it points at. Unbottle doesn't record which push a
-  step was written against, so it confirms the line only when the file is the same at the
-  head on screen as at every push it recorded for the PR where the file existed. Otherwise
-  the step says why the line isn't offered (the file differs between pushes, the latest push
-  hasn't been checked yet, the check couldn't run, or the line isn't in the changes shown)
-  and still offers to open the file when it is shown. Following a step never moves the diff
-  by itself in the Overview; the media panel's **Follow along in code** works as before.
+- A link to a line is not offered as a jump. Unbottle doesn't record which version of the
+  code, or which side of a diff, a step's line was written against, so the step says so and
+  offers to open the file instead when it is in the changes shown. In the media panel,
+  **Follow along in code** works as before.
 
-In `GET /api/prs/{id}/media`, a placed diagram carries `pinnedSteps`, the indexes of steps
-whose line link Unbottle confirmed for the head named by `Unbottle-Checked-Head`, for example
-`"pinnedSteps": [0, 2]`. It is left out when the check couldn't run (a recorded push missing
-from the mirror, or more than 4096 file lookups); other media never carry it.
+The media list and the placement request are unchanged apart from accepting diagrams.
 
 ## GitHub Actions
 

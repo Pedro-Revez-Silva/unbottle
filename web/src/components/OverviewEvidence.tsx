@@ -1,9 +1,11 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, type Media, type MediaList } from "../lib/api";
-import { placedCount, placedInOverview, stepLink, withPlacement, type CodeShown, type CodeTarget, type EvidenceCheck } from "../lib/evidence";
+import { placedCount, placedInOverview, stepLink, withPlacement, type CodeShown, type CodeTarget } from "../lib/evidence";
 import { CompareSlider } from "./CompareSlider";
 import { DiagramPlayer } from "./DiagramPlayer";
+
+export type EvidenceCheck = "current" | "confirming" | "checking" | "failed";
 
 const EVIDENCE_ROW = "overview-evidence-row";
 const EVIDENCE_TOGGLE = "overview-evidence-toggle";
@@ -51,7 +53,7 @@ export function OverviewEvidence({ prId, media, canPlace, check, open, shown, on
       <div id={EVIDENCE_ROW} className="evidence-row">
         {placed.map((m) => (
           <EvidenceFigure key={m.id} prId={prId} media={m} canRemove={canPlace} othersPlaced={placed.length > 1}>
-            {m.kind === "compare" ? <CompareSlider media={m} loading="lazy" /> : <PlacedDiagram media={m} check={check} shown={shown} onGo={onGo} />}
+            {m.kind === "compare" ? <CompareSlider media={m} loading="lazy" /> : <PlacedDiagram media={m} shown={shown} onGo={onGo} />}
           </EvidenceFigure>
         ))}
       </div>
@@ -59,7 +61,7 @@ export function OverviewEvidence({ prId, media, canPlace, check, open, shown, on
   );
 }
 
-function PlacedDiagram({ media, check, shown, onGo }: { media: Media; check: EvidenceCheck; shown: () => CodeShown; onGo: (target: CodeTarget) => void }) {
+function PlacedDiagram({ media, shown, onGo }: { media: Media; shown: () => CodeShown; onGo: (target: CodeTarget) => void }) {
   const holder = useRef<HTMLDivElement>(null);
   const [seen, setSeen] = useState(false);
   useEffect(() => {
@@ -82,7 +84,7 @@ function PlacedDiagram({ media, check, shown, onGo }: { media: Media; check: Evi
       steps={steps}
       follow={false}
       onFocus={() => {}}
-      stepLink={(i) => <StepLinkLine link={stepLink(media, i, check, shown())} onGo={onGo} />}
+      stepLink={(i) => <StepLinkLine link={stepLink(media, i, shown())} onGo={onGo} />}
     />
   );
 }
@@ -133,7 +135,7 @@ function EvidenceFigure({ prId, media, canRemove, othersPlaced, children }: { pr
     },
   });
   return (
-    <figure ref={figure} className={`evidence evidence-${media.kind} ${large ? "large" : ""}`} aria-labelledby={titleId}>
+    <figure ref={figure} className={`evidence ${large ? "large" : ""}`} aria-labelledby={titleId}>
       {children}
       <figcaption>
         <strong id={titleId}>{media.title}</strong>

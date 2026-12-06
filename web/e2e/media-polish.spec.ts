@@ -891,16 +891,16 @@ test("an author places a comparison in the Overview, reviewers use it inline on 
   await c.hold(page);
 });
 
-test("an author places a diagram beside a comparison in the Overview, reviewers step through it inline, and a step's code link is offered only when its line is confirmed", async ({ app, page, browser }, info) => {
+test("an author places a diagram beside a comparison in the Overview, reviewers step through it inline, and a step's line is never offered as an exact jump", async ({ app, page, browser }, info) => {
   const c = captions(info);
   await app.signIn(page);
   const pr = await app.createPR(page);
-  const foreign: string[] = [];
+  const outside: string[] = [];
   const mermaidChunks: string[] = [];
   const watch = (p: Page) =>
     p.on("request", (r) => {
       const url = new URL(r.url());
-      if (![new URL(app.url).origin, new URL(app.github).origin].includes(url.origin) && !url.protocol.startsWith("data")) foreign.push(r.url());
+      if (![new URL(app.url).origin, new URL(app.github).origin].includes(url.origin) && !url.protocol.startsWith("data")) outside.push(r.url());
       if (/^\/assets\/mermaid/.test(url.pathname)) mermaidChunks.push(url.pathname);
     });
   watch(page);
@@ -915,13 +915,15 @@ test("an author places a diagram beside a comparison in the Overview, reviewers 
     title: "Greeting flow",
     steps: [
       { title: "Message", caption: "The greeting text", source: "flowchart LR\n  Caller --> Message", filePath: "greeting.go", line: 4 },
-      { title: "Test", caption: "Checks it is not empty", source: "flowchart LR\n  Caller --> Message\n  Test --> Message", filePath: "greeting_test.go", line: 6 },
-      { title: "Outside", source: "flowchart LR\n  Caller --> Message\n  Message --> Log", filePath: "greeting.go", line: 9 },
+      { title: "Test", caption: "Checks it is not empty", source: "flowchart LR\n  Caller --> Message\n  Test --> Message", filePath: "greeting_test.go" },
+      { title: "Outside", source: "flowchart LR\n  Caller --> Message\n  Message --> Log", filePath: "README.md" },
     ],
   })) as { id: number };
 
   const overview = page.getByRole("region", { name: "Overview" });
   const figure = overview.getByRole("figure", { name: "Greeting flow" });
+  const caption = figure.locator(".diagram-caption");
+  const link = figure.locator(".diagram-link");
 
   await c.step(page, "With only a comparison placed, the review loads no diagram code");
   await page.getByRole("button", { name: "Hide panel" }).click();
@@ -939,89 +941,72 @@ test("an author places a diagram beside a comparison in the Overview, reviewers 
   await page.locator(".media-panel").getByRole("button", { name: "Show in Overview", exact: true }).click();
   await expect(page.locator(".media-panel").getByRole("button", { name: "Remove from Overview", exact: true })).toBeFocused();
   await page.getByRole("button", { name: "Hide panel" }).click();
-  mermaidChunks.length = 0;
   await page.reload();
   await expect(overview.getByRole("figure")).toHaveCount(2);
   await expect(overview.getByRole("figure").nth(1)).toHaveAccessibleName("Greeting flow");
   await expect(figure.locator(".diagram-canvas svg")).toBeVisible();
-  await expect(figure.locator(".diagram-caption")).toHaveText("Message — The greeting text");
+  await expect(caption).toHaveText("Message — The greeting text");
   await expect(page.locator(".diff-pane .line.add").first()).toBeInViewport();
 
-  await c.step(page, "A confirmed step links to its exact line");
-  const go = (label: string) => figure.getByRole("button", { name: label, exact: true });
-  await go("Go to greeting.go:4").click();
-  const focusedLine = page.locator(".diff-pane .line.focus");
-  await expect(focusedLine).toHaveCount(1);
-  await expect(focusedLine).toContainText('return "Hello from Unbottle"');
-  await expect(focusedLine).toBeInViewport();
+  await c.step(page, "A step's line is not offered as a jump: it says why, and opens the file instead");
+  await expect(link).toHaveText("Line 4 isn't linked here: Unbottle doesn't record which version of greeting.go it was written against. Open greeting.go");
+  await expect(figure.getByRole("button", { name: /^Go to/ })).toHaveCount(0);
+  await expect(page.locator(".diff-pane .line.focus")).toHaveCount(0);
 
-  await c.step(page, "Keyboard: step forward and follow the next step's line");
-  await page.evaluate(() => window.scrollTo(0, 0));
-  await page.locator(".diff-scroll").evaluate((el) => el.scrollTo(0, 0));
+  await c.step(page, "Keyboard: step forward to a whole-file link, then to one outside the changes");
   const next = figure.getByRole("button", { name: "Next step" });
   await next.focus();
   await page.keyboard.press("Enter");
-  await expect(figure.locator(".diagram-caption")).toHaveText("Test — Checks it is not empty");
-  await go("Go to greeting_test.go:6").focus();
+  await expect(caption).toHaveText("Test — Checks it is not empty");
+  await expect(figure.getByRole("button", { name: "Open greeting_test.go", exact: true })).toBeVisible();
   await page.keyboard.press("Enter");
-  await expect(focusedLine).toContainText('t.Fatal("empty greeting")');
-  await expect(focusedLine).toBeInViewport();
-
-  await c.step(page, "A step outside the changes says so and still opens the file, and drawing the diagram contacts no other site");
-  await page.locator(".diff-scroll").evaluate((el) => el.scrollTo(0, 0));
-  await next.click();
-  await expect(figure.locator(".diagram-caption")).toHaveText("Outside");
-  await expect(figure.locator(".diagram-link")).toHaveText("Line 9 of greeting.go isn't in the changes shown. Open greeting.go");
-  await expect(figure.getByRole("button", { name: /^Go to/ })).toHaveCount(0);
-  await expect(figure.locator(".diagram-canvas svg")).toContainText("Log");
+  await expect(caption).toHaveText("Outside");
+  await expect(link).toHaveText("README.md isn't in the changes shown.");
+  await expect(link.getByRole("button")).toHaveCount(0);
   await expect(figure.locator(".diagram-error")).toHaveCount(0);
-  await page.waitForTimeout(500);
-  expect(foreign).toEqual([]);
+  expect(outside).toEqual([]);
 
-  await c.step(page, "A reader steps through it without removal, and can't place it");
+  await c.step(page, "A reader steps through it without removal, and can't place or remove it");
   expect((await fetch(`${app.github}/_fake/permission?repo=fixture/project&login=reviewer&perm=pull`, { method: "POST" })).ok).toBe(true);
   const reviewerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const reviewer = await reviewerContext.newPage();
-  watch(reviewer);
   await app.signIn(reviewer, "reviewer");
   await reviewer.goto(`${app.url}/prs/${pr.id}`);
   const seen = reviewer.getByRole("region", { name: "Overview" }).getByRole("figure", { name: "Greeting flow" });
   await seen.getByRole("button", { name: "Step 2: Test" }).click();
   await expect(seen.locator(".diagram-caption")).toHaveText("Test — Checks it is not empty");
-  await expect(seen.getByRole("button", { name: "Go to greeting_test.go:6", exact: true })).toBeVisible();
+  await expect(seen.getByRole("button")).toContainText(["Open greeting_test.go", "Enlarge"]);
   await expect(seen.getByRole("button", { name: "Remove from Overview" })).toHaveCount(0);
   expect(await app.api(reviewer, "DELETE", `/api/media/${flow.id}/placement`).catch((e: Error) => e.message)).toContain("403");
+  expect(await app.api(reviewer, "PUT", `/api/media/${flow.id}/placement`, { place: "overview" }).catch((e: Error) => e.message)).toContain("403");
   await reviewerContext.close();
 
-  await c.step(page, "After a push changes a step's file, its line is no longer offered and the warning names the file");
+  await c.step(page, "After a push changes a file a step names, the diagram warns inline");
   app.git("checkout", "-q", "feature/greeting");
-  writeFileSync(`${app.git("rev-parse", "--show-toplevel")}/greeting_test.go`, `package greeting\n\nimport "testing"\n\nfunc TestMessage(t *testing.T) {\n\tt.Log("checking")\n\tif Message() == "" { t.Fatal("empty greeting") }\n}\n`);
-  app.git("-c", "commit.gpgsign=false", "commit", "-qam", "Log in the test");
+  writeFileSync(`${app.git("rev-parse", "--show-toplevel")}/greeting.go`, 'package greeting\n\nfunc Message() string {\n\treturn "Hello from Unbottle!"\n}\n');
+  app.git("-c", "commit.gpgsign=false", "commit", "-qam", "Exclaim");
   await page.getByRole("button", { name: "Refresh" }).click();
-  await expect(figure).toContainText("Changed since attached: greeting_test.go");
-  await figure.getByRole("button", { name: "Step 2: Test" }).click();
-  await expect(figure.locator(".diagram-link")).toHaveText(
-    "greeting_test.go differs between pushes, and Unbottle doesn't record which one line 6 was written against. Open greeting_test.go",
-  );
-  await figure.getByRole("button", { name: "Step 1: Message" }).click();
-  await expect(go("Go to greeting.go:4")).toBeVisible();
+  await expect(figure).toContainText("Changed since attached: greeting.go");
 
-  await c.step(page, "While the latest push can't be checked, no line is offered");
-  app.git("-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "Empty push");
-  await page.route(`**/api/prs/${pr.id}/media`, (route) => route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"database busy"}' }));
-  await page.getByRole("button", { name: "Refresh" }).click();
-  await expect(overview.locator(".overview-evidence").getByRole("status")).toHaveText("Couldn't check for code changes since the latest push. Refresh to try again.", { timeout: 15_000 });
-  await expect(figure.locator(".diagram-link")).toHaveText("Line 4 of greeting.go can't be confirmed until the latest push is checked. Open greeting.go");
-  await page.unroute(`**/api/prs/${pr.id}/media`);
-  await page.getByRole("button", { name: "Refresh" }).click();
-  await expect(go("Go to greeting.go:4")).toBeVisible();
+  await c.step(page, "When the diagram loses steps while a reader is on a later one, the player moves to its last step");
+  await expect(caption).toHaveText("Outside");
+  await app.api(page, "PATCH", `/api/media/${flow.id}`, { steps: [{ title: "Only", source: "flowchart LR\n  Caller --> Message" }] });
+  await expect(caption).toHaveText("Only");
+  await expect(figure.locator(".diagram-controls")).toContainText("1/1");
+  await app.api(page, "PATCH", `/api/media/${flow.id}`, {
+    steps: [
+      { title: "Message", caption: "The greeting text", source: "flowchart LR\n  Caller --> Message", filePath: "greeting.go", line: 4 },
+      { title: "Test", caption: "Checks it is not empty", source: "flowchart LR\n  Caller --> Message\n  Test --> Message", filePath: "greeting_test.go" },
+    ],
+  });
+  await expect(figure.locator(".diagram-controls")).toContainText("1/2");
 
   await c.step(page, "On a phone the evidence folds behind one control and loads no diagram code until it is opened");
   const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 }, screen: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const phone = await phoneContext.newPage();
-  mermaidChunks.length = 0;
   watch(phone);
   await app.signIn(phone);
+  mermaidChunks.length = 0;
   await phone.goto(`${app.url}/prs/${pr.id}`);
   const phoneOverview = phone.getByRole("region", { name: "Overview" });
   const toggle = phoneOverview.getByRole("button", { name: "1 comparison, 1 diagram, changed since attached" });
@@ -1043,7 +1028,7 @@ test("an author places a diagram beside a comparison in the Overview, reviewers 
 
   await c.step(page, "Removing it on the phone keeps the comparison and returns focus to the control");
   await onPhone.getByRole("button", { name: "Remove from Overview", exact: true }).tap();
-  await expect(phoneOverview.getByRole("button", { name: "1 comparison" })).toBeFocused();
+  await expect(phoneOverview.getByRole("button", { name: "1 comparison, changed since attached" })).toBeFocused();
   await expect(phoneOverview.getByRole("figure")).toHaveCount(1);
   await phoneContext.close();
   await page.reload();
@@ -1051,6 +1036,6 @@ test("an author places a diagram beside a comparison in the Overview, reviewers 
   await page.getByRole("button", { name: /^Panel/ }).click();
   await openMedia(page);
   await expect(page.locator(".media-tab").filter({ hasText: "Greeting flow" })).toHaveCount(1);
-  expect(foreign).toEqual([]);
+  expect(outside).toEqual([]);
   await c.hold(page);
 });

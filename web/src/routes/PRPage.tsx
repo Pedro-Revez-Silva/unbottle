@@ -19,8 +19,7 @@ import { CommentProvider, useCommentActions, useCommentCtx } from "../lib/commen
 import { LabelChip, MetaPanel } from "../components/MetaPanel";
 import { GitHubNotice, PRSyncIndicator, SyncBadge } from "../components/SyncStatus";
 import { OverviewCard, useDescriptionDraft } from "../components/OverviewCard";
-import { EvidenceToggle, OverviewEvidence } from "../components/OverviewEvidence";
-import type { EvidenceCheck } from "../lib/evidence";
+import { EvidenceToggle, OverviewEvidence, type EvidenceCheck } from "../components/OverviewEvidence";
 
 export function PRPage({ id, since }: { id: number; since?: string }) {
   const qc = useQueryClient();

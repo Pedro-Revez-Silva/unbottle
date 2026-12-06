@@ -1,8 +1,6 @@
 import type { FileDiff, Media, MediaList, MediaPlacement, Section } from "./api";
 
-export type EvidenceCheck = "current" | "confirming" | "checking" | "failed";
-
-export type CodeTarget = { sectionKey?: string; filePath?: string; line?: number };
+export type CodeTarget = { sectionKey?: string; filePath?: string };
 
 export type StepLink =
   | { kind: "none" }
@@ -29,9 +27,7 @@ export function placedCount(placed: Media[]) {
   return [...count(comparisons, "comparison"), ...count(placed.length - comparisons, "diagram")].join(", ");
 }
 
-const inChangesShown = (file: FileDiff, line: number) => file.hunks.some((h) => h.newLines > 0 && line >= h.newStart && line < h.newStart + h.newLines);
-
-export function stepLink(media: Media, index: number, check: EvidenceCheck, shown: CodeShown): StepLink {
+export function stepLink(media: Media, index: number, shown: CodeShown): StepLink {
   const step = media.diagram?.steps[index];
   if (!step || (!step.filePath && !step.sectionKey)) return { kind: "none" };
   const { sectionKey, filePath, line } = step;
@@ -41,13 +37,7 @@ export function stepLink(media: Media, index: number, check: EvidenceCheck, show
       ? { kind: "go", label: `Go to section “${section.title}”`, target: { sectionKey } }
       : { kind: "unavailable", reason: "The section this step links to isn't in this walkthrough." };
   }
-  const diff = shown.files.find((f) => f.path === filePath);
-  const file = diff && { label: `Open ${filePath}`, target: { sectionKey, filePath } };
-  if (!line) return file ? { kind: "go", ...file } : { kind: "unavailable", reason: `${filePath} isn't in the changes shown.` };
-  const unavailable = (reason: string): StepLink => ({ kind: "unavailable", reason, file });
-  if (!diff || !inChangesShown(diff, line)) return unavailable(`Line ${line} of ${filePath} isn't in the changes shown.`);
-  if (check !== "current") return unavailable(`Line ${line} of ${filePath} can't be confirmed until the latest push is checked.`);
-  if (!media.pinnedSteps) return unavailable(`Couldn't confirm which version of ${filePath} line ${line} was written against.`);
-  if (!media.pinnedSteps.includes(index)) return unavailable(`${filePath} differs between pushes, and Unbottle doesn't record which one line ${line} was written against.`);
-  return { kind: "go", label: `Go to ${filePath}:${line}`, target: { sectionKey, filePath, line } };
+  const file = shown.files.some((f) => f.path === filePath) ? { label: `Open ${filePath}`, target: { sectionKey, filePath } } : undefined;
+  if (line) return { kind: "unavailable", reason: `Line ${line} isn't linked here: Unbottle doesn't record which version of ${filePath} it was written against.`, file };
+  return file ? { kind: "go", ...file } : { kind: "unavailable", reason: `${filePath} isn't in the changes shown.` };
 }

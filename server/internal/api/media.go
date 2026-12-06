@@ -51,11 +51,10 @@ type Media struct {
 	Diagram         json.RawMessage `json:"diagram,omitempty"`
 	Chapters        []Chapter       `json:"chapters"`
 	// Stale: files this media points at changed after it was attached.
-	Stale       bool            `json:"stale"`
-	StaleFiles  []string        `json:"staleFiles,omitempty"`
-	Placement   *MediaPlacement `json:"placement,omitempty"`
-	PinnedSteps *[]int          `json:"pinnedSteps,omitempty"`
-	CreatedAt   string          `json:"createdAt"`
+	Stale      bool            `json:"stale"`
+	StaleFiles []string        `json:"staleFiles,omitempty"`
+	Placement  *MediaPlacement `json:"placement,omitempty"`
+	CreatedAt  string          `json:"createdAt"`
 }
 
 type MediaPlacement struct {
@@ -133,7 +132,6 @@ func (s *Server) listMedia(w http.ResponseWriter, r *http.Request) error {
 	if s.markStale(r.Context(), repo, p, ms) {
 		w.Header().Set("Unbottle-Checked-Head", p.HeadSHA)
 	}
-	s.pinPlacedDiagramSteps(r.Context(), repo, p, ms)
 	return ok(w, ms)
 }
 

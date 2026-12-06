@@ -109,6 +109,7 @@ export function DiagramPlayer({
   }, [playing, i, steps]);
 
   if (!steps.length) return <p className="muted small">This diagram has no steps.</p>;
+  if (i >= steps.length) setI(steps.length - 1);
 
   const step = steps[i];
   const last = steps.length - 1;

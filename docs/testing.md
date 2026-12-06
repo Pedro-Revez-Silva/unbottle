@@ -820,16 +820,17 @@ loads or while a media read is in flight, a note when that recheck fails and the
 after a second Refresh, focus kept on a removal that fails,
 and removal by the author even when the media list can't be read again.
 A diagram placed beside a comparison is covered too: no diagram code loaded with only a
-comparison placed, placement from the media panel, an exact jump to a confirmed line by mouse
-and keyboard, a step outside the changes naming why and offering its file, a reader stepping
-through it without removal or placement, the line withdrawn with the reason after a push
-changes its file and while the latest push can't be checked, the phone fold loading no
-diagram code until opened, stepping by touch and keyboard, and removal keeping the
-comparison. `server/internal/api/diagram_placement_test.go` covers diagram placement rights,
-mixed ordering, removal, deletion, another PR's diagram staying in its own Overview, and
-which step lines are confirmed across recorded pushes (a file added later, a file changed
-and changed back, a missing or malformed recorded push); `server/internal/gitx/objects_test.go`
-the object lookup behind it; and `web/unit/evidence.test.ts` each link outcome.
+comparison placed, placement from the media panel, a step's line shown as not linked with the
+reason and its file offered, a whole-file step and one outside the changes by keyboard, a
+reader stepping through it without removal or placement, the inline warning after a push
+changes a file a step names, the player moving to the last step when the diagram loses steps,
+the phone fold loading no diagram code until opened, stepping by touch and keyboard, and
+removal keeping the comparison. `reading.spec.ts` checks where a placed diagram's section
+link, file link and a line step's file lead in a two-section PR.
+`server/internal/api/diagram_placement_test.go` covers diagram placement rights, mixed
+ordering, edit, removal, deletion, the stale warning after a push, another PR's diagram
+staying in its own Overview, and one moved to another PR while the request runs; and
+`web/unit/evidence.test.ts` each link outcome.
 Evidence and demonstrations use synthetic data.
 
 `recording.spec.ts` uses a canvas screen and oscillator microphone with Chromium's
