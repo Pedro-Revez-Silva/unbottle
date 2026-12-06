@@ -1169,8 +1169,13 @@ test("an author places a processed video in the Overview, reviewers play it inli
   await inline.evaluate((el: HTMLVideoElement) => el.pause());
 
   await c.step(page, "Opening the whole file a chapter names lands on it");
+  const testFile = page.locator(".diff-scroll .file-row").filter({ hasText: "greeting_test.go" }).first();
+  await page.locator(".diff-scroll").evaluate((e) => e.scrollTo(0, 0));
+  const fileTop = () => testFile.evaluate((row) => Math.round(row.getBoundingClientRect().top - row.closest(".diff-scroll")!.getBoundingClientRect().top));
+  const unscrolledTop = await fileTop();
   await figure.getByRole("button", { name: "Open greeting_test.go", exact: true }).click();
-  await expect(page.locator(".diff-scroll .file-row").filter({ hasText: "greeting_test.go" }).first()).toBeInViewport();
+  await expect.poll(fileTop).toBeLessThan(unscrolledTop);
+  await expect(testFile).toBeInViewport();
   expect(outside).toEqual([]);
 
   await c.step(page, "A reader plays it and seeks without removal, and can't place or remove it");
