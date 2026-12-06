@@ -41,7 +41,7 @@ const section = (id: number, title: string): Section => ({ key: `s:${id}`, id, t
 const other: Section = { key: "auto:unassigned", title: "Other changes", body: "", auto: true, hunks: [] };
 
 describe("what each walkthrough section shows as placed evidence", () => {
-  test("comparisons placed in an authored section that is shown, keyed by that section and in placed order, whether or not they are also in the Overview", () => {
+  test("comparisons and diagrams with steps placed in an authored section that is shown, keyed by that section and in placed order, whether or not they are also in the Overview", () => {
     const shown = placedInSections(
       [
         media({ id: 1, sectionPlacement: { position: 2, sectionId: 7 } }),
@@ -52,11 +52,13 @@ describe("what each walkthrough section shows as placed evidence", () => {
         media({ id: 6, sectionPlacement: { position: 1, sectionId: 99 } }),
         media({ id: 7, url: undefined, sectionPlacement: { position: 4, sectionId: 7 } }),
         media({ id: 8, kind: "diagram", sectionPlacement: { position: 5, sectionId: 7 } }),
+        media({ id: 9, kind: "diagram", url: undefined, beforeUrl: undefined, diagram: { steps: [{ title: "Entry", source: "graph LR; A-->B" }] }, sectionPlacement: { position: 3, sectionId: 7 } }),
+        media({ id: 10, kind: "video", beforeUrl: undefined, sectionPlacement: { position: 6, sectionId: 7 } }),
       ],
       [section(7, "Schema"), section(8, "Handlers"), other],
     );
     expect([...shown].map(([key, list]) => [key, list.map((m) => m.id)])).toEqual([
-      ["s:7", [3, 1]],
+      ["s:7", [3, 1, 9]],
       ["s:8", [4]],
     ]);
   });
@@ -173,6 +175,48 @@ describe("placed diagrams", () => {
       kind: "unavailable",
       reason: "Line 3 isn't linked here: Unbottle doesn't record which version of a.go it was written against.",
       file: undefined,
+    });
+  });
+});
+
+describe("diagrams placed in a walkthrough section", () => {
+  const steps = [
+    { title: "Repeated file", source: "graph LR; A-->B", filePath: "a.go" },
+    { title: "Other section's file", source: "graph LR; A-->B", filePath: "b.go" },
+    { title: "Line", source: "graph LR; A-->B", filePath: "a.go", line: 3 },
+    { title: "Line elsewhere", source: "graph LR; A-->B", filePath: "b.go", line: 1 },
+    { title: "Section", source: "graph LR; A-->B", sectionKey: "s:7" },
+    { title: "Gone file", source: "graph LR; A-->B", filePath: "c.go" },
+  ];
+  const diagram = media({ id: 7, kind: "diagram", title: "Flow", url: undefined, beforeUrl: undefined, diagram: { steps }, sectionPlacement: { position: 1, sectionId: 8 } });
+  const hunk = (id: string) => ({ id, oldStart: 1, oldLines: 2, newStart: 2, newLines: 4, header: "", adds: 2, dels: 0, count: 4 });
+  const schema: Section = { ...section(7, "Schema"), hunks: [{ file: "a.go", hunkId: "a1" }, { file: "b.go", hunkId: "b1" }] };
+  const handlers: Section = { ...section(8, "Handlers"), hunks: [{ file: "a.go", hunkId: "a2" }] };
+  const shown = {
+    files: [
+      { path: "a.go", status: "modified" as const, adds: 4, dels: 0, hunks: [hunk("a1"), hunk("a2")] },
+      { path: "b.go", status: "modified" as const, adds: 2, dels: 0, hunks: [hunk("b1")] },
+    ],
+    sections: [schema, handlers],
+  };
+
+  test("open a file the section shows in that section, even when other sections show it too", () => {
+    expect(stepLink(diagram, 0, shown, handlers)).toEqual({ kind: "go", label: "Open a.go", target: { filePath: "a.go", sectionKey: "s:8" } });
+    expect(stepLink(diagram, 0, shown, schema)).toEqual({ kind: "go", label: "Open a.go", target: { filePath: "a.go", sectionKey: "s:7" } });
+  });
+
+  test("offer no jump to a file only other sections show, and say so", () => {
+    expect(stepLink(diagram, 1, shown, handlers)).toEqual({ kind: "unavailable", reason: "b.go isn't in this section's changes." });
+    expect(stepLink(diagram, 5, shown, handlers)).toEqual({ kind: "unavailable", reason: "c.go isn't in the changes shown." });
+  });
+
+  test("never jump to a line or a section, and open a line's file only in this section", () => {
+    const lineReason = (n: number, file: string) => `Line ${n} isn't linked here: Unbottle doesn't record which version of ${file} it was written against.`;
+    expect(stepLink(diagram, 2, shown, handlers)).toEqual({ kind: "unavailable", reason: lineReason(3, "a.go"), file: { label: "Open a.go", target: { filePath: "a.go", sectionKey: "s:8" } } });
+    expect(stepLink(diagram, 3, shown, handlers)).toEqual({ kind: "unavailable", reason: lineReason(1, "b.go"), file: undefined });
+    expect(stepLink(diagram, 4, shown, handlers)).toEqual({
+      kind: "unavailable",
+      reason: "Section links aren't followed here: Unbottle can't confirm the section is still the one this step was written for.",
     });
   });
 });

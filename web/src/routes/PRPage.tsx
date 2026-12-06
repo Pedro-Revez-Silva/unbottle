@@ -673,24 +673,31 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             ref={diffRef}
             lead={lead}
             sectionEvidence={sectionEvidence}
-            renderSectionEvidence={(key) => (
-              <SectionEvidence
-                prId={id}
-                sectionKey={key}
-                media={sectionEvidence?.get(key) ?? []}
-                canPlace={canWrite}
-                check={evidenceCheck}
-                open={openSectionEvidence.has(key)}
-                onOpen={(open) =>
-                  setOpenSectionEvidence((was) => {
-                    const next = new Set(was);
-                    if (open) next.add(key);
-                    else next.delete(key);
-                    return next;
-                  })
-                }
-              />
-            )}
+            renderSectionEvidence={(key) => {
+              const section = sections.find((s) => s.key === key);
+              return (
+                section && (
+                  <SectionEvidence
+                    prId={id}
+                    section={section}
+                    media={sectionEvidence?.get(key) ?? []}
+                    canPlace={canWrite}
+                    check={evidenceCheck}
+                    open={openSectionEvidence.has(key)}
+                    onOpen={(open) =>
+                      setOpenSectionEvidence((was) => {
+                        const next = new Set(was);
+                        if (open) next.add(key);
+                        else next.delete(key);
+                        return next;
+                      })
+                    }
+                    shown={() => ({ files: manifest.data?.files ?? [], sections })}
+                    onGo={(target) => setFocus({ ...target })}
+                  />
+                )
+              );
+            }}
             diffKey={`${head}:${rangeKey}`}
             onReadingLead={setReadingOverview}
             onCodeOnScreen={setCodeOnScreen}

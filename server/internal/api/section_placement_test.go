@@ -104,9 +104,9 @@ func TestSectionPlacementOfComparisons(t *testing.T) {
 	if code := f.writer.do("PUT", fmt.Sprintf("/api/media/%d/placement", header.ID), map[string]any{"place": "section", "sectionId": schema}, nil); code != 400 {
 		t.Fatalf("the Overview placement route took a section placement: %d", code)
 	}
-	diagram := f.diagram(f.writer, "Flow", map[string]any{"title": "Entry", "filePath": "a.go"})
-	if code := placeIn(f.writer, diagram.ID, schema, nil); code != 422 {
-		t.Fatalf("a diagram placed in a section: %d", code)
+	tour := f.video("Tour", "ready")
+	if code := placeIn(f.writer, tour, schema, nil); code != 422 {
+		t.Fatalf("a video placed in a section: %d", code)
 	}
 
 	run(t, f.src, "git", "checkout", "-qb", "other", f.c0)
@@ -124,8 +124,8 @@ func TestSectionPlacementOfComparisons(t *testing.T) {
 	if code := placeIn(f.writer, header.ID, foreign, nil); code != 409 {
 		t.Fatalf("placement in another PR's section: %d", code)
 	}
-	if p := f.placements(f.reader); p[header.ID].SectionPlacement != nil || p[diagram.ID].SectionPlacement != nil {
-		t.Fatalf("refused placements were stored: %+v %+v", p[header.ID], p[diagram.ID])
+	if p := f.placements(f.reader); p[header.ID].SectionPlacement != nil || p[tour].SectionPlacement != nil {
+		t.Fatalf("refused placements were stored: %+v %+v", p[header.ID], p[tour])
 	}
 
 	var placed sectionPlacement
@@ -232,5 +232,130 @@ func TestSectionPlacementOfComparisons(t *testing.T) {
 	}
 	if p := f.placements(f.reader)[footer.ID].SectionPlacement; p == nil {
 		t.Fatal("clearing one comparison's section placement cleared another's")
+	}
+}
+
+type sectionPlacedDiagram struct {
+	ID               int64             `json:"id"`
+	Stale            bool              `json:"stale"`
+	StaleFiles       []string          `json:"staleFiles"`
+	Placement        *placement        `json:"placement"`
+	SectionPlacement *sectionPlacement `json:"sectionPlacement"`
+}
+
+func (f *placementFixture) sectionDiagrams(c client) map[int64]sectionPlacedDiagram {
+	f.t.Helper()
+	var ms []sectionPlacedDiagram
+	if code := c.do("GET", f.base+"/media", nil, &ms); code != 200 {
+		f.t.Fatalf("list media: %d", code)
+	}
+	out := map[int64]sectionPlacedDiagram{}
+	for _, m := range ms {
+		out[m.ID] = m
+	}
+	return out
+}
+
+func TestSectionPlacementOfDiagrams(t *testing.T) {
+	f := newPlacementFixture(t)
+	hunks := f.hunkIDs()
+	secs := f.writeWalkthrough(f.base, sectionSpec{Title: "Schema", Hunks: hunks[:1]}, sectionSpec{Title: "Handlers", Hunks: hunks[1:]})
+	schema, handlers := secs[0].ID, secs[1].ID
+	flow := f.diagram(f.writer, "Request flow", step("Entry", "a.go"), step("New file", "bé.go", 1))
+	idle := f.diagram(f.writer, "Not placed", step("Entry", "a.go"))
+	shot := f.comparison(f.writer, f.c2, "Header")
+
+	if code := placeIn(f.reader, flow.ID, schema, nil); code != 403 {
+		t.Fatalf("a reader placed a diagram in a section: %d", code)
+	}
+	if code := placeIn(f.outsider, flow.ID, schema, nil); code != 404 {
+		t.Fatalf("an outsider placed a diagram in a section: %d", code)
+	}
+	var report int64
+	f.srv.DB.QueryRow(`INSERT INTO media(pr_id, kind, title, status) VALUES(?, 'html', 'Report', 'ready') RETURNING id`, f.pr.ID).Scan(&report)
+	if code := placeIn(f.writer, report, schema, nil); code != 422 {
+		t.Fatalf("an HTML report was placed in a section: %d", code)
+	}
+	if m := f.sectionDiagrams(f.reader); m[flow.ID].SectionPlacement != nil || m[report].SectionPlacement != nil {
+		t.Fatalf("a refused placement was stored: %+v %+v", m[flow.ID], m[report])
+	}
+
+	var placed sectionPlacement
+	if code := placeIn(f.writer, shot.ID, schema, &placed); code != 200 || placed != (sectionPlacement{schema, 1}) {
+		t.Fatalf("place the comparison: %d %+v", code, placed)
+	}
+	if code := placeIn(f.writer, flow.ID, schema, &placed); code != 200 || placed != (sectionPlacement{schema, 2}) {
+		t.Fatalf("place the diagram beside the comparison: %d %+v", code, placed)
+	}
+	if code := placeIn(f.writer, flow.ID, schema, &placed); code != 200 || placed != (sectionPlacement{schema, 2}) {
+		t.Fatalf("placing the diagram again moved it: %d %+v", code, placed)
+	}
+	if code := placeIn(f.writer, flow.ID, handlers, nil); code != 409 {
+		t.Fatalf("placing the diagram in a second section: %d", code)
+	}
+	if code := place(f.writer, flow.ID, nil); code != 200 {
+		t.Fatalf("placing the diagram in the Overview as well: %d", code)
+	}
+	seen := f.sectionDiagrams(f.reader)
+	if p := seen[flow.ID]; p.SectionPlacement == nil || *p.SectionPlacement != (sectionPlacement{schema, 2}) || p.Placement == nil || seen[idle.ID].SectionPlacement != nil || p.Stale {
+		t.Fatalf("a reader's view of the placed diagram: %+v, idle %+v", p, seen[idle.ID])
+	}
+	before := f.rawListed(f.reader)[idle.ID]
+	listedFlow := f.rawListed(f.reader)[flow.ID]
+	_, inOverview := listedFlow["placement"]
+	_, inSection := listedFlow["sectionPlacement"]
+	if !inOverview || !inSection || len(listedFlow) != len(before)+2 {
+		t.Fatalf("a placed diagram gained more than its placements: %v against %v", listedFlow, before)
+	}
+
+	if code := f.writer.do("PATCH", fmt.Sprintf("/api/media/%d", flow.ID), map[string]any{"steps": []map[string]any{step("Only", "bé.go")}}, nil); code != 200 {
+		t.Fatalf("edit the placed diagram: %d", code)
+	}
+	f.writeWalkthrough(f.base, sectionSpec{ID: handlers, Title: "Handlers", Hunks: hunks[:1]}, sectionSpec{ID: schema, Title: "Schema, renamed", Hunks: hunks[1:]})
+	if p := f.sectionDiagrams(f.reader)[flow.ID].SectionPlacement; p == nil || *p != (sectionPlacement{schema, 2}) {
+		t.Fatalf("editing the diagram and renaming and reordering its section moved it: %+v", p)
+	}
+
+	f.push("bé.go", "package a\n\nvar moved = 1\n")
+	after := f.sectionDiagrams(f.reader)[flow.ID]
+	if !after.Stale || len(after.StaleFiles) != 1 || after.StaleFiles[0] != "bé.go" || after.SectionPlacement == nil || after.SectionPlacement.SectionID != schema {
+		t.Fatalf("the diagram placed in a section was not marked stale for the step file that changed: %+v", after)
+	}
+
+	hunks = f.hunkIDs()
+	recreated := f.writeWalkthrough(f.base, sectionSpec{ID: handlers, Title: "Handlers", Hunks: hunks[:1]}, sectionSpec{Title: "Schema, renamed", Hunks: hunks[1:]})
+	if p := f.sectionDiagrams(f.reader)[flow.ID].SectionPlacement; p == nil || *p != (sectionPlacement{0, 2}) {
+		t.Fatalf("a diagram whose section was removed: %+v, want a section placement with no section", p)
+	}
+	if code := placeIn(f.writer, flow.ID, schema, nil); code != 409 {
+		t.Fatalf("placing the diagram in the removed section: %d", code)
+	}
+	fresh := recreated[1].ID
+	if code := placeIn(f.writer, flow.ID, fresh, &placed); code != 200 || placed != (sectionPlacement{fresh, 1}) {
+		t.Fatalf("placing the diagram again after its section was removed: %d %+v", code, placed)
+	}
+	if code := unplaceFrom(f.reader, flow.ID, fresh); code != 403 {
+		t.Fatalf("a reader removed a diagram from its section: %d", code)
+	}
+	if code := unplaceFrom(f.writer, flow.ID, schema); code != 409 {
+		t.Fatalf("a removal from the section seen before the diagram was placed again: %d", code)
+	}
+	if code := unplaceFrom(f.writer, flow.ID, fresh); code != 204 {
+		t.Fatalf("remove the diagram from its section: %d", code)
+	}
+	if p := f.sectionDiagrams(f.reader)[flow.ID]; p.SectionPlacement != nil || p.Placement == nil {
+		t.Fatalf("removing the diagram from its section: %+v", p)
+	}
+
+	if code := placeIn(f.writer, flow.ID, fresh, nil); code != 200 {
+		t.Fatalf("placing it back: %d", code)
+	}
+	if code := f.writer.do("DELETE", fmt.Sprintf("/api/media/%d", flow.ID), nil, nil); code != 204 {
+		t.Fatalf("delete the diagram: %d", code)
+	}
+	var rows int
+	f.srv.DB.QueryRow(`SELECT COUNT(*) FROM media_section_placements WHERE media_id=?`, flow.ID).Scan(&rows)
+	if rows != 0 {
+		t.Fatal("deleting a diagram left its section placement")
 	}
 }

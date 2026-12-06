@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import type { Page, Route, TestInfo } from "@playwright/test";
 import { test, expect } from "./fixtures";
@@ -1438,6 +1438,200 @@ test("an author places a comparison in a walkthrough section, reviewers open it 
   await expect(summary).toBeVisible();
   await expect(disclosure).not.toHaveAttribute("open");
   await expect(disclosure.locator("img")).toHaveCount(0);
+  await c.hold(page);
+});
+
+test("an author places a diagram in a walkthrough section, reviewers open and step through it between that section's explanation and its code, and it stays only with that section", async ({ app, page, browser }, info) => {
+  const c = captions(info);
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  const auto = (await app.api(page, "GET", `/api/prs/${pr.id}/walkthrough`)) as WalkthroughSections;
+  const hunksOf = (file: string) => auto.sections.flatMap((s) => s.hunks).filter((h) => h.file === file).map((h) => h.hunkId);
+  const written = (await app.api(page, "PUT", `/api/prs/${pr.id}/walkthrough`, {
+    sections: [
+      { title: "The greeting", body: "Why the greeting changed.", hunks: hunksOf("greeting.go") },
+      { title: "Its test", body: "The test pins a non-empty greeting.", hunks: hunksOf("greeting_test.go") },
+    ],
+  })) as WalkthroughSections;
+  const [greetingSection, testSection] = written.sections;
+  const me = (await (await page.request.get(`${app.url}/api/me`)).json()) as { csrf: string };
+  expect((await page.request.post(`${app.url}/api/prs/${pr.id}/compare`, { headers: { "X-CSRF-Token": me.csrf }, multipart: { before, after, title: "Sign-in button" } })).ok()).toBe(true);
+  const flow = (await app.api(page, "POST", `/api/prs/${pr.id}/diagrams`, {
+    title: "Greeting flow",
+    steps: [
+      { title: "Test", caption: "Checks it is not empty", source: "flowchart LR\n  Test --> Message", filePath: "greeting_test.go" },
+      { title: "Message", caption: "The greeting text", source: "flowchart LR\n  Test --> Message\n  Caller --> Message", filePath: "greeting.go", line: 4 },
+      { title: "Outside", source: "flowchart LR\n  Test --> Message\n  Message --> Log", filePath: "README.md" },
+    ],
+  })) as { id: number };
+  const mermaidChunks: string[] = [];
+  const outside: string[] = [];
+  const watch = (p: Page) =>
+    p.on("request", (r) => {
+      const url = new URL(r.url());
+      if (![new URL(app.url).origin, new URL(app.github).origin].includes(url.origin) && !url.protocol.startsWith("data")) outside.push(r.url());
+      if (/^\/assets\/mermaid/.test(url.pathname)) mermaidChunks.push(url.pathname);
+    });
+  watch(page);
+  const panel = page.locator(".media-panel");
+  const sectionRow = (id: number) => page.locator(`[id="section-s:${id}"]`);
+  const disclosure = page.locator(".section-evidence");
+  const summary = disclosure.locator("summary");
+  const fileRow = (p: Page, file: string) => p.locator(".diff-scroll .file-row").filter({ hasText: file });
+  const between = async (p: Page, sectionId: number, file: string) => {
+    const explanation = (await p.locator(`[id="section-s:${sectionId}"] .section-body`).boundingBox())!;
+    const shown = (await p.locator(".section-evidence").boundingBox())!;
+    const code = (await fileRow(p, file).boundingBox())!;
+    return explanation.y + explanation.height <= shown.y && shown.y + shown.height <= code.y + 1;
+  };
+  await page.goto(`${app.url}/prs/${pr.id}`);
+
+  await c.step(page, "The author places the diagram in section 2 from the media panel");
+  await openMedia(page);
+  await page.locator(".media-tab").filter({ hasText: "Greeting flow" }).click();
+  await panel.getByRole("combobox", { name: "Walkthrough section" }).selectOption({ label: "2. Its test" });
+  await panel.getByRole("button", { name: "Place in section", exact: true }).click();
+  await expect(panel.getByRole("button", { name: "Remove from section", exact: true })).toBeFocused();
+  await expect(panel).toContainText("In section 2, “Its test”");
+  await expect(page.getByRole("region", { name: "Overview" }).getByRole("figure")).toHaveCount(0);
+  await expect(summary).toHaveText("Diagram: Greeting flow");
+
+  await c.step(page, "Reopened, it is a closed disclosure after the section's explanation and before its code, and no diagram code is loaded");
+  await page.getByRole("button", { name: "Hide panel" }).click();
+  mermaidChunks.length = 0;
+  await page.reload();
+  await expect(summary).toBeVisible();
+  expect(await between(page, testSection.id!, "greeting_test.go")).toBe(true);
+  await expect(disclosure).not.toHaveAttribute("open");
+  await page.waitForTimeout(300);
+  expect(mermaidChunks).toEqual([]);
+  await expect(disclosure.locator(".diagram")).toHaveCount(0);
+
+  await c.step(page, "A reviewer opens it with the keyboard and steps through it while the diff stays put");
+  expect((await fetch(`${app.github}/_fake/permission?repo=fixture/project&login=reviewer&perm=pull`, { method: "POST" })).ok).toBe(true);
+  const reviewerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const reviewer = await reviewerContext.newPage();
+  watch(reviewer);
+  await app.signIn(reviewer, "reviewer");
+  await reviewer.goto(`${app.url}/prs/${pr.id}`);
+  const seenSummary = reviewer.locator(".section-evidence summary");
+  await seenSummary.focus();
+  await reviewer.keyboard.press("Enter");
+  const seen = reviewer.locator(".section-evidence").getByRole("figure", { name: "Greeting flow" });
+  await expect(seen.locator(".diagram-canvas svg")).toBeVisible();
+  expect(mermaidChunks.length).toBeGreaterThan(0);
+  await expect.poll(() => between(reviewer, testSection.id!, "greeting_test.go")).toBe(true);
+  await reviewer.waitForTimeout(300);
+  expect(await between(reviewer, testSection.id!, "greeting_test.go")).toBe(true);
+  await expect(seen.locator(".diagram-caption")).toHaveText("Test — Checks it is not empty");
+  await expect(seen.locator(".diagram-link")).toHaveText("Open greeting_test.go");
+  const scroller = reviewer.locator(".diff-scroll");
+  const top = await scroller.evaluate((el) => el.scrollTop);
+  await seen.getByRole("button", { name: "Next step" }).focus();
+  await reviewer.keyboard.press("Enter");
+  await expect(seen.locator(".diagram-caption")).toHaveText("Message — The greeting text");
+  await expect(seen.locator(".diagram-link")).toHaveText("Line 4 isn't linked here: Unbottle doesn't record which version of greeting.go it was written against.");
+  await expect(seen.locator(".diagram-link").getByRole("button")).toHaveCount(0);
+  await reviewer.keyboard.press("Enter");
+  await expect(seen.locator(".diagram-caption")).toHaveText("Outside");
+  await expect(seen.locator(".diagram-link")).toHaveText("README.md isn't in the changes shown.");
+  await reviewer.waitForTimeout(300);
+  expect(await scroller.evaluate((el) => el.scrollTop)).toBe(top);
+  await expect(reviewer.locator(".diff-pane .line.focus")).toHaveCount(0);
+  await expect(seen.getByRole("button", { name: "Remove from section" })).toHaveCount(0);
+  await seen.getByRole("button", { name: "Step 1: Test" }).click();
+  await seen.getByRole("button", { name: "Open greeting_test.go", exact: true }).click();
+  await expect(fileRow(reviewer, "greeting_test.go")).toBeInViewport();
+  await expect(reviewer.getByRole("navigation", { name: "Walkthrough" }).locator("button.outline-section").filter({ hasText: "Its test" })).toHaveAttribute("aria-current", "location");
+  expect(await app.api(reviewer, "PUT", `/api/media/${flow.id}/section-placement`, { sectionId: testSection.id }).catch((e: Error) => e.message)).toContain("403");
+  expect(await app.api(reviewer, "DELETE", `/api/media/${flow.id}/section-placement?sectionId=${testSection.id}`).catch((e: Error) => e.message)).toContain("403");
+  await reviewerContext.close();
+
+  await c.step(page, "On a phone it fits the screen, opens by touch and steps by touch");
+  const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 }, screen: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const phone = await phoneContext.newPage();
+  await app.signIn(phone);
+  await phone.goto(`${app.url}/prs/${pr.id}`);
+  const phoneSummary = phone.locator(".section-evidence summary");
+  await phoneSummary.scrollIntoViewIfNeeded();
+  expect((await phoneSummary.boundingBox())!.height).toBeGreaterThanOrEqual(32);
+  await phoneSummary.tap();
+  const onPhone = phone.locator(".section-evidence").getByRole("figure", { name: "Greeting flow" });
+  await expect(onPhone.locator(".diagram-canvas svg")).toBeVisible();
+  await onPhone.getByRole("button", { name: "Next step" }).tap();
+  await expect(onPhone.locator(".diagram-caption")).toHaveText("Message — The greeting text");
+  const phoneBox = (await onPhone.boundingBox())!;
+  expect(phoneBox.x).toBeGreaterThanOrEqual(0);
+  expect(phoneBox.x + phoneBox.width).toBeLessThanOrEqual(390);
+  expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await phoneContext.close();
+
+  await c.step(page, "After a push changes a file a step names, the closed disclosure warns");
+  app.git("checkout", "-q", "feature/greeting");
+  const source = app.git("rev-parse", "--show-toplevel");
+  writeFileSync(`${source}/greeting_test.go`, readFileSync(`${source}/greeting_test.go`, "utf8") + "\n// still pinned\n");
+  app.git("-c", "commit.gpgsign=false", "commit", "-qam", "Touch the test");
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(summary).toHaveText("Diagram: Greeting flow · changed since attached");
+  await expect(disclosure).not.toHaveAttribute("open");
+
+  await c.step(page, "Renaming and reordering the sections keeps it with its section");
+  const walkthrough = page.getByRole("navigation", { name: "Walkthrough" });
+  await walkthrough.getByRole("button", { name: "Edit", exact: true }).click();
+  const wtEditor = page.locator(".wt-editor");
+  await wtEditor.getByRole("textbox", { name: "Section 2 title" }).fill("Its test, renamed");
+  await wtEditor.getByRole("button", { name: "Move section 2 up" }).click();
+  await wtEditor.getByRole("button", { name: "Save walkthrough", exact: true }).click();
+  await expect(wtEditor).toBeHidden();
+  await expect(sectionRow(testSection.id!).locator(".section-num")).toHaveText("1");
+  expect(await between(page, testSection.id!, "greeting_test.go")).toBe(true);
+  await page.getByRole("button", { name: /^Panel/ }).click();
+  await openMedia(page);
+  await page.locator(".media-tab").filter({ hasText: "Greeting flow" }).click();
+  await expect(panel).toContainText("In section 1, “Its test, renamed”");
+
+  await c.step(page, "Deleting its section unplaces it and says so, and a new section with the same title does not take it");
+  await walkthrough.getByRole("button", { name: "Edit", exact: true }).click();
+  await wtEditor.getByRole("button", { name: "Delete section 1 (its hunks become unassigned)" }).click();
+  await wtEditor.getByRole("button", { name: "+ Section", exact: true }).click();
+  await wtEditor.getByRole("textbox", { name: "Section 2 title" }).fill("Its test, renamed");
+  await wtEditor.getByRole("combobox", { name: /^Move greeting_test\.go / }).selectOption({ label: "2. Its test, renamed" });
+  await wtEditor.getByRole("button", { name: "Save walkthrough", exact: true }).click();
+  await expect(wtEditor).toBeHidden();
+  const recreated = ((await app.api(page, "GET", `/api/prs/${pr.id}/walkthrough`)) as WalkthroughSections).sections.find((s) => s.title === "Its test, renamed")!;
+  expect(recreated.id).not.toBe(testSection.id);
+  await expect(sectionRow(recreated.id!)).toBeVisible();
+  await expect(disclosure).toHaveCount(0);
+  await expect(panel).toContainText("Its walkthrough section was removed.");
+
+  await c.step(page, "Placed again in section 1 and shown in the Overview too, it is in both, and leaving the Overview keeps it in its section");
+  await panel.getByRole("combobox", { name: "Walkthrough section" }).selectOption({ label: "1. The greeting" });
+  await panel.getByRole("button", { name: "Place in section", exact: true }).click();
+  await expect(panel).toContainText("In section 1, “The greeting”");
+  await panel.getByRole("button", { name: "Show in Overview", exact: true }).click();
+  const overviewRegion = page.getByRole("region", { name: "Overview" });
+  await expect(overviewRegion.getByRole("figure", { name: "Greeting flow" })).toBeVisible();
+  await expect(summary).toBeVisible();
+  expect(await between(page, greetingSection.id!, "greeting.go")).toBe(true);
+  await overviewRegion.getByRole("figure", { name: "Greeting flow" }).getByRole("button", { name: "Remove from Overview", exact: true }).click();
+  await expect(overviewRegion.getByRole("figure")).toHaveCount(0);
+  await expect(summary).toBeVisible();
+
+  await c.step(page, "In section 1 its whole-file step for the test says that file is not in this section");
+  await summary.click();
+  const placed = disclosure.getByRole("figure", { name: "Greeting flow" });
+  await expect(placed.locator(".diagram-caption")).toHaveText("Test — Checks it is not empty");
+  await expect(placed.locator(".diagram-link")).toHaveText("greeting_test.go isn't in this section's changes.");
+  await placed.getByRole("button", { name: "Next step" }).click();
+  await expect(placed.locator(".diagram-link")).toHaveText("Line 4 isn't linked here: Unbottle doesn't record which version of greeting.go it was written against. Open greeting.go");
+
+  await c.step(page, "Removing it from the section in place leaves focus on that section's heading and keeps it in the media library");
+  await placed.getByRole("button", { name: "Remove from section", exact: true }).click();
+  await expect(disclosure).toHaveCount(0);
+  await expect(sectionRow(greetingSection.id!).locator("h2")).toBeFocused();
+  await expect(page.locator(".media-tab").filter({ hasText: "Greeting flow" })).toHaveCount(1);
+  await expect(panel.getByRole("button", { name: "Place in section", exact: true })).toBeVisible();
+  expect(outside).toEqual([]);
   await c.hold(page);
 });
 

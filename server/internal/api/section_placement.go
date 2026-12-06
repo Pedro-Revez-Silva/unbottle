@@ -34,17 +34,20 @@ func (s *Server) placeInSection(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if kind != "compare" {
-		return errf(422, "only before/after image comparisons can be placed in a walkthrough section")
+	switch kind {
+	case "diagram":
+	case "compare":
+		still, err := s.comparisonIsStill(r.Context(), beforeKey, afterKey)
+		if err != nil {
+			return err
+		}
+		if !still {
+			return errf(422, "only comparisons of still PNG, JPEG or WebP images can be placed in a walkthrough section")
+		}
+	default:
+		return errf(422, "only diagrams and before/after image comparisons can be placed in a walkthrough section")
 	}
-	still, err := s.comparisonIsStill(r.Context(), beforeKey, afterKey)
-	if err != nil {
-		return err
-	}
-	if !still {
-		return errf(422, "only comparisons of still PNG, JPEG or WebP images can be placed in a walkthrough section")
-	}
-	placed, err := s.saveSectionPlacement(r.Context(), prID, mid, in.SectionID, afterKey, beforeKey)
+	placed, err := s.saveSectionPlacement(r.Context(), prID, mid, in.SectionID, kind, afterKey, beforeKey)
 	if err != nil {
 		return err
 	}
@@ -52,7 +55,7 @@ func (s *Server) placeInSection(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, placed)
 }
 
-func (s *Server) saveSectionPlacement(ctx context.Context, prID, mid, sectionID int64, afterKey, beforeKey string) (SectionPlacement, error) {
+func (s *Server) saveSectionPlacement(ctx context.Context, prID, mid, sectionID int64, kind, afterKey, beforeKey string) (SectionPlacement, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return SectionPlacement{}, err
@@ -81,8 +84,8 @@ func (s *Server) saveSectionPlacement(ctx context.Context, prID, mid, sectionID 
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO media_section_placements(media_id, section_id, position)
 		SELECT id, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM media_section_placements WHERE section_id=?)
-		FROM media WHERE id=? AND pr_id=? AND kind='compare' AND object_key=? AND before_key=?
-		ON CONFLICT(media_id) DO NOTHING`, sectionID, sectionID, mid, prID, afterKey, beforeKey); err != nil {
+		FROM media WHERE id=? AND pr_id=? AND kind=? AND object_key=? AND before_key=?
+		ON CONFLICT(media_id) DO NOTHING`, sectionID, sectionID, mid, prID, kind, afterKey, beforeKey); err != nil {
 		return SectionPlacement{}, err
 	}
 	var placed SectionPlacement

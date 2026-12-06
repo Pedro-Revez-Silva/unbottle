@@ -80,9 +80,9 @@ A comparison can also be placed in one section of an authored walkthrough, with
 then shows it right after that section's explanation and before its code, as a closed
 disclosure such as "Before/after: Sign-in button". Reviewers open it by mouse, touch or
 keyboard and use the slider there; its images are fetched only once it is opened, and a PR
-or section with nothing placed shows nothing new. Only still comparisons can be placed in a
-section (`422` otherwise), and only in a section of the same PR (`409` otherwise). The
-request answers with the placement, `{"sectionId": 12, "position": 1}`.
+or section with nothing placed shows nothing new. Only still comparisons and diagrams (see
+below) can be placed in a section (`422` otherwise), and only in a section of the same PR
+(`409` otherwise). The request answers with the placement, `{"sectionId": 12, "position": 1}`.
 
 A section placement is separate from the Overview placement: an item can be in the Overview
 and in one section at once, and the `/placement` requests above are unchanged. The media list
@@ -132,6 +132,24 @@ so a placed diagram that is the first item is also shown there, with its own pla
 
 The media list is unchanged; the placement request accepts diagrams as well as comparisons,
 and videos as described below.
+
+### Showing a diagram in a walkthrough section
+
+A diagram is placed in a section the same way as a comparison, with the same request, rights,
+`409` answers and behaviour when its section is edited, moved or removed. It shares the
+section's disclosure with any comparison placed there, in placement order, and the disclosure
+reads "Diagram: Request flow", or for several items "1 comparison, 1 diagram". While the
+disclosure is closed the diagram is neither drawn nor is its code fetched. Opened, reviewers
+step through it with the same controls as in the Overview, and stepping never moves the diff.
+A diagram with no steps is not shown.
+
+Its step links follow the Overview's rules, scoped to the section it is placed in:
+
+- A link to a whole file opens that file's part in this section, so a file that several
+  sections show opens where the diagram is. If only other sections show the file, the step
+  says it isn't in this section's changes and offers no button.
+- A link to a line or to a walkthrough section is never a jump, for the reasons above; a
+  line step offers to open its file in this section when this section shows it.
 
 ### Showing a video in the Overview
 

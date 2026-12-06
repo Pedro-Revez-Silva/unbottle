@@ -253,6 +253,73 @@ test("a diagram placed in the Overview opens the files its steps name, and offer
   await expect(figure.locator(".diagram-link").getByRole("button")).toHaveCount(0);
 });
 
+test("a diagram placed in a walkthrough section opens a file that several sections show in that section's part, and offers no jump to another section's file, a section or a line", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await twoSectionPR(app, page);
+  const ids = ((await app.api(page, "GET", `/api/prs/${pr.id}/walkthrough`)) as { sections: { key: string; id: number }[] }).sections;
+  const idOf = (key: string) => ids.find((s) => s.key === key)!.id;
+  const diagram = async (title: string, steps: object[], sectionKey: string) => {
+    const made = (await app.api(page, "POST", `/api/prs/${pr.id}/diagrams`, { title, steps })) as { id: number };
+    await app.api(page, "PUT", `/api/media/${made.id}/section-placement`, { sectionId: idOf(sectionKey) });
+  };
+  await diagram(
+    "Big, at its end",
+    [
+      { title: "Big", source: "graph LR\n  A --> B", filePath: "big.go" },
+      { title: "Package one", source: "graph LR\n  A --> C", filePath: "pkg01.go" },
+      { title: "The start, named by line", source: "graph LR\n  A --> D", filePath: "big.go", line: 14 },
+      { title: "The end", source: "graph LR\n  A --> E", sectionKey: pr.ends },
+    ],
+    pr.ends,
+  );
+  await diagram("Big, at its start", [{ title: "Big", source: "graph LR\n  A --> B", filePath: "big.go" }], pr.starts);
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".line:not(.placeholder)").first()).toBeVisible();
+  const outline = page.getByRole("navigation", { name: "Walkthrough" });
+  const section = (title: string) => outline.locator("button.outline-section").filter({ hasText: title });
+  const scroller = page.locator(".diff-scroll");
+  const disclosure = (title: string) => page.locator(".section-evidence").filter({ has: page.locator("summary", { hasText: `Diagram: ${title}` }) });
+
+  await section("Where Big ends").click();
+  const ends = disclosure("Big, at its end");
+  await ends.locator("summary").click();
+  const figure = ends.getByRole("figure", { name: "Big, at its end" });
+  await expect(figure.locator(".diagram-canvas svg")).toBeVisible();
+  await expect(figure.locator(".diagram-link")).toHaveText("Open big.go");
+  const top = await scroller.evaluate((el) => el.scrollTop);
+  await figure.getByRole("button", { name: "Step 2: Package one" }).click();
+  await expect(figure.locator(".diagram-link")).toHaveText("pkg01.go isn't in this section's changes.");
+  await expect(figure.locator(".diagram-link").getByRole("button")).toHaveCount(0);
+  await figure.getByRole("button", { name: "Step 4: The end" }).click();
+  await expect(figure.locator(".diagram-link")).toHaveText("Section links aren't followed here: Unbottle can't confirm the section is still the one this step was written for.");
+  await figure.getByRole("button", { name: "Step 3: The start, named by line" }).click();
+  await expect(figure.locator(".diagram-link")).toHaveText("Line 14 isn't linked here: Unbottle doesn't record which version of big.go it was written against. Open big.go");
+  await page.waitForTimeout(300);
+  expect(await scroller.evaluate((el) => el.scrollTop)).toBe(top);
+
+  await figure.getByRole("button", { name: "Open big.go", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(bigMiddle(page)).toBeInViewport();
+  await expect(bigStart(page)).not.toBeInViewport();
+  await expect(section("Where Big ends")).toHaveAttribute("aria-current", "location");
+  await expect(page.locator(".diff-scroll .line.focus")).toHaveCount(0);
+
+  await scroller.evaluate((el) => el.scrollTo(0, 0));
+  const starts = disclosure("Big, at its start");
+  await starts.locator("summary").click();
+  await starts.getByRole("figure", { name: "Big, at its start" }).getByRole("button", { name: "Open big.go", exact: true }).click();
+  await expect(bigStart(page)).toBeInViewport();
+  await expect(section("Where Big starts")).toHaveAttribute("aria-current", "location");
+
+  await section("Where Big ends").click();
+  await expect(ends).toHaveAttribute("open");
+  await ends.getByRole("figure", { name: "Big, at its end" }).getByRole("button", { name: "Step 1: Big" }).click();
+  await ends.getByRole("button", { name: "Open big.go", exact: true }).click();
+  await expect(bigMiddle(page)).toBeInViewport();
+  await expect(bigStart(page)).not.toBeInViewport();
+  await expect(section("Where Big ends")).toHaveAttribute("aria-current", "location");
+});
+
 test("a line link naming another section lands on the hunk that holds the line while hunk bodies are still loading, and stays there once they arrive", async ({ app, page }) => {
   await app.signIn(page);
   const pr = await twoSectionPR(app, page);

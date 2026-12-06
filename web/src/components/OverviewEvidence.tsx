@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { api, type Media, type MediaList, type SectionPlacement } from "../lib/api";
+import { api, type Media, type MediaList, type Section, type SectionPlacement } from "../lib/api";
 import { chapterLink, placedCount, placedInOverview, stepLink, withPlacement, withSectionPlacement, type CodeShown, type CodeTarget } from "../lib/evidence";
 import { clock } from "../lib/util";
 import { CompareSlider } from "./CompareSlider";
@@ -84,6 +84,7 @@ function useSeen() {
 }
 
 type PlacedProps = { media: Media; shown: () => CodeShown; onGo: (target: CodeTarget) => void };
+type PlacedDiagramProps = PlacedProps & { within?: Section };
 
 function PlacedVideo({ media, shown, onGo }: PlacedProps) {
   const { holder, seen } = useSeen();
@@ -108,7 +109,7 @@ function PlacedVideo({ media, shown, onGo }: PlacedProps) {
   );
 }
 
-function PlacedDiagram({ media, shown, onGo }: PlacedProps) {
+export function PlacedDiagram({ media, shown, onGo, within }: PlacedDiagramProps) {
   const { holder, seen } = useSeen();
   const steps = media.diagram?.steps ?? [];
   if (!seen)
@@ -123,7 +124,7 @@ function PlacedDiagram({ media, shown, onGo }: PlacedProps) {
       steps={steps}
       follow={false}
       onFocus={() => {}}
-      stepLink={(i) => <StepLinkLine link={stepLink(media, i, shown())} onGo={onGo} />}
+      stepLink={(i) => <StepLinkLine link={stepLink(media, i, shown(), within)} onGo={onGo} />}
     />
   );
 }

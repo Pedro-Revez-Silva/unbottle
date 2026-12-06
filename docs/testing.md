@@ -857,7 +857,7 @@ section's heading, and placing it again coming back closed. A second test checks
 the last hunk of a section lands the next section's first line below its file header when
 that section has evidence.
 `server/internal/api/section_placement_test.go` covers section placement rights, refusal of
-another PR's section, of a diagram and of a second section, ordering within a section, an
+another PR's section, of a video and of a second section, ordering within a section, an
 item in the Overview and a section at once, an Overview removal leaving a section placement
 alone, edits and reordering keeping it, removal of the section, an accepted proposal and a
 return to the automatic walkthrough leaving it with no section, stale removals refused after
@@ -866,6 +866,19 @@ it was placed again, and placing or clearing it again;
 and `migrate27_test.go` that Overview placements survive the upgrade and that the previous
 release's Overview removal leaves a section placement alone. `web/unit/evidence.test.ts`
 covers which comparisons each section shows and how the panel names a placement.
+A diagram placed in a walkthrough section is covered by placement from the media panel, no
+diagram code loaded while its disclosure is closed, a reader opening it by keyboard and
+stepping through it with the diff staying put, a line step and a file outside the changes
+offering no jump, its whole-file step landing in its section, opening and stepping by touch
+within a 390 px phone, the stale warning on the closed disclosure after a push, renaming,
+reordering and deleting its section, placing it again beside an Overview placement, a
+whole-file step naming a file only another section shows, and removal in place.
+`reading.spec.ts` checks in a PR whose file is split across two sections that each section's
+diagram opens that file's part in its own section, and that another section's file, a section
+link and a line are never offered as jumps. `TestSectionPlacementOfDiagrams` covers rights,
+refusal of HTML and videos, mixed order with a comparison, a second section, both placements
+at once, edits, the stale warning, removal and recreation of its section, stale removals,
+removal and deletion; `web/unit/evidence.test.ts` covers each section-scoped step link.
 Evidence and demonstrations use synthetic data.
 
 `recording.spec.ts` uses a canvas screen and oscillator microphone with Chromium's

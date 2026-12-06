@@ -1,6 +1,6 @@
 import type { FileDiff, Media, MediaList, MediaPlacement, Section, SectionPlacement } from "./api";
 
-export type CodeTarget = { filePath: string };
+export type CodeTarget = { filePath: string; sectionKey?: string };
 
 export type StepLink =
   | { kind: "none" }
@@ -29,7 +29,7 @@ export function placedInOverview(media: Media[]) {
 const NO_SECTION_EVIDENCE: ReadonlyMap<string, Media[]> = new Map();
 
 export function placedInSections(media: Media[], sections: Section[]): ReadonlyMap<string, Media[]> {
-  const live = media.filter((m) => m.sectionPlacement?.sectionId && compareShown(m));
+  const live = media.filter((m) => m.sectionPlacement?.sectionId && (compareShown(m) || diagramShown(m)));
   if (!live.length) return NO_SECTION_EVIDENCE;
   const keyOf = new Map(sections.flatMap((s) => (!s.auto && s.id ? [[s.id, s.key] as const] : [])));
   const out = new Map<string, Media[]>();
@@ -75,18 +75,22 @@ export function placedCount(placed: Media[]) {
 
 type CodeAnchor = { sectionKey?: string; filePath?: string; line?: number };
 
-function anchorLink(anchor: CodeAnchor | undefined, noun: "step" | "chapter", shown: CodeShown): StepLink {
+const showsFile = (section: Section, filePath: string) => section.hunks.some((h) => h.file === filePath);
+
+function anchorLink(anchor: CodeAnchor | undefined, noun: "step" | "chapter", shown: CodeShown, within?: Section): StepLink {
   if (!anchor || (!anchor.filePath && !anchor.sectionKey)) return { kind: "none" };
   const { filePath, line } = anchor;
   if (!filePath) return { kind: "unavailable", reason: `Section links aren't followed here: Unbottle can't confirm the section is still the one this ${noun} was written for.` };
-  const rendered = shown.files.some((f) => f.path === filePath) && shown.sections.some((s) => s.hunks.some((h) => h.file === filePath));
-  const file = rendered ? { label: `Open ${filePath}`, target: { filePath } } : undefined;
+  const listed = shown.files.some((f) => f.path === filePath);
+  const rendered = listed && (within ? showsFile(within, filePath) : shown.sections.some((s) => showsFile(s, filePath)));
+  const file = rendered ? { label: `Open ${filePath}`, target: within ? { filePath, sectionKey: within.key } : { filePath } } : undefined;
   if (line) return { kind: "unavailable", reason: `Line ${line} isn't linked here: Unbottle doesn't record which version of ${filePath} it was written against.`, file };
-  return file ? { kind: "go", ...file } : { kind: "unavailable", reason: `${filePath} isn't in the changes shown.` };
+  if (file) return { kind: "go", ...file };
+  return { kind: "unavailable", reason: within && listed ? `${filePath} isn't in this section's changes.` : `${filePath} isn't in the changes shown.` };
 }
 
-export function stepLink(media: Media, index: number, shown: CodeShown): StepLink {
-  return anchorLink(media.diagram?.steps[index], "step", shown);
+export function stepLink(media: Media, index: number, shown: CodeShown, within?: Section): StepLink {
+  return anchorLink(media.diagram?.steps[index], "step", shown, within);
 }
 
 export function chapterLink(media: Media, index: number, shown: CodeShown): StepLink {

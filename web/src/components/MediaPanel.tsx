@@ -386,7 +386,7 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
                 {current.placement ? "Remove from Overview" : "Show in Overview"}
               </button>
             )}
-            {canPlace && current.kind === "compare" && (
+            {canPlace && (current.kind === "compare" || (current.kind === "diagram" && mode !== "diagram")) && (
               <SectionPlacementActions
                 media={current}
                 sections={sections}
