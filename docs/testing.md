@@ -834,7 +834,7 @@ ordering, edit, removal, deletion, the stale warning after a push, another PR's 
 staying in its own Overview, and one moved to another PR while the request runs; and
 `web/unit/evidence.test.ts` each link outcome.
 A placed video is covered by placement from the media panel and not from its chapter editor,
-no autoplay and no video data before play, a chapter seeking and playing it while the diff
+no autoplay and no video data or captions before play, captions shown once it plays, a chapter seeking and playing it while the diff
 stays put, a line chapter shown as not linked with its file offered, a section chapter and a
 file outside the changes by keyboard, playback in the panel pausing the Overview's and back,
 a whole-file link landing on its file, a reader seeking without removal or placement, the

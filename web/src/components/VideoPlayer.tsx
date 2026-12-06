@@ -30,6 +30,8 @@ export function VideoPlayer({
   const [loadedDur, setLoadedDur] = useState(0);
   const [failed, setFailed] = useState(false);
   const lastChapter = useRef(-1);
+  const captionsUntilPlayed = preload === "none";
+  const captionsShown = useRef(!captionsUntilPlayed);
   const chapters = media.chapters;
 
   const active = chapters.reduce((acc, c, i) => (t + 0.05 >= c.startSec ? i : acc), -1);
@@ -67,7 +69,11 @@ export function VideoPlayer({
         poster={media.posterUrl}
         controls
         preload={preload}
-        onPlay={(e) => pauseOtherVideos(e.currentTarget)}
+        onPlay={(e) => {
+          pauseOtherVideos(e.currentTarget);
+          if (!captionsShown.current) showCaptions(e.currentTarget);
+          captionsShown.current = true;
+        }}
         onTimeUpdate={(e) => setT(e.currentTarget.currentTime)}
         onLoadedMetadata={(e) => {
           setFailed(false);
@@ -75,7 +81,7 @@ export function VideoPlayer({
         }}
         onError={() => setFailed(true)}
       >
-        {media.captionsUrl && <track kind="captions" src={media.captionsUrl} srcLang="en" label="Transcript" default />}
+        {media.captionsUrl && <track kind="captions" src={media.captionsUrl} srcLang="en" label="Transcript" default={!captionsUntilPlayed} />}
       </video>
       {failed && (
         <div className="media-problem" role="alert">
@@ -147,6 +153,10 @@ export function VideoPlayer({
 
 function pauseOtherVideos(playing: HTMLVideoElement) {
   for (const other of document.querySelectorAll("video")) if (other !== playing) other.pause();
+}
+
+function showCaptions(video: HTMLVideoElement) {
+  for (const track of video.textTracks) if (track.kind === "captions" && track.mode === "disabled") track.mode = "showing";
 }
 
 // Transcript lines follow playback; clicking one seeks the video there.

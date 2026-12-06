@@ -1110,7 +1110,12 @@ test("an author places a processed video in the Overview, reviewers play it inli
   await expect(page.locator(".media-panel").getByRole("button", { name: /Overview$/ })).toHaveCount(0);
   await page.locator(".chapter-editor").getByRole("button", { name: "Cancel" }).click();
 
-  await c.step(page, "A reload shows it inline, paused, with no video data fetched before play");
+  await c.step(page, "A reload shows it inline, paused, with no video data or captions fetched before play");
+  await page.route(`**/api/prs/${pr.id}/media`, async (route) => {
+    const response = await route.fetch();
+    const media = (await response.json()) as { id: number }[];
+    await route.fulfill({ response, json: media.map((m) => (m.id === tour.id ? { ...m, transcript: "ready", captionsUrl: `/media/${tour.id}/captions.vtt` } : m)) });
+  });
   await page.getByRole("button", { name: "Hide panel" }).click();
   await page.reload();
   await expect(inline).toBeVisible();
@@ -1120,6 +1125,8 @@ test("an author places a processed video in the Overview, reviewers play it inli
   await page.waitForTimeout(500);
   expect(await paused(inline)).toBe(true);
   expect(await nothingLoaded(inline)).toBe(true);
+  const captionTrack = () => figure.locator("track").evaluate((el: HTMLTrackElement) => ({ mode: el.track.mode, loading: el.readyState !== HTMLTrackElement.NONE }));
+  expect(await captionTrack()).toEqual({ mode: "disabled", loading: false });
   await expect(chapters.getByRole("button")).toHaveText([/0:00\s+The greeting/, /0:03\s+The test/, /0:05\s+The walkthrough/, /0:07\s+The readme/]);
   await expect(link).toHaveText("Line 4 isn't linked here: Unbottle doesn't record which version of greeting.go it was written against. Open greeting.go");
 
@@ -1130,6 +1137,7 @@ test("an author places a processed video in the Overview, reviewers play it inli
   await chapters.getByRole("button", { name: /The test/ }).click();
   await expect.poll(() => time(inline)).toBeGreaterThanOrEqual(3);
   expect(await paused(inline)).toBe(false);
+  await expect.poll(captionTrack).toEqual({ mode: "showing", loading: true });
   await expect(chapters.getByRole("button", { name: /The test/ })).toHaveAttribute("aria-current", "true");
   await expect(link).toHaveText("Open greeting_test.go");
   await page.waitForTimeout(300);

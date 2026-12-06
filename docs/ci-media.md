@@ -100,7 +100,8 @@ offers a button.
 The media panel is unchanged: as with a placed comparison, it still opens on its first item,
 so a placed diagram that is the first item is also shown there, with its own player.
 
-The media list and the placement request are unchanged apart from accepting diagrams.
+The media list is unchanged; the placement request accepts diagrams as well as comparisons,
+and videos as described below.
 
 ### Showing a video in the Overview
 
@@ -109,9 +110,10 @@ or if processing failed, placement answers `422` ("a video can be placed in the 
 it has finished processing"). Images and HTML reports still get `422`. A placed video shares the row with placed comparisons and diagrams in placement order,
 and the phone fold names it ("1 comparison, 1 video").
 
-Reviewers play it inline with the browser's own video controls and its captions; it never
-plays by itself, and its player is drawn only once it scrolls near the screen (or, on a
-phone, once the fold is opened) and then fetches no video data until it is played. Its
+Reviewers play it inline with the browser's own video controls; it never plays by itself.
+Its player is drawn only once it scrolls near the screen (or, on a phone, once the fold is
+opened), when it fetches its poster image; it fetches no video data and no captions until it
+is played, and then shows its captions, which the player's own menu can turn off. Its
 transcript stays in the media panel. Playing it pauses any other video on the page, such as
 the same video in the media panel, which is drawn there too when it is the panel's selected
 or first item, as a placed comparison or diagram is.
