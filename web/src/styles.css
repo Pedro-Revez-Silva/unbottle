@@ -104,7 +104,13 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .app-bar.compact .app-nav a { padding: 4px 10px; }
 .app-bar.compact .pr-title-row { flex: 1 1 auto; }
 .app-bar.compact > *, .app-bar.compact .pr-title-row > * { flex-shrink: 0; }
-.app-bar.compact .pr-title-row, .app-bar.compact .pr-title-row h1, .app-bar.compact .crumbs { flex-shrink: 1; min-width: 0; }
+.app-bar.compact .pr-title-row, .app-bar.compact .pr-title-row h1 { flex-shrink: 1; min-width: 0; }
+.pr-labels { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; max-height: 20px; overflow: hidden; container-type: inline-size; }
+.pr-labels .label-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+@container (max-width: 64px) {
+  .pr-labels .label-chip { display: none; }
+}
+.app-bar.compact .pr-title-row .pr-labels { flex: 1 1 0; }
 .recovery-page { padding: 0 16px; }
 /* Phones: Inbox, Repositories and Settings share the bar with New PR and the account menu,
    so the brand shows only its mark (its name stays for screen readers). */
@@ -583,9 +589,9 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   .form-grid { grid-template-columns: 1fr; gap: 6px; }
   .app-bar.compact { flex-wrap: wrap; height: auto; min-height: 40px; padding: 4px 12px; row-gap: 4px; }
   .app-bar.compact .pr-title-row { display: contents; }
-  .app-bar.compact .nav-long { display: none; }
-  .app-bar.compact .brand-name { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  .app-bar.compact .nav-short { display: inline; }
+  .app-bar.compact .pr-title-row .pr-labels { order: 11; flex: 1 1 100%; max-height: none; }
+  .app-bar.compact .account { position: static; }
+  .app-bar.compact .account-menu { top: 100%; right: 8px; }
   /* The title gets its own line instead of shrinking to nothing beside the chips. */
   .pr-title-row { flex-wrap: wrap; row-gap: 4px; }
   .pr-title-row h1 { order: 10; flex-basis: 100%; font-size: 16px; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
@@ -615,10 +621,12 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
    start of their row instead, where their capped width always fits. */
 @media (max-width: 1180px) {
   .popover-anchor, .pr-meta .sync-wrap { position: static; }
+  .app-bar.compact .nav-long { display: none; }
+  .app-bar.compact .brand-name { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .app-bar.compact .nav-short { display: inline; }
   .pr-meta { position: relative; }
 }
 @media (max-width: 380px) {
-  .pr-title-row .label-chip { display: none; }
   .pr-title-row { column-gap: 6px; }
   /* Settings stays a tap away in the account menu. */
   .app-nav .nav-settings { display: none; }
@@ -628,6 +636,7 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
 .details-toggle { display: none; }
 @media (max-width: 860px), (max-height: 560px) {
   .details-toggle { display: inline-block; }
+  .pr-page:has(> .pr-header:not(.details-open)) .app-bar.compact .pr-labels { display: none; }
   .pr-header:not(.details-open) .pr-who,
   .pr-header:not(.details-open) .pr-meta > .muted,
   .pr-header:not(.details-open) .pr-actions > :not(.accent-btn),
@@ -646,6 +655,8 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
 @media (max-height: 560px) and (min-width: 561px) {
   .app-bar.compact { flex-wrap: nowrap; }
   .app-bar.compact .pr-title-row { display: flex; }
+  .pr-page:has(> .pr-header.details-open) .app-bar.compact .pr-title-row { flex-wrap: wrap; row-gap: 4px; }
+  .pr-page:has(> .pr-header.details-open) .app-bar.compact .pr-title-row .pr-labels { order: 11; flex: 1 1 100%; max-height: none; }
   .pr-title-row { flex-wrap: nowrap; }
   .pr-title-row h1 { order: 0; flex: 1 1 auto; font-size: 15px; display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
   .review-bar { margin-top: 2px; }

@@ -223,6 +223,7 @@ test("the review page keeps the app's navigation and leads back to its repositor
   const nav = page.getByRole("navigation", { name: "Main" });
   for (const name of ["Inbox", "Repositories", "Settings"]) await expect(nav.getByRole("link", { name })).toBeVisible();
   await expect(page.getByRole("link", { name: "New PR" })).toHaveCount(0);
+  await expect(page.getByRole("banner")).toHaveCount(1);
   for (const name of ["Refresh", "Mark reviewed", "Keyboard shortcuts"]) await expect(page.getByRole("button", { name })).toBeVisible();
   const repo = page.getByRole("navigation", { name: "Breadcrumbs" }).getByRole("link", { name: "project" });
   await expect(repo).toBeVisible();

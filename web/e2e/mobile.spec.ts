@@ -150,6 +150,36 @@ test("phone and landscape PR headers leave the diff most of the screen, with det
   await expectNoZoomOut(page, 320);
 });
 
+test("labels never squeeze out the repository link or the title, and the account menu opens on screen", async ({ app, browser }) => {
+  const page = await phone(browser, app, 320, 568);
+  const pr = await app.createPR(page);
+  await app.api(page, "PATCH", `/api/prs/${pr.id}/meta`, { labels: ["dependencies: infrastructure", "requires migration approval"] });
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  const repo = page.getByRole("navigation", { name: "Breadcrumbs" }).getByRole("link", { name: "project" });
+  const title = page.getByRole("heading", { name: pr.title, level: 1 });
+  const readable = (e: Element) => e.clientWidth > 0 && e.scrollWidth <= e.clientWidth;
+  const account = page.getByRole("button", { name: /^Account/ });
+  for (const [width, height] of [[320, 568], [360, 640], [402, 681], [756, 352], [861, 900], [1024, 900], [1180, 820], [1440, 900]] as const) {
+    await page.setViewportSize({ width, height });
+    expect(await repo.evaluate(readable), `repository link at ${width}x${height}`).toBe(true);
+    expect(await title.evaluate(readable), `title at ${width}x${height}`).toBe(true);
+    await account.click();
+    await expect(page.getByRole("link", { name: "Settings & API tokens" })).toBeVisible();
+    await expectOnScreen(page.locator("#account-menu"), width);
+    await page.keyboard.press("Escape");
+    await expect(account).toBeFocused();
+    await expectNoZoomOut(page, width);
+  }
+
+  await page.setViewportSize({ width: 402, height: 681 });
+  const label = page.getByRole("banner").getByText("dependencies: infrastructure", { exact: true });
+  await expect(label).toBeHidden();
+  await page.getByRole("button", { name: "Details" }).click();
+  await expect(label).toBeVisible();
+  await expectOnScreen(label, 402);
+});
+
 test("a line comment draft survives unfolding, rotating, folding and the diff collapsing", async ({ app, browser }) => {
   const page = await phone(browser, app, 360, 764);
   const id = await longTitlePR(app, page);

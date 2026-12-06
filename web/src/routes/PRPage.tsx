@@ -382,9 +382,13 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             </nav>
             <span className={`state state-${p.draft && p.state === "open" ? "draft" : p.state}`}>{p.draft && p.state === "open" ? "draft" : p.state}</span>
             <h1 title={p.title}>{p.title}</h1>
-            {p.meta.labels.map((l) => (
-              <LabelChip key={l.name} l={l} />
-            ))}
+            {p.meta.labels.length > 0 && (
+              <span className="pr-labels">
+                {p.meta.labels.map((l) => (
+                  <LabelChip key={l.name} l={l} />
+                ))}
+              </span>
+            )}
           </div>
         }
       >
@@ -395,7 +399,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           ?
         </button>
       </AppBar>
-      <header className={`pr-header ${details ? "details-open" : ""}`}>
+      <div className={`pr-header ${details ? "details-open" : ""}`}>
         <div className="pr-meta">
           <span className="pr-who">
             <strong>@{p.author}</strong> wants to merge {p.change ? <ReviewedHead pr={p} change={p.change} /> : <code>{p.headRef.replace(/^refs\/pull\/(\d+)\/head$/, "PR #$1")}</code>} into <code>{p.baseRef}</code> in{" "}
@@ -466,7 +470,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             Showing changes since {short(sinceRev.headSha)}, including any force-pushes. <Link to="/prs/$id" params={{ id: String(id) }}>Show all changes</Link>
           </div>
         )}
-      </header>
+      </div>
 
       <div className={`pr-body ${sideOpen ? "side-open" : "side-closed"} ${outlineOpen ? "outline-open" : ""}`}>
         <button
@@ -1003,10 +1007,10 @@ function PRSkeleton() {
   return (
     <div className="pr-page" aria-busy="true" aria-label="Loading pull request">
       <AppBar compact />
-      <header className="pr-header pr-skeleton">
+      <div className="pr-header pr-skeleton">
         <span className="skeleton" style={{ width: "40%", height: 20 }} />
         <span className="skeleton" style={{ width: "60%" }} />
-      </header>
+      </div>
       <div className="pr-body side-closed">
         <div className="outline pr-skeleton">
           {[70, 55, 80, 45].map((w) => (
