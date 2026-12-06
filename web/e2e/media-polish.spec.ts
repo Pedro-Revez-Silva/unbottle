@@ -1039,3 +1039,42 @@ test("an author places a diagram beside a comparison in the Overview, reviewers 
   expect(outside).toEqual([]);
   await c.hold(page);
 });
+
+test("a placed diagram that is the only media is drawn once: the media panel says it is in the Overview until asked to show it", async ({ app, page, browser }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  const flow = (await app.api(page, "POST", `/api/prs/${pr.id}/diagrams`, {
+    title: "Greeting flow",
+    steps: [
+      { title: "Message", source: "flowchart LR\n  Caller --> Message", filePath: "greeting.go", line: 4 },
+      { title: "Test", source: "flowchart LR\n  Caller --> Message\n  Test --> Message", filePath: "greeting_test.go" },
+    ],
+  })) as { id: number };
+  await app.api(page, "PUT", `/api/media/${flow.id}/placement`, { place: "overview" });
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  const panel = page.locator(".media-panel");
+  const figure = page.getByRole("region", { name: "Overview" }).getByRole("figure", { name: "Greeting flow" });
+  await expect(figure.locator(".diagram-canvas svg")).toBeVisible();
+  await expect(panel).toContainText("Greeting flow is shown in the Overview.");
+  await expect(page.locator(".diagram-canvas svg")).toHaveCount(1);
+  await expect(page.locator(".diff-pane .line.focus")).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Remove from Overview", exact: true })).toBeVisible();
+  await panel.getByRole("button", { name: "Show it here", exact: true }).click();
+  await expect(panel.locator(".diagram-canvas svg")).toBeVisible();
+  await expect(page.locator(".diagram-canvas svg")).toHaveCount(2);
+
+  const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 }, screen: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const phone = await phoneContext.newPage();
+  const mermaidChunks: string[] = [];
+  phone.on("request", (r) => {
+    if (/^\/assets\/mermaid/.test(new URL(r.url()).pathname)) mermaidChunks.push(r.url());
+  });
+  await app.signIn(phone);
+  await phone.goto(`${app.url}/prs/${pr.id}`);
+  await expect(phone.getByRole("region", { name: "Overview" }).getByRole("button", { name: "1 diagram" })).toHaveAttribute("aria-expanded", "false");
+  await expect(phone.locator(".diff-pane .line.add").first()).toBeInViewport();
+  await phone.waitForTimeout(500);
+  expect(mermaidChunks).toEqual([]);
+  await phoneContext.close();
+});
+

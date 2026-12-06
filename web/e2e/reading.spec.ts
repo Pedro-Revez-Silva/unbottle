@@ -235,12 +235,24 @@ test("a diagram placed in the Overview opens the section and file its steps name
 
   await page.locator(".diff-scroll").evaluate((el) => el.scrollTo(0, 0));
   await figure.getByRole("button", { name: "Step 3: The start, named by line" }).click();
+  await expect(figure.locator(".diagram-caption")).toHaveText("The start, named by line");
+  await page.waitForTimeout(300);
+  expect(await page.locator(".diff-scroll").evaluate((el) => el.scrollTop)).toBe(0);
   await expect(figure.locator(".diagram-link")).toHaveText("Line 14 isn't linked here: Unbottle doesn't record which version of big.go it was written against. Open big.go");
   await figure.getByRole("button", { name: "Open big.go", exact: true }).focus();
   await page.keyboard.press("Enter");
   await expect(page.locator(".diff-scroll .file-row").filter({ hasText: "big.go" }).first()).toBeInViewport();
   await expect(section("Where Big starts")).toHaveAttribute("aria-current", "location");
   await expect(page.locator(".diff-scroll .line.focus")).toHaveCount(0);
+
+  const head = ((await app.api(page, "GET", `/api/prs/${pr.id}`)) as { headSha: string }).headSha;
+  await page.goto(`${app.url}/prs/${pr.id}?since=${head}`);
+  await expect(page.getByText("No changes in this range.")).toBeVisible();
+  await expect(figure.locator(".diagram-caption")).toHaveText("The end");
+  await expect(figure.locator(".diagram-link")).toHaveText("The section this step links to isn't in the changes shown.");
+  await figure.getByRole("button", { name: "Step 2: Package seven" }).click();
+  await expect(figure.locator(".diagram-link")).toHaveText("pkg07.go isn't in the changes shown.");
+  await expect(figure.locator(".diagram-link").getByRole("button")).toHaveCount(0);
 });
 
 test("a line link naming another section lands on the hunk that holds the line while hunk bodies are still loading, and stays there once they arrive", async ({ app, page }) => {

@@ -92,8 +92,16 @@ describe("placed diagrams", () => {
     expect(stepLink(diagram(), 1, shown)).toEqual({ kind: "go", label: "Go to section “Core”", target: { sectionKey: "auto:core" } });
     expect(stepLink(diagram(), 2, shown)).toEqual({ kind: "go", label: "Open a.go", target: { sectionKey: undefined, filePath: "a.go" } });
     expect(stepLink(diagram(), 3, shown)).toEqual({ kind: "none" });
-    expect(stepLink(diagram(), 5, shown)).toEqual({ kind: "unavailable", reason: "The section this step links to isn't in this walkthrough." });
+    expect(stepLink(diagram(), 5, shown)).toEqual({ kind: "unavailable", reason: "The section this step links to isn't in the changes shown." });
     expect(stepLink(diagram(), 6, shown)).toEqual({ kind: "unavailable", reason: "b.go isn't in the changes shown." });
     expect(stepLink(diagram(), 9, shown)).toEqual({ kind: "none" });
+    const unlisted = { ...shown, sections: [{ ...shown.sections[0], hunks: [] }] };
+    expect(stepLink(diagram(), 2, unlisted)).toEqual({ kind: "unavailable", reason: "a.go isn't in the changes shown." });
+    expect(stepLink(diagram(), 0, unlisted)).toEqual({
+      kind: "unavailable",
+      reason: "Line 3 isn't linked here: Unbottle doesn't record which version of a.go it was written against.",
+      file: undefined,
+    });
+    expect(stepLink(diagram(), 1, { files: [], sections: [] })).toEqual({ kind: "unavailable", reason: "The section this step links to isn't in the changes shown." });
   });
 });

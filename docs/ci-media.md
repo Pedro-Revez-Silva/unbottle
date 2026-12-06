@@ -84,12 +84,20 @@ a diagram loses steps while a reader is on a later one, the player moves to its 
 In the Overview, stepping never moves the diff by itself, and a step's link is offered only
 where its target can be established:
 
-- A link to a walkthrough section goes to that section, if the walkthrough on screen has it.
+- A link to a walkthrough section goes to that section, if the changes shown include it.
 - A link to a whole file opens that file, if it is in the changes shown.
 - A link to a line is not offered as a jump. Unbottle doesn't record which version of the
   code, or which side of a diff, a step's line was written against, so the step says so and
   offers to open the file instead when it is in the changes shown. In the media panel,
   **Follow along in code** works as before.
+
+Where a step's target isn't in the changes shown, for example in a range with no changes or
+while the walkthrough can't be read, the step says so and offers no button.
+
+So that a placed item is drawn once, the media panel doesn't open by itself on something the
+Overview shows: with nothing chosen it shows the first item that isn't placed, and when every
+item is placed it says the item is shown in the Overview, with **Show it here** to open it in
+the panel. An item chosen in the panel stays open there.
 
 The media list and the placement request are unchanged apart from accepting diagrams.
 

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { api, uploadMedia, type Chapter, type DiagramStep, type Media, type MediaList, type Section } from "../lib/api";
-import { withPlacement } from "../lib/evidence";
+import { placedInOverview, withPlacement } from "../lib/evidence";
 import { bytes, clock } from "../lib/util";
 import { CompareSlider } from "./CompareSlider";
 import { DiagramPlayer } from "./DiagramPlayer";
@@ -42,7 +42,10 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
   // Resolves once the list has been refetched, so a newly created item can be selected.
   const invalidate = () => qc.invalidateQueries({ queryKey: ["media", prId] });
 
-  const current = media.find((m) => m.id === selected) ?? media[0];
+  const chosen = media.find((m) => m.id === selected);
+  const inOverview = new Set(placedInOverview(media).map((m) => m.id));
+  const current = chosen ?? media.find((m) => !inOverview.has(m.id)) ?? media[0];
+  const shownInOverview = !chosen && !!current && inOverview.has(current.id) && mode === "view";
 
   // Each upload keeps its own id: several files can be in flight, and a failed one keeps its
   // file so it can be retried.
@@ -311,12 +314,20 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
             />
           )}
           {current.kind === "image" && current.url && <img className="media-img" src={current.url} alt={current.title} />}
-          {current.kind === "compare" && current.url && current.beforeUrl && <CompareSlider key={current.id} media={current} />}
+          {shownInOverview && (
+            <p className="muted small">
+              {current.title} is shown in the Overview.{" "}
+              <button className="link small" onClick={() => select(current)}>
+                Show it here
+              </button>
+            </p>
+          )}
+          {!shownInOverview && current.kind === "compare" && current.url && current.beforeUrl && <CompareSlider key={current.id} media={current} />}
           {current.kind === "html" && current.url && (
             // Served with a CSP sandbox header too; the iframe sandbox gives it an opaque origin.
             <iframe className="media-html" src={current.url} sandbox="allow-scripts" title={current.title} />
           )}
-          {current.kind === "diagram" && current.diagram && mode !== "diagram" && (
+          {!shownInOverview && current.kind === "diagram" && current.diagram && mode !== "diagram" && (
             <DiagramPlayer key={current.id} steps={current.diagram.steps} onFocus={onFocus} follow={follow} />
           )}
           {current.kind === "diagram" && current.diagram && mode === "diagram" && (

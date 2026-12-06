@@ -299,7 +299,7 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .overview-evidence .diagram { flex: 0 1 auto; width: 360px; min-width: 0; max-width: calc(100% - 102px); gap: 4px; }
 .overview-evidence .diagram-canvas { height: var(--evidence-height); min-height: 0; padding: 6px; }
 .overview-evidence .diagram-canvas svg { max-height: 100%; }
-.overview-evidence .diagram-controls { flex-wrap: wrap; }
+.overview-evidence .diagram-controls, .overview-evidence .steps-dots { flex-wrap: wrap; }
 .overview-evidence .diagram-caption, .overview-evidence .diagram-link { margin: 0; overflow-wrap: anywhere; }
 .overview-evidence .diagram-waiting p { margin: 0; }
 .overview-evidence .large .diagram { width: 100%; max-width: 100%; }

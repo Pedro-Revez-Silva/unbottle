@@ -378,7 +378,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           canPlace={canWrite}
           check={evidenceCheck}
           open={evidenceOpen}
-          shown={() => ({ files: manifest.data?.files ?? [], sections })}
+          shown={() => ({ files: manifest.data?.files ?? [], sections: hasFiles ? sections : [] })}
           onGo={(target) => setFocus({ ...target })}
         />
       </OverviewCard>

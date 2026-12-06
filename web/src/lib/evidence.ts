@@ -35,9 +35,10 @@ export function stepLink(media: Media, index: number, shown: CodeShown): StepLin
     const section = shown.sections.find((s) => s.key === sectionKey);
     return section
       ? { kind: "go", label: `Go to section “${section.title}”`, target: { sectionKey } }
-      : { kind: "unavailable", reason: "The section this step links to isn't in this walkthrough." };
+      : { kind: "unavailable", reason: "The section this step links to isn't in the changes shown." };
   }
-  const file = shown.files.some((f) => f.path === filePath) ? { label: `Open ${filePath}`, target: { sectionKey, filePath } } : undefined;
+  const rendered = shown.files.some((f) => f.path === filePath) && shown.sections.some((s) => s.hunks.some((h) => h.file === filePath));
+  const file = rendered ? { label: `Open ${filePath}`, target: { sectionKey, filePath } } : undefined;
   if (line) return { kind: "unavailable", reason: `Line ${line} isn't linked here: Unbottle doesn't record which version of ${filePath} it was written against.`, file };
   return file ? { kind: "go", ...file } : { kind: "unavailable", reason: `${filePath} isn't in the changes shown.` };
 }
