@@ -373,6 +373,13 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   });
   virtualizer.current = v;
 
+  // Wrapped lines have measured heights; drop them when going back to fixed-height lines,
+  // and re-place every row when the line height changes with the pointer.
+  useEffect(() => {
+    v.measure();
+  }, [wrap, lineH, v]);
+
+  const items = v.getVirtualItems();
   const lastSectionIndex = useMemo(() => {
     for (let i = rows.length - 1; i >= 0; i--) if (rows[i].t === "section") return i;
     return -1;
@@ -386,14 +393,6 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     const room = lastSectionHeight ? Math.max(0, Math.round(scrollRectHeight - lastSectionHeight)) : 0;
     if (room !== roomAfterLastSection) setRoomAfterLastSection(room);
   }, [lastSectionIndex, lastRowEnd, lastSectionStart, scrollRectHeight, roomAfterLastSection]);
-
-  // Wrapped lines have measured heights; drop them when going back to fixed-height lines,
-  // and re-place every row when the line height changes with the pointer.
-  useEffect(() => {
-    v.measure();
-  }, [wrap, lineH, v]);
-
-  const items = v.getVirtualItems();
   const firstIndex = items[0]?.index ?? 0;
   const lastIndex = items[items.length - 1]?.index ?? -1;
   const offset = v.scrollOffset ?? 0;
@@ -554,7 +553,9 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     if (i >= 0) v.scrollToIndex(i, { align: "center" });
   }, [lineFocus]);
 
+  const pendingFocus = useRef<{ focus: Focus; hunkId: string } | null>(null);
   const doFocus = (f: Focus) => {
+    pendingFocus.current = null;
     let idx = -1;
     let target: { hunkId: string; line: number } | null = null;
     if (f.filePath && f.line) {
@@ -579,7 +580,10 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
           return f.line! >= start - 3 && f.line! <= start + n + 3;
         });
         const h = idx >= 0 ? (rows[idx] as HunkRowT).hunk : undefined;
-        if (h) p.requestLines([h.id]);
+        if (h && !p.lines.has(h.id)) {
+          pendingFocus.current = { focus: f, hunkId: h.id };
+          p.requestLines([h.id]);
+        }
       }
       setHighlightLine({ file: f.filePath, line: f.line, left });
     }
@@ -601,6 +605,18 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     if (p.focus) doFocus(p.focus);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.focus]);
+
+  useEffect(() => {
+    const pf = pendingFocus.current;
+    if (pf && p.lines.has(pf.hunkId)) {
+      pendingFocus.current = null;
+      jump(pf.focus);
+    }
+  }, [p.lines, jump]);
+
+  useEffect(() => {
+    pendingFocus.current = null;
+  }, [p.diffKey]);
 
   useImperativeHandle(ref, () => ({
     focus: doFocus,
@@ -797,7 +813,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
         )}
         {p.toolbarEnd}
       </div>
-      <div className="sr-only diff-live" role="status" aria-live="polite" aria-atomic="true">
+      <div className="sr-only diff-live" aria-live="polite" aria-atomic="true">
         {announcement}
       </div>
       <div className="diff-viewport">

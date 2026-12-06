@@ -457,7 +457,7 @@ test("an unknown address shows the app's navigation and ways back, by mouse and 
   await expect(page).toHaveTitle("Page not found · Unbottle");
   await page.getByRole("link", { name: "Browse repositories" }).click();
   await expect(page.getByRole("heading", { name: "Repositories", level: 1 })).toBeVisible();
-  await expect(page).toHaveTitle("Unbottle");
+  await expect(page).toHaveTitle("Repositories · Unbottle");
 
   await page.goto(`${app.url}/prs/999/files`);
   await expect(page.getByRole("heading", { name: "Page not found", level: 1 })).toBeVisible();
@@ -1017,11 +1017,6 @@ test("a Conversation link to a line just below a long, unmeasured thread brings 
   await app.api(page, "POST", `/api/prs/${pr.id}/comments`, { body: long, filePath: "mod-018.ts", line: 120, side: "RIGHT" });
   await app.api(page, "POST", `/api/prs/${pr.id}/comments`, { body: "Jump target on line 123", filePath: "mod-018.ts", line: 123, side: "RIGHT" });
   await page.reload();
-  const merge = page.getByRole("button", { name: "Merge…", exact: true });
-  const everyBody = page.waitForResponse(async (r) => r.url().includes("/hunks?") && Object.keys(await r.json()).length > 15);
-  await merge.click();
-  await everyBody;
-  await merge.click();
   await page.getByRole("tab", { name: /Conversation/ }).click();
   await expect(page.locator(".diff-scroll .thread").filter({ hasText: "preceding discussion" })).toHaveCount(0);
   await page.getByRole("button", { name: "mod-018.ts:123", exact: true }).click();
