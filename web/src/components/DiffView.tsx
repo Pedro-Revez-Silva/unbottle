@@ -511,11 +511,6 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   const doFocus = (f: Focus) => {
     let idx = -1;
     let target: { hunkId: string; line: number } | null = null;
-    const inFocusedSection = (r: Row) => r.t !== "section" && r.sectionKey === f.sectionKey;
-    const findPreferringSection = (match: (r: Row) => boolean) => {
-      const inSection = f.sectionKey ? rows.findIndex((r) => match(r) && inFocusedSection(r)) : -1;
-      return inSection >= 0 ? inSection : rows.findIndex(match);
-    };
     if (f.filePath && f.line) {
       const left = f.side === "LEFT";
       idx = rows.findIndex((r) => {
@@ -532,7 +527,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       });
       if (idx < 0) {
         // Line not loaded yet or outside the diff: fall back to the nearest hunk in that file.
-        idx = findPreferringSection((r) => {
+        idx = rows.findIndex((r) => {
           if (r.t !== "hunk" || r.file.path !== f.filePath) return false;
           const [start, n] = left ? [r.hunk.oldStart, r.hunk.oldLines] : [r.hunk.newStart, r.hunk.newLines];
           return f.line! >= start - 3 && f.line! <= start + n + 3;
@@ -543,7 +538,9 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       setHighlightLine({ file: f.filePath, line: f.line, left });
     }
     if (idx < 0 && f.hunkId) idx = rows.findIndex((r) => r.t === "hunk" && r.hunk.id === f.hunkId);
-    if (idx < 0 && f.filePath) idx = findPreferringSection((r) => r.t === "file" && r.file.path === f.filePath);
+    const fileRowIn = (sectionKey?: string) => rows.findIndex((r) => r.t === "file" && r.file.path === f.filePath && (!sectionKey || r.sectionKey === sectionKey));
+    if (idx < 0 && f.filePath && !f.line && f.sectionKey) idx = fileRowIn(f.sectionKey);
+    if (idx < 0 && f.filePath) idx = fileRowIn();
     if (idx < 0 && f.sectionKey) idx = rows.findIndex((r) => r.t === "section" && r.section.key === f.sectionKey);
     if (idx >= 0) {
       if (target) setLineFocus(target);

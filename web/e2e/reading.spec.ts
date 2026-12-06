@@ -32,14 +32,14 @@ const lines = (n: number, label: string) => Array.from({ length: n }, (_, j) => 
 
 // A branch with enough files to scroll: a long file changed in two distant places,
 // twelve new Go files, and one very long line.
-async function manyFilePR(app: App, page: Page) {
+async function manyFilePR(app: App, page: Page, bigChanges = [10, 180]) {
   const source = app.git("rev-parse", "--show-toplevel");
   app.git("checkout", "-q", "main");
   writeFileSync(resolve(source, "big.go"), `package many\n\nfunc Big() {\n${lines(200, "base")}\n}\n`);
   app.git("add", ".");
   app.git("-c", "commit.gpgsign=false", "commit", "-qm", "Big file");
   app.git("checkout", "-q", "-b", "feature/many");
-  writeFileSync(resolve(source, "big.go"), `package many\n\nfunc Big() {\n${lines(200, "base").replace("base 10\n", "changed 10\n").replace("base 180\n", "changed 180\n")}\n}\n`);
+  writeFileSync(resolve(source, "big.go"), `package many\n\nfunc Big() {\n${bigChanges.reduce((text, n) => text.replace(`base ${n}\n`, `changed ${n}\n`), lines(200, "base"))}\n}\n`);
   for (let i = 0; i < 12; i++) {
     const body = lines(30, "line");
     writeFileSync(resolve(source, `pkg${String(i).padStart(2, "0")}.go`), `package many\n\nfunc F${i}() {\n${body}\n}\n`);
@@ -103,15 +103,15 @@ type Diff = { files: { path: string; hunks: { id: string }[] }[] };
 type Walk = { sections: { key: string; title: string; auto: boolean }[] };
 
 async function twoSectionPR(app: App, page: Page) {
-  const pr = await manyFilePR(app, page);
+  const pr = await manyFilePR(app, page, [10, 18, 180]);
   const diff = (await app.api(page, "GET", `/api/prs/${pr.id}/diff`)) as Diff;
   const hunks = (path: string) => diff.files.find((f) => f.path === path)!.hunks.map((h) => h.id);
-  const [bigStart, bigEnd] = hunks("big.go");
-  expect(bigEnd, "big.go changes in two separate hunks").toBeDefined();
+  const [bigStart, bigMiddle, bigEnd] = hunks("big.go");
+  expect(bigEnd, "big.go changes in three separate hunks").toBeDefined();
   const walkthrough = (await app.api(page, "PUT", `/api/prs/${pr.id}/walkthrough`, {
     sections: [
       { title: "Where Big starts", body: "", hunks: [bigStart, ...hunks("pkg01.go"), ...hunks("pkg02.go")] },
-      { title: "Where Big ends", body: "", hunks: [...["pkg03.go", "pkg04.go", "pkg05.go", "pkg06.go"].flatMap(hunks), bigEnd] },
+      { title: "Where Big ends", body: "", hunks: [...["pkg03.go", "pkg04.go", "pkg05.go", "pkg06.go"].flatMap(hunks), bigMiddle, bigEnd] },
     ],
   })) as Walk;
   const key = (title: string) => walkthrough.sections.find((s) => s.title === title)!.key;
@@ -119,6 +119,7 @@ async function twoSectionPR(app: App, page: Page) {
 }
 
 const bigStart = (page: Page) => page.locator(".diff-scroll .line").filter({ hasText: "changed 10" });
+const bigMiddle = (page: Page) => page.locator(".diff-scroll .line").filter({ hasText: /\bchanged 18\b/ });
 const bigEnd = (page: Page) => page.locator(".diff-scroll .line").filter({ hasText: "changed 180" });
 
 test("a file chosen inside a walkthrough section opens that section's part of it, by mouse on a desktop and by keyboard in the phone drawer", async ({ app, page }) => {
@@ -132,7 +133,7 @@ test("a file chosen inside a walkthrough section opens that section's part of it
   await section("Where Big ends").click();
   await expect(section("Where Big ends")).toHaveAttribute("aria-current", "location");
   await outline.getByRole("button", { name: "big.go", exact: true }).click();
-  await expect(bigEnd(page)).toBeInViewport();
+  await expect(bigMiddle(page)).toBeInViewport();
   await expect(bigStart(page)).not.toBeInViewport();
   await expect(section("Where Big ends")).toHaveAttribute("aria-current", "location");
   await expect(outline.locator('.outline-files [aria-current="location"]')).toHaveText("big.go");
@@ -140,7 +141,7 @@ test("a file chosen inside a walkthrough section opens that section's part of it
   await section("Where Big starts").click();
   await outline.getByRole("button", { name: "big.go", exact: true }).click();
   await expect(bigStart(page)).toBeInViewport();
-  await expect(bigEnd(page)).not.toBeInViewport();
+  await expect(bigMiddle(page)).not.toBeInViewport();
   await expect(section("Where Big starts")).toHaveAttribute("aria-current", "location");
 
   await section("Other changes").click();
@@ -150,18 +151,20 @@ test("a file chosen inside a walkthrough section opens that section's part of it
 
   await page.setViewportSize({ width: 390, height: 844 });
   const drawer = page.getByRole("button", { name: /^☰ Walkthrough/ });
-  await drawer.focus();
-  await page.keyboard.press("Enter");
-  await expect(outline).toBeVisible();
+  const openDrawer = async () => {
+    await drawer.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => outline.evaluate((e) => e.contains(document.activeElement))).toBe(true);
+  };
+  await openDrawer();
   await section("Where Big ends").focus();
   await page.keyboard.press("Enter");
   await expect(outline).toBeHidden();
-  await drawer.focus();
-  await page.keyboard.press("Enter");
+  await openDrawer();
   await outline.getByRole("button", { name: "big.go", exact: true }).focus();
   await page.keyboard.press("Enter");
   await expect(outline).toBeHidden();
-  await expect(bigEnd(page)).toBeInViewport();
+  await expect(bigMiddle(page)).toBeInViewport();
   await expect(bigStart(page)).not.toBeInViewport();
 });
 
@@ -178,20 +181,59 @@ test("a diagram step naming a section and file opens that section's part, while 
   });
   await page.goto(`${app.url}/prs/${pr.id}`);
   await expect(page.locator(".line:not(.placeholder)").first()).toBeVisible();
+  const outline = page.getByRole("navigation", { name: "Walkthrough" });
+  const section = (title: string) => outline.locator("button.outline-section").filter({ hasText: title });
 
   await page.locator("aside.side .tabs").getByText(/^Conversation/).click();
   await page.locator("aside.side").getByRole("button", { name: "big.go:184", exact: true }).click();
   await expect(bigEnd(page)).toBeInViewport();
   await expect(bigStart(page)).not.toBeInViewport();
 
+  await section("Where Big starts").click();
+  await expect(bigStart(page)).toBeInViewport();
+  await expect(bigMiddle(page)).not.toBeInViewport();
   await page.locator("aside.side .tabs").getByText(/^Media/).click();
   await expect(page.getByRole("button", { name: "Step 1: The end" })).toHaveAttribute("aria-current", "step");
-  await expect(bigEnd(page)).toBeInViewport();
+  await expect(bigMiddle(page)).toBeInViewport();
   await expect(bigStart(page)).not.toBeInViewport();
+  await expect(section("Where Big ends")).toHaveAttribute("aria-current", "location");
   await page.getByRole("button", { name: "Next step" }).click();
   await expect(page.getByRole("button", { name: "Step 2: The start, named by line" })).toHaveAttribute("aria-current", "step");
   await expect(bigStart(page)).toBeInViewport();
   await expect(bigStart(page)).toHaveClass(/\bfocus\b/);
+});
+
+test("a line link naming another section lands on the hunk that holds the line while hunk bodies are still loading, and stays there once they arrive", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await twoSectionPR(app, page);
+  await app.api(page, "POST", `/api/prs/${pr.id}/diagrams`, {
+    title: "Just after the start",
+    steps: [{ title: "Line 17", source: "graph LR\n  A --> B", sectionKey: pr.ends, filePath: "big.go", line: 17 }],
+  });
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await page.route(`**/api/prs/${pr.id}/hunks*`, async (route) => {
+    await released;
+    await route.fallback();
+  });
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  const outline = page.getByRole("navigation", { name: "Walkthrough" });
+  const section = (title: string) => outline.locator("button.outline-section").filter({ hasText: title });
+  await expect(section("Other changes")).toBeVisible();
+  await page.locator("aside.side .tabs").getByText(/^Conversation/).click();
+  await section("Other changes").click();
+  await expect(section("Other changes")).toHaveAttribute("aria-current", "location");
+
+  await page.locator("aside.side .tabs").getByText(/^Media/).click();
+  await expect(page.getByRole("button", { name: "Step 1: Line 17" })).toHaveAttribute("aria-current", "step");
+  const hunk = (header: string) => page.locator(".diff-scroll .hunk-row").filter({ hasText: header });
+  await expect(hunk("+11,7 @@")).toBeInViewport();
+  await expect(hunk("+19,7 @@")).not.toBeInViewport();
+  release();
+  const line17 = page.locator(".diff-scroll .line").filter({ hasText: /\bbase 13\b/ });
+  await expect(line17).toBeInViewport();
+  await expect(line17).toHaveClass(/\bfocus\b/);
+  await expect(hunk("+19,7 @@")).not.toBeInViewport();
 });
 
 test("wrapping long lines measures rows and unwrapping restores fixed heights", async ({ app, page }) => {
