@@ -1250,3 +1250,241 @@ test("an author places a processed video in the Overview, reviewers play it inli
   expect(outside).toEqual([]);
   await c.hold(page);
 });
+
+type WalkthroughSections = { sections: { key: string; id?: number; title: string; auto: boolean; hunks: { file: string; hunkId: string }[] }[] };
+
+test("an author places a comparison in a walkthrough section, reviewers open it between that section's explanation and its code, and it stays only with that section", async ({ app, page, browser }, info) => {
+  const c = captions(info);
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  const auto = (await app.api(page, "GET", `/api/prs/${pr.id}/walkthrough`)) as WalkthroughSections;
+  const hunksOf = (file: string) => auto.sections.flatMap((s) => s.hunks).filter((h) => h.file === file).map((h) => h.hunkId);
+  const written = (await app.api(page, "PUT", `/api/prs/${pr.id}/walkthrough`, {
+    sections: [
+      { title: "The greeting", body: "Why the greeting changed.", hunks: hunksOf("greeting.go") },
+      { title: "Its test", body: "The test pins a non-empty greeting.", hunks: hunksOf("greeting_test.go") },
+    ],
+  })) as WalkthroughSections;
+  const [greetingSection, testSection] = written.sections;
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await openMedia(page);
+  await fileInput(page).setInputFiles([before, after]);
+  await expect(page.locator(".media-tab")).toHaveCount(2);
+  await page.getByRole("button", { name: "Compare", exact: true }).click();
+  const editor = page.locator(".compare-editor");
+  await editor.getByRole("textbox", { name: "Comparison title" }).fill("Sign-in button");
+  await editor.getByRole("combobox").first().selectOption({ label: "login-before" });
+  await editor.getByRole("combobox").last().selectOption({ label: "login-after" });
+  await editor.getByRole("button", { name: "Create comparison" }).click();
+  await expect(page.locator(".media-tab.active")).toContainText("Sign-in button");
+  const comparison = ((await app.api(page, "GET", `/api/prs/${pr.id}/media`)) as { id: number; title: string }[]).find((m) => m.title === "Sign-in button")!;
+  const mediaFiles: string[] = [];
+  const watchMedia = (p: Page) =>
+    p.on("request", (r) => {
+      const path = new URL(r.url()).pathname;
+      if (path.startsWith(`/media/${comparison.id}/`)) mediaFiles.push(path);
+    });
+  const panel = page.locator(".media-panel");
+  const sectionRow = (id: number) => page.locator(`[id="section-s:${id}"]`);
+  const disclosure = page.locator(".section-evidence");
+  const summary = disclosure.locator("summary");
+  const fileRow = (p: Page, file: string) => p.locator(".diff-scroll .file-row").filter({ hasText: file });
+  const between = async (p: Page, sectionId: number, file: string) => {
+    const explanation = (await p.locator(`[id="section-s:${sectionId}"] .section-body`).boundingBox())!;
+    const shown = (await p.locator(".section-evidence").boundingBox())!;
+    const code = (await fileRow(p, file).boundingBox())!;
+    return explanation.y + explanation.height <= shown.y && shown.y + shown.height <= code.y;
+  };
+
+  await c.step(page, "Nothing is placed: no section shows evidence");
+  await expect(sectionRow(testSection.id!)).toContainText("The test pins a non-empty greeting.");
+  await expect(disclosure).toHaveCount(0);
+
+  await c.step(page, "The author places the comparison in section 2 from the media panel");
+  await expect(panel.getByRole("combobox", { name: "Walkthrough section" }).locator("option")).toHaveText(["1. The greeting", "2. Its test"]);
+  await panel.getByRole("combobox", { name: "Walkthrough section" }).selectOption({ label: "2. Its test" });
+  await panel.getByRole("button", { name: "Place in section", exact: true }).click();
+  await expect(panel.getByRole("button", { name: "Remove from section", exact: true })).toBeFocused();
+  await expect(panel).toContainText("In section 2, “Its test”");
+  await expect(panel.getByRole("button", { name: "Show in Overview", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Overview" }).getByRole("figure")).toHaveCount(0);
+  await expect(summary).toHaveText("Before/after: Sign-in button");
+
+  await c.step(page, "Reopened, it is a closed disclosure after the section's explanation and before its code, and its images are not fetched");
+  await page.getByRole("button", { name: "Hide panel" }).click();
+  watchMedia(page);
+  await page.reload();
+  await expect(summary).toBeVisible();
+  expect(await between(page, testSection.id!, "greeting_test.go")).toBe(true);
+  await expect(disclosure).not.toHaveAttribute("open");
+  await expect(disclosure.locator("img")).toHaveCount(0);
+  await page.waitForTimeout(300);
+  expect(mediaFiles).toEqual([]);
+
+  await c.step(page, "A reviewer opens it with the keyboard, drives the slider and closes it again");
+  expect((await fetch(`${app.github}/_fake/permission?repo=fixture/project&login=reviewer&perm=pull`, { method: "POST" })).ok).toBe(true);
+  const reviewerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const reviewer = await reviewerContext.newPage();
+  watchMedia(reviewer);
+  await app.signIn(reviewer, "reviewer");
+  await reviewer.goto(`${app.url}/prs/${pr.id}`);
+  const seenSummary = reviewer.locator(".section-evidence summary");
+  await seenSummary.focus();
+  await reviewer.keyboard.press("Enter");
+  const seen = reviewer.locator(".section-evidence").getByRole("figure", { name: "Sign-in button" });
+  await expect(seen.getByRole("img", { name: "Sign-in button (before)" })).toHaveJSProperty("naturalWidth", 320);
+  expect(await between(reviewer, testSection.id!, "greeting_test.go")).toBe(true);
+  await reviewer.keyboard.press("Tab");
+  const slider = seen.getByRole("slider", { name: "Before / after position" });
+  await expect(slider).toBeFocused();
+  await reviewer.keyboard.press("End");
+  await expect(slider).toHaveAttribute("aria-valuenow", "100");
+  await expect(seen.getByRole("button")).toHaveText(["Enlarge"]);
+  await reviewer.keyboard.press("Shift+Tab");
+  await expect(seenSummary).toBeFocused();
+  await reviewer.keyboard.press("Space");
+  await expect(reviewer.locator(".section-evidence img")).toHaveCount(0);
+  await expect(reviewer.locator(".section-evidence")).not.toHaveAttribute("open");
+
+  await c.step(page, "The reviewer's section keys and file links still land on the code");
+  await reviewer.locator("body").click({ position: { x: 5, y: 5 } });
+  await reviewer.getByRole("navigation", { name: "Walkthrough" }).getByRole("button", { name: /^Its test/ }).click();
+  await reviewer.getByRole("navigation", { name: "Walkthrough" }).getByRole("button", { name: "greeting_test.go", exact: true }).click();
+  await expect(reviewer.locator(".diff-pane .line.add").filter({ hasText: 'if Message() == ""' })).toBeInViewport();
+  await reviewer.keyboard.press("p");
+  await expect(reviewer.locator(`[id="section-s:${greetingSection.id}"]`)).toBeInViewport();
+  await reviewer.keyboard.press("n");
+  await expect(reviewer.locator(`[id="section-s:${testSection.id}"] h2`)).toBeInViewport();
+  expect(await app.api(reviewer, "PUT", `/api/media/${comparison.id}/section-placement`, { sectionId: testSection.id }).catch((e: Error) => e.message)).toContain("403");
+  await reviewerContext.close();
+
+  await c.step(page, "On a phone it fits the screen and opens by touch");
+  const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 }, screen: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const phone = await phoneContext.newPage();
+  await app.signIn(phone);
+  await phone.goto(`${app.url}/prs/${pr.id}`);
+  const phoneSummary = phone.locator(".section-evidence summary");
+  await phoneSummary.scrollIntoViewIfNeeded();
+  expect((await phoneSummary.boundingBox())!.height).toBeGreaterThanOrEqual(32);
+  await phoneSummary.tap();
+  const onPhone = phone.locator(".section-evidence").getByRole("figure", { name: "Sign-in button" });
+  await expect(onPhone.getByRole("img", { name: "Sign-in button (after)" })).toHaveJSProperty("naturalWidth", 320);
+  const phoneBox = (await onPhone.boundingBox())!;
+  expect(phoneBox.x).toBeGreaterThanOrEqual(0);
+  expect(phoneBox.x + phoneBox.width).toBeLessThanOrEqual(390);
+  expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await phoneContext.close();
+
+  await c.step(page, "Renaming and reordering the sections in the walkthrough editor keeps it with its section");
+  const walkthrough = page.getByRole("navigation", { name: "Walkthrough" });
+  await walkthrough.getByRole("button", { name: "Edit", exact: true }).click();
+  const wtEditor = page.locator(".wt-editor");
+  await wtEditor.getByRole("textbox", { name: "Section 2 title" }).fill("Its test, renamed");
+  await wtEditor.getByRole("button", { name: "Move section 2 up" }).click();
+  await wtEditor.getByRole("button", { name: "Save walkthrough", exact: true }).click();
+  await expect(wtEditor).toBeHidden();
+  await expect(sectionRow(testSection.id!).locator("h2")).toHaveText("Its test, renamed");
+  await expect(sectionRow(testSection.id!).locator(".section-num")).toHaveText("1");
+  expect(await between(page, testSection.id!, "greeting_test.go")).toBe(true);
+  await page.getByRole("button", { name: /^Panel/ }).click();
+  await openMedia(page);
+  await page.locator(".media-tab").filter({ hasText: "Sign-in button" }).click();
+  await expect(panel).toContainText("In section 1, “Its test, renamed”");
+
+  await c.step(page, "Deleting its section unplaces it and says so, and a new section with the same title does not take it");
+  await walkthrough.getByRole("button", { name: "Edit", exact: true }).click();
+  await wtEditor.getByRole("button", { name: "Delete section 1 (its hunks become unassigned)" }).click();
+  await wtEditor.getByRole("button", { name: "+ Section", exact: true }).click();
+  await wtEditor.getByRole("textbox", { name: "Section 2 title" }).fill("Its test, renamed");
+  await wtEditor.getByRole("combobox", { name: /^Move greeting_test\.go / }).selectOption({ label: "2. Its test, renamed" });
+  await wtEditor.getByRole("button", { name: "Save walkthrough", exact: true }).click();
+  await expect(wtEditor).toBeHidden();
+  const recreated = ((await app.api(page, "GET", `/api/prs/${pr.id}/walkthrough`)) as WalkthroughSections).sections.find((s) => s.title === "Its test, renamed")!;
+  expect(recreated.id).not.toBe(testSection.id);
+  await expect(sectionRow(recreated.id!)).toBeVisible();
+  await expect(disclosure).toHaveCount(0);
+  await expect(panel).toContainText("Its walkthrough section was removed.");
+  await expect(panel.getByRole("button", { name: "Remove from section", exact: true })).toHaveCount(0);
+
+  await c.step(page, "The author places it again, in section 1");
+  await panel.getByRole("combobox", { name: "Walkthrough section" }).selectOption({ label: "1. The greeting" });
+  await panel.getByRole("button", { name: "Place in section", exact: true }).click();
+  await expect(panel).toContainText("In section 1, “The greeting”");
+  await expect(summary).toBeVisible();
+  expect(await between(page, greetingSection.id!, "greeting.go")).toBe(true);
+
+  await c.step(page, "Shown in the Overview as well, it stays in its section, and removing it from the Overview leaves it there");
+  await panel.getByRole("button", { name: "Show in Overview", exact: true }).click();
+  const overviewRegion = page.getByRole("region", { name: "Overview" });
+  await expect(overviewRegion.getByRole("figure", { name: "Sign-in button" })).toBeVisible();
+  await expect(summary).toBeVisible();
+  await overviewRegion.getByRole("figure", { name: "Sign-in button" }).getByRole("button", { name: "Remove from Overview", exact: true }).click();
+  await expect(overviewRegion.getByRole("figure")).toHaveCount(0);
+  await expect(summary).toBeVisible();
+  await expect(panel).toContainText("In section 1, “The greeting”");
+
+  await c.step(page, "Removing it from the section in place leaves focus on that section's heading and keeps it in the media library");
+  await summary.click();
+  const placed = disclosure.getByRole("figure", { name: "Sign-in button" });
+  await placed.getByRole("button", { name: "Remove from section", exact: true }).click();
+  await expect(disclosure).toHaveCount(0);
+  await expect(sectionRow(greetingSection.id!).locator("h2")).toBeFocused();
+  await expect(page.locator(".media-tab").filter({ hasText: "Sign-in button" })).toHaveCount(1);
+  await expect(panel.getByRole("button", { name: "Place in section", exact: true })).toBeVisible();
+
+  await c.step(page, "Placed in that section again, it comes back closed, with no images fetched");
+  await panel.getByRole("combobox", { name: "Walkthrough section" }).selectOption({ label: "1. The greeting" });
+  await panel.getByRole("button", { name: "Place in section", exact: true }).click();
+  await expect(summary).toBeVisible();
+  await expect(disclosure).not.toHaveAttribute("open");
+  await expect(disclosure.locator("img")).toHaveCount(0);
+  await c.hold(page);
+});
+
+test("v on the last hunk of a section lands the next section's first line below its file header when that section has evidence", async ({ app, page }) => {
+  await app.signIn(page);
+  const source = app.git("rev-parse", "--show-toplevel");
+  writeFileSync(`${source}/a-short.ts`, ["export const a = 1;", "export const b = 2;", "export const c = 3;"].join("\n") + "\n");
+  writeFileSync(`${source}/b-long.ts`, Array.from({ length: 240 }, (_, row) => `export const y${row} = "long-${row}-end";`).join("\n") + "\n");
+  app.git("add", ".");
+  app.git("-c", "commit.gpgsign=false", "commit", "-qm", "A short file and a long one");
+  await app.api(page, "POST", "/api/repos/project/fetch");
+  const pr = await app.createPR(page);
+  const auto = (await app.api(page, "GET", `/api/prs/${pr.id}/walkthrough`)) as WalkthroughSections;
+  const hunksOf = (file: string) => auto.sections.flatMap((s) => s.hunks).filter((h) => h.file === file).map((h) => h.hunkId);
+  const written = (await app.api(page, "PUT", `/api/prs/${pr.id}/walkthrough`, {
+    sections: [
+      { title: "Short", body: "Three lines.", hunks: hunksOf("a-short.ts") },
+      { title: "Long", body: "Many lines.", hunks: hunksOf("b-long.ts") },
+    ],
+  })) as WalkthroughSections;
+  const me = (await (await page.request.get(`${app.url}/api/me`)).json()) as { csrf: string };
+  const created = await page.request.post(`${app.url}/api/prs/${pr.id}/compare`, {
+    headers: { "X-CSRF-Token": me.csrf },
+    multipart: { before, after, title: "Long screen" },
+  });
+  expect(created.ok()).toBe(true);
+  const comparison = (await created.json()) as { id: number };
+  await app.api(page, "PUT", `/api/media/${comparison.id}/section-placement`, { sectionId: written.sections[1].id });
+
+  await page.setViewportSize({ width: 1440, height: 700 });
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await expect(page.locator(".section-evidence summary")).toHaveText("Before/after: Long screen");
+  const line = (text: string) => page.locator(".diff-scroll .line.add").filter({ hasText: text });
+  await line("export const a = 1;").evaluate((row) => {
+    const scroller = row.closest(".diff-scroll")!;
+    scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  });
+  await page.keyboard.press("v");
+  await expect(page.getByRole("navigation", { name: "Walkthrough" }).locator(".outline-progress")).toContainText(/^1\/\d+ viewed/);
+  const first = line('"long-0-end"');
+  await expect(first).toBeInViewport();
+  const uncovered = () =>
+    first.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return document.elementFromPoint(r.left + 160, r.top + r.height / 2)?.closest(".line") === el;
+    });
+  await expect.poll(uncovered).toBe(true);
+  await page.waitForTimeout(300);
+  expect(await uncovered()).toBe(true);
+});

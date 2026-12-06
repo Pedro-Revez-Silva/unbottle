@@ -289,11 +289,13 @@ export type Media = {
   stale: boolean;
   staleFiles?: string[];
   placement?: MediaPlacement;
+  sectionPlacement?: SectionPlacement;
   createdAt: string;
 };
 
 export type MediaList = { media: Media[]; checkedHead: string | null };
 export type MediaPlacement = { place: "overview"; position: number };
+export type SectionPlacement = { sectionId?: number; position: number };
 
 export type TranscriptSegment = { start: number; end: number; text: string };
 export type TranscriptHit = { mediaId: number; title: string; start: number; end: number; text: string };
@@ -691,6 +693,8 @@ export const api = {
   setChapters: (mid: number, chapters: Chapter[]) => req<Media>("PUT", `/api/media/${mid}/chapters`, chapters),
   placeMedia: (mid: number, place: MediaPlacement["place"]) => req<MediaPlacement>("PUT", `/api/media/${mid}/placement`, { place }),
   unplaceMedia: (mid: number) => req<void>("DELETE", `/api/media/${mid}/placement`),
+  placeInSection: (mid: number, sectionId: number) => req<SectionPlacement>("PUT", `/api/media/${mid}/section-placement`, { sectionId }),
+  unplaceFromSection: (mid: number, seen: SectionPlacement) => req<void>("DELETE", `/api/media/${mid}/section-placement${q({ sectionId: String(seen.sectionId ?? 0) })}`),
   transcript: (mid: number) => req<TranscriptSegment[]>("GET", `/api/media/${mid}/transcript`),
   searchMedia: (id: number, text: string) => req<TranscriptHit[]>("GET", `/api/prs/${id}/media/search${q({ q: text })}`),
   createCompare: (id: number, body: { before: number; after: number; title?: string; group?: string }) =>

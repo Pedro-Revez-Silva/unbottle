@@ -845,6 +845,27 @@ opened, seeking by touch, and removal returning focus to the Overview heading.
 processing or failed, mixed ordering with a diagram, chapter edits, removal, deletion and
 the stale warning after a push; `web/unit/evidence.test.ts` covers which videos are shown,
 the fold's count and each chapter link outcome.
+A comparison placed in a walkthrough section is covered by placement from the media panel,
+no section evidence and no image requests before it is opened, a closed disclosure between
+the section's explanation and its first file, a reader opening it by keyboard, using the slider
+and closing it again with the opened disclosure still above the code, section keys and file
+links still landing on the code, opening it by touch within a 390 px phone, renaming and
+reordering in the walkthrough editor keeping it, deleting its section unplacing it with a note
+while a new section with the same title stays empty, placing it again, showing it in the
+Overview as well and removing it from there, removal in place returning focus to the
+section's heading, and placing it again coming back closed. A second test checks that `v` on
+the last hunk of a section lands the next section's first line below its file header when
+that section has evidence.
+`server/internal/api/section_placement_test.go` covers section placement rights, refusal of
+another PR's section, of a diagram and of a second section, ordering within a section, an
+item in the Overview and a section at once, an Overview removal leaving a section placement
+alone, edits and reordering keeping it, removal of the section, an accepted proposal and a
+return to the automatic walkthrough leaving it with no section, stale removals refused after
+it was placed again, and placing or clearing it again;
+`server/internal/db/migrate26_test.go` that a deleted section's id is never handed out again,
+and `migrate27_test.go` that Overview placements survive the upgrade and that the previous
+release's Overview removal leaves a section placement alone. `web/unit/evidence.test.ts`
+covers which comparisons each section shows and how the panel names a placement.
 Evidence and demonstrations use synthetic data.
 
 `recording.spec.ts` uses a canvas screen and oscillator microphone with Chromium's

@@ -51,15 +51,21 @@ type Media struct {
 	Diagram         json.RawMessage `json:"diagram,omitempty"`
 	Chapters        []Chapter       `json:"chapters"`
 	// Stale: files this media points at changed after it was attached.
-	Stale      bool            `json:"stale"`
-	StaleFiles []string        `json:"staleFiles,omitempty"`
-	Placement  *MediaPlacement `json:"placement,omitempty"`
-	CreatedAt  string          `json:"createdAt"`
+	Stale            bool              `json:"stale"`
+	StaleFiles       []string          `json:"staleFiles,omitempty"`
+	Placement        *MediaPlacement   `json:"placement,omitempty"`
+	SectionPlacement *SectionPlacement `json:"sectionPlacement,omitempty"`
+	CreatedAt        string            `json:"createdAt"`
 }
 
 type MediaPlacement struct {
 	Place    string `json:"place"`
 	Position int    `json:"position"`
+}
+
+type SectionPlacement struct {
+	SectionID int64 `json:"sectionId,omitempty"`
+	Position  int   `json:"position"`
 }
 
 const placeOverview = "overview"
@@ -68,7 +74,9 @@ func (s *Server) loadMedia(ctx context.Context, where string, args ...any) ([]Me
 	rows, err := s.DB.QueryContext(ctx, `SELECT id, kind, title, content_type, size, duration, status, error, head_sha, poster_key, diagram, created_at,
 		group_name, before_key, transcript_status, transcript_error,
 		COALESCE((SELECT place FROM media_placements WHERE media_id=media.id), ''),
-		COALESCE((SELECT position FROM media_placements WHERE media_id=media.id), 0)
+		COALESCE((SELECT position FROM media_placements WHERE media_id=media.id), 0),
+		(SELECT section_id FROM media_section_placements WHERE media_id=media.id),
+		(SELECT position FROM media_section_placements WHERE media_id=media.id)
 		FROM media WHERE `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
@@ -78,13 +86,17 @@ func (s *Server) loadMedia(ctx context.Context, where string, args ...any) ([]Me
 		var m Media
 		var poster, diagram, before, place string
 		var position int
+		var section, sectionPosition sql.NullInt64
 		if err := rows.Scan(&m.ID, &m.Kind, &m.Title, &m.ContentType, &m.Size, &m.Duration, &m.Status, &m.Error, &m.HeadSHA, &poster, &diagram, &m.CreatedAt,
-			&m.Group, &before, &m.Transcript, &m.TranscriptError, &place, &position); err != nil {
+			&m.Group, &before, &m.Transcript, &m.TranscriptError, &place, &position, &section, &sectionPosition); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		if place != "" {
 			m.Placement = &MediaPlacement{Place: place, Position: position}
+		}
+		if sectionPosition.Valid {
+			m.SectionPlacement = &SectionPlacement{SectionID: section.Int64, Position: int(sectionPosition.Int64)}
 		}
 		if m.Kind != "diagram" && m.Status == "ready" {
 			m.URL = fmt.Sprintf("/media/%d/file", m.ID)

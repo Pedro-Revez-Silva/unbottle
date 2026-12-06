@@ -15,6 +15,7 @@ export type Focus = { sectionKey?: string; filePath?: string; line?: number; sid
 
 type Row =
   | { t: "section"; key: string; section: Section; index: number; total: number; viewed: number }
+  | { t: "evidence"; key: string; sectionKey: string }
   | { t: "file"; key: string; file: FileDiff; part: number; sectionKey: string; hunkIds: string[]; collapsed: boolean }
   | { t: "hunk"; key: string; file: FileDiff; hunk: Hunk; sectionKey: string; viewed: boolean; collapsed: boolean }
   | { t: "lines"; key: string; file: FileDiff; hunk: Hunk; from: number; to: number; sectionKey: string }
@@ -57,6 +58,8 @@ type Props = {
   toolbarStart?: ReactNode;
   toolbarEnd?: ReactNode;
   lead?: ReactNode;
+  sectionEvidence?: ReadonlyMap<string, unknown>;
+  renderSectionEvidence?: (sectionKey: string) => ReactNode;
   diffKey?: string;
   onReadingLead?: (reading: boolean) => void;
   onCodeOnScreen?: (visible: boolean) => void;
@@ -220,6 +223,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     p.sections.forEach((s, si) => {
       const ids = s.hunks.map((h) => h.hunkId);
       if (!p.readOnly) out.push({ t: "section", key: `s:${s.key}`, section: s, index: si, total: p.sections.length, viewed: ids.filter((id) => p.viewed.has(id)).length });
+      if (!p.readOnly && p.sectionEvidence?.has(s.key)) out.push({ t: "evidence", key: `e:${s.key}`, sectionKey: s.key });
       const parts = new Map<string, number>();
       let i = 0;
       while (i < s.hunks.length) {
@@ -294,7 +298,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       }
     });
     return out;
-  }, [p.sections, p.viewed, placingBodies, p.readOnly, p.canComment, files, hunks, threads, annsByLine, ownRows, wrap, composer, collapsedFiles, expandedGenerated, extraCtx, showViewed]);
+  }, [p.sections, p.sectionEvidence, p.viewed, placingBodies, p.readOnly, p.canComment, files, hunks, threads, annsByLine, ownRows, wrap, composer, collapsedFiles, expandedGenerated, extraCtx, showViewed]);
 
   const lineH = useMediaQuery("(pointer: coarse)") ? LINE_H_COARSE : LINE_H;
   const getItemKey = useCallback((i: number) => rows[i].key, [rows]);
@@ -353,6 +357,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       if (r.t === "file") return FILE_H;
       if (r.t === "hunk") return HUNK_H;
       if (r.t === "section") return r.section.body ? 110 : 64;
+      if (r.t === "evidence") return 40;
       if (r.t === "thread") return 90 + r.comments.length * 70;
       if (r.t === "annotation") return 30 + r.anns.length * 40;
       if (r.t === "composer") return 130;
@@ -579,9 +584,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
         const j = rows.findIndex((row, k) => k > i && row.t === "hunk");
         if (j < 0) return;
         const target = Math.max(0, lineRowsBefore(j) - (showViewed ? 0 : r.hunk.count));
-        const was = lineRowAt(rows, target);
-        const under = !!was && rows[was.i].t !== "file" && rows[was.i].t !== "section";
-        requestAnimationFrame(() => landOnLineRow(target, under));
+        requestAnimationFrame(() => landOnLineRow(target));
       }
     },
     toggleWrap: () => hasFiles && setWrap(!wrap),
@@ -608,10 +611,11 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     return first && { sectionKey: first.row.sectionKey, filePath: first.row.file.path };
   };
   const lineRowsBefore = (end: number) => rows.slice(0, end).reduce((n, r) => n + lineRows(r), 0);
-  const landOnLineRow = useEvent((target: number, under: boolean) => {
+  const landOnLineRow = useEvent((target: number) => {
     const at = lineRowAt(rows, target) ?? (rows.length ? { i: rows.length - 1, line: lineRows(rows[rows.length - 1]) - 1 } : null);
     const placed = at && v.measurementsCache[at.i];
     if (!at || !placed) return;
+    const under = rows[at.i].t !== "file" && rows[at.i].t !== "section";
     v.scrollToOffset(Math.max(0, v.getOffsetForAlignment(placed.start + at.line * lineH, "start") - (under ? FILE_H : 0)));
   });
 
@@ -740,6 +744,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
             return (
               <div key={it.key} data-index={it.index} ref={variable(r) ? v.measureElement : undefined} className="vrow" style={{ transform: `translateY(${it.start - leadHeight}px)` }}>
                 {r.t === "section" && <SectionRow r={r} />}
+                {r.t === "evidence" && p.renderSectionEvidence?.(r.sectionKey)}
                 {r.t === "file" && <FileRow r={r} viewed={r.hunkIds.length > 0 && r.hunkIds.every((id) => p.viewed.has(id))} onToggle={toggleFile} onViewed={onViewed} readOnly={p.readOnly} earlier={earlierCounts.get(r.file.path)} />}
                 {r.t === "binary" && <div className="binary">{r.file.binary ? "Binary file" : r.file.status === "renamed" ? "Renamed without changes" : "No textual changes"}</div>}
                 {r.t === "hunk" && <HunkRow r={r} onViewed={onViewed} onExpand={expandUp} editing={p.editing} readOnly={p.readOnly} />}

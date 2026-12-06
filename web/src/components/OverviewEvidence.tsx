@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { api, type Media, type MediaList } from "../lib/api";
-import { chapterLink, placedCount, placedInOverview, stepLink, withPlacement, type CodeShown, type CodeTarget } from "../lib/evidence";
+import { api, type Media, type MediaList, type SectionPlacement } from "../lib/api";
+import { chapterLink, placedCount, placedInOverview, stepLink, withPlacement, withSectionPlacement, type CodeShown, type CodeTarget } from "../lib/evidence";
 import { clock } from "../lib/util";
 import { CompareSlider } from "./CompareSlider";
 import { DiagramPlayer } from "./DiagramPlayer";
@@ -47,14 +47,10 @@ export function OverviewEvidence({ prId, media, canPlace, check, open, shown, on
   if (!placed.length || check === "confirming") return null;
   return (
     <div className={`overview-evidence ${open ? "open" : ""}`}>
-      {check !== "current" && (
-        <p className="muted small" role="status">
-          {check === "checking" ? "Checking for code changes since the latest push…" : "Couldn't check for code changes since the latest push. Refresh to try again."}
-        </p>
-      )}
+      <EvidenceCheckNote check={check} />
       <div id={EVIDENCE_ROW} className="evidence-row">
         {placed.map((m) => (
-          <EvidenceFigure key={m.id} prId={prId} media={m} canRemove={canPlace} othersPlaced={placed.length > 1}>
+          <EvidenceFigure key={m.id} prId={prId} media={m} removal={canPlace ? { from: "overview", focusAfter: () => focusAfterRemoval(placed.length > 1) } : undefined}>
             {m.kind === "compare" && <CompareSlider media={m} loading="lazy" />}
             {m.kind === "diagram" && <PlacedDiagram media={m} shown={shown} onGo={onGo} />}
             {m.kind === "video" && <PlacedVideo media={m} shown={shown} onGo={onGo} />}
@@ -62,6 +58,15 @@ export function OverviewEvidence({ prId, media, canPlace, check, open, shown, on
         ))}
       </div>
     </div>
+  );
+}
+
+export function EvidenceCheckNote({ check }: { check: EvidenceCheck }) {
+  if (check === "current") return null;
+  return (
+    <p className="muted small" role="status">
+      {check === "checking" ? "Checking for code changes since the latest push…" : "Couldn't check for code changes since the latest push. Refresh to try again."}
+    </p>
   );
 }
 
@@ -154,19 +159,32 @@ function focusAfterRemoval(othersPlaced: boolean) {
   target?.focus();
 }
 
-function EvidenceFigure({ prId, media, canRemove, othersPlaced, children }: { prId: number; media: Media; canRemove: boolean; othersPlaced: boolean; children: ReactNode }) {
+export type Removal = ({ from: "overview" } | { from: "section"; seen: SectionPlacement }) & { focusAfter: () => void };
+
+const REMOVAL_NAME = { overview: "the Overview", section: "this section" } as const;
+
+function unplace(id: number, removal: Removal) {
+  return removal.from === "overview" ? api.unplaceMedia(id) : api.unplaceFromSection(id, removal.seen);
+}
+
+function withoutPlacement(list: MediaList | undefined, id: number, removal: Removal) {
+  return removal.from === "overview" ? withPlacement(list, id, undefined) : withSectionPlacement(list, id, undefined);
+}
+
+export function EvidenceFigure({ prId, media, removal, children }: { prId: number; media: Media; removal?: Removal; children: ReactNode }) {
   const qc = useQueryClient();
   const titleId = useId();
   const figure = useRef<HTMLElement>(null);
   const [large, setLarge] = useState(false);
   const remove = useMutation({
-    mutationFn: () => api.unplaceMedia(media.id),
-    onSuccess: () => {
+    mutationFn: (r: Removal) => unplace(media.id, r),
+    onSuccess: (_, r) => {
       const focused = document.activeElement;
-      if (!focused || focused === document.body || figure.current?.contains(focused)) focusAfterRemoval(othersPlaced);
-      qc.setQueryData<MediaList>(["media", prId], (list) => withPlacement(list, media.id, undefined));
+      if (!focused || focused === document.body || figure.current?.contains(focused)) r.focusAfter();
+      qc.setQueryData<MediaList>(["media", prId], (list) => withoutPlacement(list, media.id, r));
       return qc.invalidateQueries({ queryKey: ["media", prId] });
     },
+    onError: (_, r) => r.from === "section" && qc.invalidateQueries({ queryKey: ["media", prId] }),
   });
   return (
     <figure ref={figure} className={`evidence ${large ? "large" : ""}`} aria-labelledby={titleId}>
@@ -183,15 +201,15 @@ function EvidenceFigure({ prId, media, canRemove, othersPlaced, children }: { pr
           <button className="link small" aria-describedby={titleId} onClick={() => setLarge(!large)}>
             {large ? "Reduce" : "Enlarge"}
           </button>
-          {canRemove && (
-            <button className="link small" aria-describedby={titleId} aria-disabled={remove.isPending} onClick={() => remove.isPending || remove.mutate()}>
-              {remove.isPending ? "Removing…" : "Remove from Overview"}
+          {removal && (
+            <button className="link small" aria-describedby={titleId} aria-disabled={remove.isPending} onClick={() => remove.isPending || remove.mutate(removal)}>
+              {remove.isPending ? "Removing…" : removal.from === "overview" ? "Remove from Overview" : "Remove from section"}
             </button>
           )}
         </span>
-        {remove.error && (
+        {removal && remove.error && (
           <span className="warn small" role="alert">
-            Couldn't remove it from the Overview: {remove.error.message}
+            Couldn't remove it from {REMOVAL_NAME[removal.from]}: {remove.error.message}
           </span>
         )}
       </figcaption>

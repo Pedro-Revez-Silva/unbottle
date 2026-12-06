@@ -72,6 +72,35 @@ panel work as before.
 
 The placement request answers with the placement itself, `{"place": "overview", "position": 1}`.
 
+### Showing a comparison in a walkthrough section
+
+A comparison can also be placed in one section of an authored walkthrough, with
+`PUT /api/media/{mid}/section-placement` and `{"sectionId": 12}` (the section's `id` from
+`GET /api/prs/{id}/walkthrough`), or with **Place in section** in the media panel. The diff
+then shows it right after that section's explanation and before its code, as a closed
+disclosure such as "Before/after: Sign-in button". Reviewers open it by mouse, touch or
+keyboard and use the slider there; its images are fetched only once it is opened, and a PR
+or section with nothing placed shows nothing new. Only still comparisons can be placed in a
+section (`422` otherwise), and only in a section of the same PR (`409` otherwise). The
+request answers with the placement, `{"sectionId": 12, "position": 1}`.
+
+A section placement is separate from the Overview placement: an item can be in the Overview
+and in one section at once, and the `/placement` requests above are unchanged. The media list
+reports it as its own field, `"sectionPlacement": {"sectionId": 12, "position": 1}`, next to
+`placement`. Placing an item in a second section answers `409` until it is removed from the
+first. It is removed with `DELETE /api/media/{mid}/section-placement?sectionId=12`, naming the
+section the writer saw; if the item has been placed elsewhere since, the request answers
+`409` and changes nothing. A server from before section placements answers these routes with
+`404`, so a page left open across a rollback cannot remove anything else.
+
+The placement follows the section, not its title or position: Unbottle never gives a
+removed section's id to another section. Editing a section's title, explanation or hunks,
+or moving it, keeps the comparison in it. Deleting the section, accepting a walkthrough
+proposal (which replaces every section) or returning to the automatic walkthrough leaves
+`"sectionPlacement": {"position": 1}` with no `sectionId`: the diff shows nothing, and the
+media panel says the section was removed and offers to place it again or to clear it with
+`sectionId=0`. A new section never takes over that evidence, even with the same title.
+
 ### Showing a diagram in the Overview
 
 A diagram is placed the same way, and shares the row with placed comparisons in the order

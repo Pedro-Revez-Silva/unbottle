@@ -351,7 +351,15 @@ func (s *Server) replaceWalkthrough(ctx context.Context, p PR, repo Repo, sectio
 		}
 	}
 	rows.Close()
+	unplaced := false
 	for _, id := range drop {
+		res, err := tx.ExecContext(ctx, `UPDATE media_section_placements SET section_id=NULL WHERE section_id=?`, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			unplaced = true
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM sections WHERE id=?`, id); err != nil {
 			return err
 		}
@@ -364,6 +372,9 @@ func (s *Server) replaceWalkthrough(ctx context.Context, p PR, repo Repo, sectio
 	}
 	s.queueBodySync(ctx, p.ID, userOf(ctx), userIDOf(ctx))
 	s.Events.Publish(Event{Type: "walkthrough", PR: p.ID})
+	if unplaced {
+		s.Events.Publish(Event{Type: "media", PR: p.ID})
+	}
 	return nil
 }
 

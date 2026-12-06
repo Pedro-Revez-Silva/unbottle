@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { Media } from "../src/lib/api";
-import { chapterLink, placedCount, placedInOverview, stepLink, withPlacement } from "../src/lib/evidence";
+import type { Media, Section } from "../src/lib/api";
+import { authoredSections, chapterLink, placedCount, placedInOverview, placedInSections, sectionStatus, stepLink, withPlacement, withSectionPlacement } from "../src/lib/evidence";
 
 const HEAD = "f".repeat(40);
 const media = (m: Partial<Media>): Media => ({
@@ -34,6 +34,69 @@ describe("what the Overview shows as placed evidence", () => {
 
   test("nothing when nothing is placed", () => {
     expect(placedInOverview([media({ id: 1 }), media({ id: 2, kind: "video" })])).toEqual([]);
+  });
+});
+
+const section = (id: number, title: string): Section => ({ key: `s:${id}`, id, title, body: "", auto: false, hunks: [] });
+const other: Section = { key: "auto:unassigned", title: "Other changes", body: "", auto: true, hunks: [] };
+
+describe("what each walkthrough section shows as placed evidence", () => {
+  test("comparisons placed in an authored section that is shown, keyed by that section and in placed order, whether or not they are also in the Overview", () => {
+    const shown = placedInSections(
+      [
+        media({ id: 1, sectionPlacement: { position: 2, sectionId: 7 } }),
+        media({ id: 2, placement: { place: "overview", position: 1 } }),
+        media({ id: 3, placement: { place: "overview", position: 2 }, sectionPlacement: { position: 1, sectionId: 7 } }),
+        media({ id: 4, sectionPlacement: { position: 1, sectionId: 8 } }),
+        media({ id: 5, sectionPlacement: { position: 3 } }),
+        media({ id: 6, sectionPlacement: { position: 1, sectionId: 99 } }),
+        media({ id: 7, url: undefined, sectionPlacement: { position: 4, sectionId: 7 } }),
+        media({ id: 8, kind: "diagram", sectionPlacement: { position: 5, sectionId: 7 } }),
+      ],
+      [section(7, "Schema"), section(8, "Handlers"), other],
+    );
+    expect([...shown].map(([key, list]) => [key, list.map((m) => m.id)])).toEqual([
+      ["s:7", [3, 1]],
+      ["s:8", [4]],
+    ]);
+  });
+
+  test("nothing, and the same empty value every time, when no section has evidence", () => {
+    const none = placedInSections([media({ id: 1, placement: { place: "overview", position: 1 } }), media({ id: 2, sectionPlacement: { position: 1 } })], [section(7, "Schema")]);
+    expect(none.size).toBe(0);
+    expect(placedInSections([], [])).toBe(none);
+    expect(placedInSections([media({ id: 3, sectionPlacement: { position: 1, sectionId: 99 } })], [section(7, "Schema")])).toBe(none);
+  });
+});
+
+describe("where a comparison is placed in the walkthrough", () => {
+  const sections = [other, section(7, "Schema"), section(8, "Handlers")];
+  const authored = authoredSections(sections);
+  test("authored sections carry their place in the whole walkthrough", () => {
+    expect(authored.map((a) => [a.section.id, a.ordinal])).toEqual([
+      [7, 2],
+      [8, 3],
+    ]);
+  });
+  test("names the section it is in, or says it is in one not shown here", () => {
+    expect(sectionStatus(media({ sectionPlacement: { position: 1, sectionId: 8 } }), authored)).toEqual({ kind: "placed", placed: { position: 1, sectionId: 8 }, in: authored[1] });
+    expect(sectionStatus(media({ sectionPlacement: { position: 1, sectionId: 9 } }), authored)).toEqual({ kind: "placed", placed: { position: 1, sectionId: 9 }, in: undefined });
+  });
+  test("says its section was removed only when the server says the placement names no section", () => {
+    expect(sectionStatus(media({ sectionPlacement: { position: 1 } }), authored)).toEqual({ kind: "removed", placed: { position: 1 } });
+    expect(sectionStatus(media({ placement: { place: "overview", position: 1 } }), authored)).toEqual({ kind: "none" });
+  });
+});
+
+describe("withSectionPlacement", () => {
+  test("changes only the named item's section placement and keeps its Overview placement", () => {
+    const list = { media: [media({ id: 1, placement: { place: "overview", position: 1 } }), media({ id: 2, sectionPlacement: { position: 1, sectionId: 7 } })], checkedHead: HEAD };
+    expect(withSectionPlacement(list, 1, { position: 2, sectionId: 7 })).toEqual({
+      media: [media({ id: 1, placement: { place: "overview", position: 1 }, sectionPlacement: { position: 2, sectionId: 7 } }), list.media[1]],
+      checkedHead: HEAD,
+    });
+    expect(withSectionPlacement(list, 2, undefined)?.media[1].sectionPlacement).toBeUndefined();
+    expect(withSectionPlacement(undefined, 1, undefined)).toBeUndefined();
   });
 });
 

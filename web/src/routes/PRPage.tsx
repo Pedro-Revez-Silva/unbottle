@@ -20,6 +20,8 @@ import { LabelChip, MetaPanel } from "../components/MetaPanel";
 import { GitHubNotice, PRSyncIndicator, SyncBadge } from "../components/SyncStatus";
 import { OverviewCard, useDescriptionDraft } from "../components/OverviewCard";
 import { EvidenceToggle, OverviewEvidence, type EvidenceCheck } from "../components/OverviewEvidence";
+import { SectionEvidence } from "../components/SectionEvidence";
+import { placedInSections } from "../lib/evidence";
 
 export function PRPage({ id, since }: { id: number; since?: string }) {
   const qc = useQueryClient();
@@ -49,12 +51,13 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   }, [unplaced, comments.dataUpdatedAt, id, refetchComments]);
   const media = useQuery({ queryKey: ["media", id], queryFn: () => api.media(id) });
   const mediaItems = media.data?.media;
-  const hasPlacedEvidence = !!mediaItems?.some((m) => m.placement);
+  const hasOverviewEvidence = !!mediaItems?.some((m) => m.placement);
+  const hasPlacedEvidence = hasOverviewEvidence || !!mediaItems?.some((m) => m.sectionPlacement?.sectionId);
   const evidenceRead = !hasPlacedEvidence || !head || media.data?.checkedHead === head;
   const evidenceShown = useRef(false);
   if (hasPlacedEvidence && evidenceRead) evidenceShown.current = true;
   const [evidenceOpen, setEvidenceOpen] = useState(false);
-  if (evidenceOpen && !hasPlacedEvidence) setEvidenceOpen(false);
+  if (evidenceOpen && !hasOverviewEvidence) setEvidenceOpen(false);
   const evidenceRetriedAt = useRef<string | undefined>(undefined);
   const refetchMedia = media.refetch;
   useEffect(() => {
@@ -166,6 +169,9 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editing, previewing, wt.data, manifest.data]);
+  const sectionEvidence = useMemo(() => (evidenceCheck === "confirming" ? undefined : placedInSections(mediaItems ?? [], sections)), [evidenceCheck, mediaItems, sections]);
+  const [openSectionEvidence, setOpenSectionEvidence] = useState<ReadonlySet<string>>(() => new Set());
+  if (sectionEvidence && [...openSectionEvidence].some((key) => !sectionEvidence.has(key))) setOpenSectionEvidence(new Set([...openSectionEvidence].filter((key) => sectionEvidence.has(key))));
   const placesEveryHunk = useMemo(() => !!manifest.data && placesAll(manifest.data, sections), [manifest.data, sections]);
   const revisionOnScreen = manifest.data && (manifest.data.files.length === 0 || placesEveryHunk) ? manifest.data.to : null;
   const annotations = useMemo(() => (status.data && revisionOnScreen && status.data.headSha === revisionOnScreen ? status.data.checks.flatMap((c) => c.annotations ?? []) : []), [status.data, revisionOnScreen]);
@@ -666,6 +672,25 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           <DiffView
             ref={diffRef}
             lead={lead}
+            sectionEvidence={sectionEvidence}
+            renderSectionEvidence={(key) => (
+              <SectionEvidence
+                prId={id}
+                sectionKey={key}
+                media={sectionEvidence?.get(key) ?? []}
+                canPlace={canWrite}
+                check={evidenceCheck}
+                open={openSectionEvidence.has(key)}
+                onOpen={(open) =>
+                  setOpenSectionEvidence((was) => {
+                    const next = new Set(was);
+                    if (open) next.add(key);
+                    else next.delete(key);
+                    return next;
+                  })
+                }
+              />
+            )}
             diffKey={`${head}:${rangeKey}`}
             onReadingLead={setReadingOverview}
             onCodeOnScreen={setCodeOnScreen}

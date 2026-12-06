@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
-import { api, uploadMedia, type Chapter, type DiagramStep, type Media, type MediaList, type Section } from "../lib/api";
-import { withPlacement } from "../lib/evidence";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { api, uploadMedia, type Chapter, type DiagramStep, type Media, type MediaList, type Section, type SectionPlacement } from "../lib/api";
+import { authoredSections, sectionStatus, withPlacement, withSectionPlacement } from "../lib/evidence";
 import { bytes, clock } from "../lib/util";
 import { CompareSlider } from "./CompareSlider";
 import { DiagramPlayer } from "./DiagramPlayer";
@@ -21,6 +21,8 @@ type Props = {
 };
 
 type Upload = { id: number; name: string; file: Blob; progress: number; error?: string };
+
+type SectionChange = { media: Media; sectionId: number } | { media: Media; remove: SectionPlacement };
 
 export function MediaPanel({ prId, media, sections, onFocus, storage, currentCode, codeOnScreen, canPlace }: Props) {
   const qc = useQueryClient();
@@ -87,6 +89,22 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
       return invalidate();
     },
   });
+  const inSection = useMutation({
+    mutationFn: async (change: SectionChange): Promise<Pick<Media, "id" | "sectionPlacement">> => {
+      const id = change.media.id;
+      if ("remove" in change) {
+        await api.unplaceFromSection(id, change.remove);
+        return { id, sectionPlacement: undefined };
+      }
+      const { sectionId, position } = await api.placeInSection(id, change.sectionId);
+      return { id, sectionPlacement: { sectionId, position } };
+    },
+    onSuccess: ({ id, sectionPlacement }) => {
+      qc.setQueryData<MediaList>(["media", prId], (list) => withSectionPlacement(list, id, sectionPlacement));
+      return invalidate();
+    },
+    onError: () => invalidate(),
+  });
 
   const select = (m: Media) => {
     setSelected(m.id);
@@ -95,6 +113,7 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
     del.reset();
     rebase.reset();
     placement.reset();
+    inSection.reset();
   };
   const toggleGroup = (g: string) =>
     setOpenGroups((s) => {
@@ -110,7 +129,7 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
     </button>
   );
   const images = media.filter((m) => m.kind === "image" && m.status === "ready");
-  const actionError = (del.error ?? rebase.error ?? placement.error)?.message;
+  const actionError = (del.error ?? rebase.error ?? placement.error ?? inSection.error)?.message;
 
   return (
     <div
@@ -367,6 +386,15 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
                 {current.placement ? "Remove from Overview" : "Show in Overview"}
               </button>
             )}
+            {canPlace && current.kind === "compare" && (
+              <SectionPlacementActions
+                media={current}
+                sections={sections}
+                pending={inSection.isPending}
+                onPlace={(sectionId) => inSection.isPending || inSection.mutate({ media: current, sectionId })}
+                onRemove={(seen) => inSection.isPending || inSection.mutate({ media: current, remove: seen })}
+              />
+            )}
             <button
               className="link danger"
               disabled={del.isPending}
@@ -378,6 +406,74 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
         </div>
       )}
     </div>
+  );
+}
+
+type SectionPlacementProps = {
+  media: Media;
+  sections: Section[];
+  pending: boolean;
+  onPlace: (sectionId: number) => void;
+  onRemove: (seen: SectionPlacement) => void;
+};
+
+function SectionPlacementActions(props: SectionPlacementProps) {
+  const box = useRef<HTMLSpanElement>(null);
+  const kind = sectionStatus(props.media, []).kind;
+  const [shownKind, setShownKind] = useState(kind);
+  useLayoutEffect(() => {
+    if (kind === shownKind) return;
+    setShownKind(kind);
+    const focused = document.activeElement;
+    if (!focused || focused === document.body) box.current?.querySelector("button")?.focus();
+  }, [kind, shownKind]);
+  return (
+    <span ref={box} className="placement-actions">
+      <SectionPlacementControls {...props} />
+    </span>
+  );
+}
+
+function SectionPlacementControls({ media, sections, pending, onPlace, onRemove }: SectionPlacementProps) {
+  const [chosen, setChosen] = useState<number | null>(null);
+  const authored = useMemo(() => authoredSections(sections), [sections]);
+  const status = sectionStatus(media, authored);
+  if (status.kind === "placed")
+    return (
+      <>
+        <button className="link" aria-disabled={pending} onClick={() => onRemove(status.placed)}>
+          Remove from section
+        </button>
+        <span className="muted small">{status.in ? `In section ${status.in.ordinal}, “${status.in.section.title}”` : "In a walkthrough section"}</span>
+      </>
+    );
+  const target = authored.find((a) => a.section.id === chosen) ?? authored[0];
+  return (
+    <>
+      {status.kind === "removed" && (
+        <span className="warn small placement-note">
+          {target ? "Its walkthrough section was removed. Place it again, or " : "Its walkthrough section was removed: "}
+          <button className="link small" aria-disabled={pending} onClick={() => onRemove(status.placed)}>
+            clear its placement
+          </button>
+          .
+        </span>
+      )}
+      {target && (
+        <span className="place-in-section">
+          <select aria-label="Walkthrough section" value={target.section.id} onChange={(e) => setChosen(Number(e.target.value))}>
+            {authored.map((a) => (
+              <option key={a.section.key} value={a.section.id}>
+                {`${a.ordinal}. ${a.section.title}`}
+              </option>
+            ))}
+          </select>
+          <button className="link" aria-disabled={pending} onClick={() => onPlace(target.section.id)}>
+            Place in section
+          </button>
+        </span>
+      )}
+    </>
   );
 }
 
