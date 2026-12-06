@@ -362,7 +362,7 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
                 Edit
               </button>
             )}
-            {canPlace && current.kind === "compare" && (
+            {canPlace && (current.kind === "compare" || (current.kind === "diagram" && mode !== "diagram")) && (
               <button className="link" aria-disabled={placement.isPending} onClick={() => placement.isPending || placement.mutate(current)}>
                 {current.placement ? "Remove from Overview" : "Show in Overview"}
               </button>

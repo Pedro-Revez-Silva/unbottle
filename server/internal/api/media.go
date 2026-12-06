@@ -51,10 +51,11 @@ type Media struct {
 	Diagram         json.RawMessage `json:"diagram,omitempty"`
 	Chapters        []Chapter       `json:"chapters"`
 	// Stale: files this media points at changed after it was attached.
-	Stale      bool            `json:"stale"`
-	StaleFiles []string        `json:"staleFiles,omitempty"`
-	Placement  *MediaPlacement `json:"placement,omitempty"`
-	CreatedAt  string          `json:"createdAt"`
+	Stale       bool            `json:"stale"`
+	StaleFiles  []string        `json:"staleFiles,omitempty"`
+	Placement   *MediaPlacement `json:"placement,omitempty"`
+	PinnedSteps *[]int          `json:"pinnedSteps,omitempty"`
+	CreatedAt   string          `json:"createdAt"`
 }
 
 type MediaPlacement struct {
@@ -132,6 +133,7 @@ func (s *Server) listMedia(w http.ResponseWriter, r *http.Request) error {
 	if s.markStale(r.Context(), repo, p, ms) {
 		w.Header().Set("Unbottle-Checked-Head", p.HeadSHA)
 	}
+	s.pinPlacedDiagramSteps(r.Context(), repo, p, ms)
 	return ok(w, ms)
 }
 
@@ -814,20 +816,23 @@ func (s *Server) placeMedia(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if kind != "compare" {
-		return errf(422, "only before/after image comparisons can be placed in the Overview")
-	}
-	still, err := s.comparisonIsStill(r.Context(), beforeKey, afterKey)
-	if err != nil {
-		return err
-	}
-	if !still {
-		return errf(422, "only comparisons of still PNG, JPEG or WebP images can be placed in the Overview")
+	switch kind {
+	case "diagram":
+	case "compare":
+		still, err := s.comparisonIsStill(r.Context(), beforeKey, afterKey)
+		if err != nil {
+			return err
+		}
+		if !still {
+			return errf(422, "only comparisons of still PNG, JPEG or WebP images can be placed in the Overview")
+		}
+	default:
+		return errf(422, "only diagrams and before/after image comparisons can be placed in the Overview")
 	}
 	if _, err := s.DB.ExecContext(r.Context(), `INSERT INTO media_placements(media_id, place, position)
 		SELECT id, ?, (SELECT COALESCE(MAX(mp.position), 0) + 1 FROM media_placements mp JOIN media pm ON pm.id=mp.media_id WHERE pm.pr_id=? AND mp.place=?)
-		FROM media WHERE id=? AND pr_id=? AND kind='compare' AND object_key=? AND before_key=?
-		ON CONFLICT(media_id) DO NOTHING`, in.Place, prID, in.Place, mid, prID, afterKey, beforeKey); err != nil {
+		FROM media WHERE id=? AND pr_id=? AND kind=? AND object_key=? AND before_key=?
+		ON CONFLICT(media_id) DO NOTHING`, in.Place, prID, in.Place, mid, prID, kind, afterKey, beforeKey); err != nil {
 		return err
 	}
 	s.Events.Publish(Event{Type: "media", PR: prID})

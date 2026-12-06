@@ -1,10 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, type Media, type MediaList } from "../lib/api";
-import { placedInOverview, withPlacement } from "../lib/evidence";
+import { placedCount, placedInOverview, stepLink, withPlacement, type CodeShown, type CodeTarget, type EvidenceCheck } from "../lib/evidence";
 import { CompareSlider } from "./CompareSlider";
-
-export type EvidenceCheck = "current" | "confirming" | "checking" | "failed";
+import { DiagramPlayer } from "./DiagramPlayer";
 
 const EVIDENCE_ROW = "overview-evidence-row";
 const EVIDENCE_TOGGLE = "overview-evidence-toggle";
@@ -15,13 +14,15 @@ type Props = {
   canPlace: boolean;
   check: EvidenceCheck;
   open: boolean;
+  shown: () => CodeShown;
+  onGo: (target: CodeTarget) => void;
 };
 
 export function EvidenceToggle({ media, check, open, onToggle }: { media: Media[]; check: EvidenceCheck; open: boolean; onToggle: () => void }) {
   const placed = placedInOverview(media);
   if (!placed.length || check === "confirming") return null;
   const changed = placed.some((m) => m.stale);
-  const count = `${placed.length} ${placed.length === 1 ? "comparison" : "comparisons"}`;
+  const count = placedCount(placed);
   return (
     <button
       id={EVIDENCE_TOGGLE}
@@ -37,7 +38,7 @@ export function EvidenceToggle({ media, check, open, onToggle }: { media: Media[
   );
 }
 
-export function OverviewEvidence({ prId, media, canPlace, check, open }: Props) {
+export function OverviewEvidence({ prId, media, canPlace, check, open, shown, onGo }: Props) {
   const placed = placedInOverview(media);
   if (!placed.length || check === "confirming") return null;
   return (
@@ -49,10 +50,65 @@ export function OverviewEvidence({ prId, media, canPlace, check, open }: Props) 
       )}
       <div id={EVIDENCE_ROW} className="evidence-row">
         {placed.map((m) => (
-          <EvidenceFigure key={m.id} prId={prId} media={m} canRemove={canPlace} othersPlaced={placed.length > 1} />
+          <EvidenceFigure key={m.id} prId={prId} media={m} canRemove={canPlace} othersPlaced={placed.length > 1}>
+            {m.kind === "compare" ? <CompareSlider media={m} loading="lazy" /> : <PlacedDiagram media={m} check={check} shown={shown} onGo={onGo} />}
+          </EvidenceFigure>
         ))}
       </div>
     </div>
+  );
+}
+
+function PlacedDiagram({ media, check, shown, onGo }: { media: Media; check: EvidenceCheck; shown: () => CodeShown; onGo: (target: CodeTarget) => void }) {
+  const holder = useRef<HTMLDivElement>(null);
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    const el = holder.current;
+    if (seen || !el) return;
+    const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setSeen(true), { rootMargin: "200px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [seen]);
+  const steps = media.diagram?.steps ?? [];
+  if (!seen)
+    return (
+      <div ref={holder} className="diagram diagram-waiting">
+        <div className="diagram-canvas" />
+        <p className="muted small">{`${steps.length} ${steps.length === 1 ? "step" : "steps"}`}</p>
+      </div>
+    );
+  return (
+    <DiagramPlayer
+      steps={steps}
+      follow={false}
+      onFocus={() => {}}
+      stepLink={(i) => <StepLinkLine link={stepLink(media, i, check, shown())} onGo={onGo} />}
+    />
+  );
+}
+
+function StepLinkLine({ link, onGo }: { link: ReturnType<typeof stepLink>; onGo: (target: CodeTarget) => void }) {
+  if (link.kind === "none") return null;
+  if (link.kind === "go")
+    return (
+      <p className="diagram-link small">
+        <button className="link small" onClick={() => onGo(link.target)}>
+          {link.label}
+        </button>
+      </p>
+    );
+  return (
+    <p className="diagram-link muted small">
+      {link.reason}
+      {link.file && (
+        <>
+          {" "}
+          <button className="link small" onClick={() => onGo(link.file!.target)}>
+            {link.file.label}
+          </button>
+        </>
+      )}
+    </p>
   );
 }
 
@@ -62,7 +118,7 @@ function focusAfterRemoval(othersPlaced: boolean) {
   target?.focus();
 }
 
-function EvidenceFigure({ prId, media, canRemove, othersPlaced }: { prId: number; media: Media; canRemove: boolean; othersPlaced: boolean }) {
+function EvidenceFigure({ prId, media, canRemove, othersPlaced, children }: { prId: number; media: Media; canRemove: boolean; othersPlaced: boolean; children: ReactNode }) {
   const qc = useQueryClient();
   const titleId = useId();
   const figure = useRef<HTMLElement>(null);
@@ -77,8 +133,8 @@ function EvidenceFigure({ prId, media, canRemove, othersPlaced }: { prId: number
     },
   });
   return (
-    <figure ref={figure} className={`evidence ${large ? "large" : ""}`} aria-labelledby={titleId}>
-      <CompareSlider media={media} loading="lazy" />
+    <figure ref={figure} className={`evidence evidence-${media.kind} ${large ? "large" : ""}`} aria-labelledby={titleId}>
+      {children}
       <figcaption>
         <strong id={titleId}>{media.title}</strong>
         {media.stale && (

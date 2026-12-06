@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { DiagramStep } from "../lib/api";
 import type { Focus } from "./DiffView";
 import "./media.css";
@@ -35,10 +35,12 @@ export function DiagramPlayer({
   steps,
   onFocus,
   follow,
+  stepLink,
 }: {
   steps: DiagramStep[];
   onFocus: (f: Focus) => void;
   follow: boolean;
+  stepLink?: (step: number) => ReactNode;
 }) {
   const [i, setI] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -124,6 +126,7 @@ export function DiagramPlayer({
         <strong>{step?.title}</strong>
         {step?.caption && <span> — {step.caption}</span>}
       </div>
+      {stepLink?.(i)}
       <div className="diagram-controls">
         <button onClick={() => setI(Math.max(0, i - 1))} disabled={i === 0} aria-label="Previous step" title="Previous step">
           ←

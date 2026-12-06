@@ -16,7 +16,7 @@ commenting).
 | `GET /api/prs/{id}/media/search?q=` | Search video transcripts |
 | `GET /api/media/{mid}/transcript` | Transcript segments as JSON |
 | `GET /media/{mid}/captions.vtt` | Transcript as a WebVTT caption track |
-| `PUT /api/media/{mid}/placement` | Show a comparison in the PR's Overview |
+| `PUT /api/media/{mid}/placement` | Show a comparison or diagram in the PR's Overview |
 | `DELETE /api/media/{mid}/placement` | Take it out of the Overview |
 
 `{repo}` is the repository's name in Unbottle (see `unbottle repo add`, usually the GitHub repo
@@ -71,6 +71,33 @@ was written against, which Unbottle does not record. Video and diagram links in 
 panel work as before.
 
 The placement request answers with the placement itself, `{"place": "overview", "position": 1}`.
+
+### Showing a diagram in the Overview
+
+A diagram is placed the same way, and shares the row with placed comparisons in the order
+they were placed. Reviewers step through it inline with the diagram's own controls (arrow
+buttons, play, and one button per step), by mouse, touch or keyboard. The diagram's code is
+loaded only when a placed diagram scrolls into view, so a review with no diagram placed, or
+with the row folded on a phone, loads nothing more. A diagram with no steps is not shown.
+
+In the Overview a step's code link moves the diff only when it lands exactly where it was
+written:
+
+- A link to a section goes to that section, if the walkthrough on screen has it.
+- A link to a whole file opens that file, if it is in the changes shown.
+- A link to a line is offered as **Go to path:line** only when the line is in the changes
+  shown and Unbottle can confirm which code it points at. Unbottle doesn't record which push a
+  step was written against, so it confirms the line only when the file is the same at the
+  head on screen as at every push it recorded for the PR where the file existed. Otherwise
+  the step says why the line isn't offered (the file differs between pushes, the latest push
+  hasn't been checked yet, the check couldn't run, or the line isn't in the changes shown)
+  and still offers to open the file when it is shown. Following a step never moves the diff
+  by itself in the Overview; the media panel's **Follow along in code** works as before.
+
+In `GET /api/prs/{id}/media`, a placed diagram carries `pinnedSteps`, the indexes of steps
+whose line link Unbottle confirmed for the head named by `Unbottle-Checked-Head`, for example
+`"pinnedSteps": [0, 2]`. It is left out when the check couldn't run (a recorded push missing
+from the mirror, or more than 4096 file lookups); other media never carry it.
 
 ## GitHub Actions
 

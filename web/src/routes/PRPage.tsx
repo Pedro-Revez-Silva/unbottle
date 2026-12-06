@@ -19,7 +19,8 @@ import { CommentProvider, useCommentActions, useCommentCtx } from "../lib/commen
 import { LabelChip, MetaPanel } from "../components/MetaPanel";
 import { GitHubNotice, PRSyncIndicator, SyncBadge } from "../components/SyncStatus";
 import { OverviewCard, useDescriptionDraft } from "../components/OverviewCard";
-import { EvidenceToggle, OverviewEvidence, type EvidenceCheck } from "../components/OverviewEvidence";
+import { EvidenceToggle, OverviewEvidence } from "../components/OverviewEvidence";
+import type { EvidenceCheck } from "../lib/evidence";
 
 export function PRPage({ id, since }: { id: number; since?: string }) {
   const qc = useQueryClient();
@@ -372,7 +373,15 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
         description={description}
         actions={<EvidenceToggle media={mediaItems ?? []} check={evidenceCheck} open={evidenceOpen} onToggle={() => setEvidenceOpen(!evidenceOpen)} />}
       >
-        <OverviewEvidence prId={id} media={mediaItems ?? []} canPlace={canWrite} check={evidenceCheck} open={evidenceOpen} />
+        <OverviewEvidence
+          prId={id}
+          media={mediaItems ?? []}
+          canPlace={canWrite}
+          check={evidenceCheck}
+          open={evidenceOpen}
+          shown={() => ({ files: manifest.data?.files ?? [], sections })}
+          onGo={(target) => setFocus({ ...target })}
+        />
       </OverviewCard>
       {manifest.isLoading && (
         <div className="diff-status" role="status">

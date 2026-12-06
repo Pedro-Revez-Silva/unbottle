@@ -32,6 +32,7 @@ type placementFixture struct {
 	t                        *testing.T
 	ts                       *httptest.Server
 	srv                      *Server
+	fake                     *ghfake.Fake
 	src                      string
 	writer, reader, outsider client
 	pr                       PR
@@ -70,7 +71,7 @@ func newPlacementFixture(t *testing.T) *placementFixture {
 		t.Fatal(err)
 	}
 	srv.Store = st
-	f := &placementFixture{t: t, ts: ts, srv: srv, src: src, c0: c0, c1: c1, c2: c2,
+	f := &placementFixture{t: t, ts: ts, srv: srv, fake: fake, src: src, c0: c0, c1: c1, c2: c2,
 		writer:   client{t, ts.URL, signIn(t, ts, "writer")},
 		reader:   client{t, ts.URL, signIn(t, ts, "reader")},
 		outsider: client{t, ts.URL, signIn(t, ts, "outsider")},

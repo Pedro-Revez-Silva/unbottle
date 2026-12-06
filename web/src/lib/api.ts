@@ -289,6 +289,7 @@ export type Media = {
   stale: boolean;
   staleFiles?: string[];
   placement?: MediaPlacement;
+  pinnedSteps?: number[];
   createdAt: string;
 };
 
