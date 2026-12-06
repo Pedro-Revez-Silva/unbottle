@@ -636,7 +636,7 @@ test("with wrapping, a focused line control keeps focus while the reader scrolls
   await expect(control).toBeFocused();
 });
 
-test("large wheel steps inside one run of lines leave visible, uncovered code at three points in every animation frame that scrolled", async ({ app, page }) => {
+test("large wheel steps inside one run of lines leave visible code text on top at three points in every animation frame that scrolled", async ({ app, page }) => {
   await longFilesPR(app, page, { length: 800 });
   const scroller = page.locator(".diff-scroll");
   await scroller.evaluate((el) => el.scrollTo(0, 1000));
@@ -655,7 +655,7 @@ test("large wheel steps inside one run of lines leave visible, uncovered code at
         last = el.scrollTop;
         const blank = [80, view.height / 2, view.height - 20].filter((y) => {
           const code = document.elementFromPoint(view.left + 130, view.top + y)?.closest(".line .code");
-          return !code?.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+          return !code?.textContent?.trim() || !code.checkVisibility({ opacityProperty: true, visibilityProperty: true });
         }).length;
         samples.push({ offset: last, blank });
       }
@@ -771,7 +771,7 @@ test.describe("a 300,000-line PR", () => {
         requestAnimationFrame(frame);
       }));
       expect(longestFrame, "no frame while opening the PR blocks the page for 120 ms or more").toBeLessThan(120);
-      expect(openedMs, "every opening shows the walkthrough and the first changed line, visible and uncovered, within 300 ms of the click").toBeLessThan(300);
+      expect(openedMs, "every opening shows the walkthrough title and the first changed line's code text, visible and on top at its position, within 300 ms of the click").toBeLessThan(300);
       openings.push(openedMs);
       await expect(changed(0, 0)).toBeInViewport();
       if (open < 2) await page.goBack();
