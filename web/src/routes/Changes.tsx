@@ -75,7 +75,7 @@ export function ChangePage() {
   return <ChangesFrame name={name}>{(r) => <ChangeDetail key={change} r={r} id={change} />}</ChangesFrame>;
 }
 
-const glyph: Record<Standing, string> = { ready: "✓", conflict: "✕", nothing_to_land: "○", protected_branch: "⊘", target_not_found: "!", review_outdated: "↻", review_not_ready: "⊘", checks_required: "◌" };
+const glyph: Record<Standing, string> = { ready: "–", conflict: "✕", nothing_to_land: "○", protected_branch: "⊘", target_not_found: "!", review_outdated: "↻", review_not_ready: "⊘", checks_required: "◌" };
 
 export function StatePill({ standing, target, label }: { standing: Standing; target: string; label?: string }) {
   return (
@@ -371,7 +371,7 @@ function Summary({
             <strong>{counts.all.toLocaleString()}</strong> open on <code>{target}</code>
           </span>
           <span>
-            <strong>{counts.blocked.toLocaleString()}</strong> cannot land right now
+            <strong>{counts.blocked.toLocaleString()}</strong> with blockers reported
           </span>
           <span>
             <strong>{data.summary.landedLastHour.toLocaleString()}</strong> landed in the last hour
@@ -673,7 +673,14 @@ function ChangeDetail({ r, id }: { r: RepoInfo; id: string }) {
         </div>
         <div className="ch-head-line">
           {ch.state === "open" && ch.status && <StatePill standing={standingOf(ch.status)} target={ch.target} />}
-          {ch.state === "landed" && <StatePill standing="ready" target={ch.target} label="Landed" />}
+          {ch.state === "landed" && (
+            <span className="ch-state ch-landed-state">
+              <span className="ch-glyph" aria-hidden>
+                ✓
+              </span>
+              Landed
+            </span>
+          )}
           {ch.state === "abandoned" && <span className="ch-state ch-abandoned">Abandoned</span>}
           <span className="muted small">
             by <strong className="ch-by">{ch.owner.name}</strong> · into <code>{ch.target}</code> · {plural(ch.saves, "save")} · updated{" "}
@@ -762,9 +769,19 @@ function WhereItStands({ r, ch }: { r: RepoInfo; ch: Change }) {
           {conflicts}
         </div>
       )}
-      <RequiredChecksList checks={s.requiredChecks} />
+      <RequiredChecksList checks={s.requiredChecks} target={ch.target} />
       {!conflictsAndChecks && conflicts}
     </div>
+  );
+}
+
+function ReportedStanding({ landable }: { landable: boolean }) {
+  return (
+    <p className="muted small">
+      {landable
+        ? "The last status read reported no blockers for this version; Unbottle checks again when you land."
+        : "The last status read reported blockers for this version, listed above; Unbottle checks again when you land and refuses while any remain."}
+    </p>
   );
 }
 
@@ -923,7 +940,6 @@ function Actions({ r, ch, shownHead, diffShown, unseen, onDone, reload }: Action
         <div className="row">
           <button
             type="button"
-            className="primary"
             disabled={!diffShown && !unseen}
             title={!diffShown && !unseen ? "Land is available once the diff of what it would land is on screen" : undefined}
             onClick={() => {
@@ -957,7 +973,8 @@ function Actions({ r, ch, shownHead, diffShown, unseen, onDone, reload }: Action
             Land <strong>{ch.title}</strong> on <code>{ch.target}</code>? It becomes one commit on top of {ch.target}'s tip, at the version saved{" "}
             <code>{short(seen)}</code>.
           </p>
-          {seen === ch.head && ch.status?.requiredChecks?.some((c) => c.state !== "passed") && <RequiredChecksList checks={ch.status.requiredChecks} />}
+          {seen === ch.head && ch.status && <ReportedStanding landable={ch.status.landable} />}
+          {seen === ch.head && ch.status?.requiredChecks?.some((c) => c.state !== "passed") && <RequiredChecksList checks={ch.status.requiredChecks} target={ch.target} />}
           {blind && (
             <div className="ch-blind" role="alert">
               <p>

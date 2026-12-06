@@ -48,10 +48,10 @@ test("changes view: states in words, overlaps on both rows and by file, target p
     await expect(page).toHaveURL(/\/repos\/atlas\/changes$/);
     const summary = page.getByLabel("Summary");
     await expect(summary).toContainText("5 open on main");
-    await expect(summary).toContainText("2 cannot land right now");
+    await expect(summary).toContainText("2 with blockers reported");
     await expect(summary).toContainText("1 landed in the last hour");
     await expect(summary).toContainText("Live");
-    await expect(row(page, "Add the ready doc")).toContainText("Ready to land");
+    await expect(row(page, "Add the ready doc")).toContainText("No blockers reported");
     await expect(row(page, "Rename the product")).toContainText("Conflicts with main");
     await expect(row(page, "Nothing here yet")).toContainText("Nothing to land yet");
     await expect(row(page, "Add the ready doc")).toContainText("1 file");
@@ -237,7 +237,7 @@ test("changes view is live: a create, a save, a land and an abandon appear witho
     await expect(row(page, "Second live change")).toBeVisible({ timeout: 7_000 });
     expect(Date.now() - sent, "a create shows within one refresh interval").toBeLessThan(7_000);
     const saved = await save(w.b, one, [put("docs/live.md", "live\n")]);
-    await expect(row(page, "First live change")).toContainText("Ready to land", { timeout: 12_000 });
+    await expect(row(page, "First live change")).toContainText("No blockers reported", { timeout: 12_000 });
     await expect(row(page, "First live change")).toContainText("1 file");
     await expect(page.locator(".ch-title").first()).toHaveText("First live change");
     const landed = await land(w.b, saved);
@@ -296,7 +296,7 @@ test("change page: where it stands in each state, description, diff, overlaps, l
     const tip = w.S.git(w.a.token, "ls-remote", "unbottle", "refs/heads/main").split("\t")[0];
 
     await open(s.ready);
-    await expect(page.locator(".ch-head")).toContainText("Ready to land");
+    await expect(page.locator(".ch-head")).toContainText("No blockers reported");
     await expect(sentence).toHaveText(`Based on main at ${short(w.base)}; main has moved since (now ${short(tip)}); merges cleanly.`);
     await open(s.conflicting);
     await expect(page.locator(".ch-head")).toContainText("Conflicts with main");
@@ -470,7 +470,7 @@ test("land and abandon from the change page: the branch moves, a conflicting lan
       await route.continue();
     });
     await page.goto(`${S.url}/repos/atlas/changes/${moving.id}`);
-    await expect(page.locator(".ch-head")).toContainText("Ready to land");
+    await expect(page.locator(".ch-head")).toContainText("No blockers reported");
     await expect(page.getByRole("button", { name: "Land…" }), "nothing can be landed before its diff is on screen").toBeDisabled();
     release();
     await expect(page.getByLabel("Diff")).toContainText("docs/shown.md");
@@ -503,7 +503,7 @@ test("land and abandon from the change page: the branch moves, a conflicting lan
 
     const loser = await save(w.b, await create(w.b, "Rename the map"), [put("README.md", "# Map\n")]);
     await page.goto(`${S.url}/repos/atlas/changes/${loser.id}`);
-    await expect(page.locator(".ch-head")).toContainText("Ready to land");
+    await expect(page.locator(".ch-head")).toContainText("No blockers reported");
     await page.getByRole("button", { name: "Land…" }).click();
     const winner = await save(w.a, await create(w.a, "Rename the atlas"), [put("README.md", "# Atlas 2\n")]);
     await land(w.a, winner);
@@ -533,9 +533,9 @@ test("access: a reader sees no actions, a member without a grant gets not found,
     const w = await world(S, browser);
     const c = await save(w.b, await create(w.b, "Readers can look"), [put("docs/look.md", "look\n")]);
     await w.dave.goto(`${S.url}/repos/atlas/changes`);
-    await expect(row(w.dave, "Readers can look")).toContainText("Ready to land");
+    await expect(row(w.dave, "Readers can look")).toContainText("No blockers reported");
     await row(w.dave, "Readers can look").getByRole("link").click();
-    await expect(w.dave.locator(".ch-head")).toContainText("Ready to land");
+    await expect(w.dave.locator(".ch-head")).toContainText("No blockers reported");
     await expect(w.dave.getByLabel("Diff")).toContainText("docs/look.md");
     await expect(w.dave.getByRole("button", { name: "Land…" })).toHaveCount(0);
     await expect(w.dave.getByRole("button", { name: "Abandon…" })).toHaveCount(0);
@@ -668,7 +668,7 @@ test("phone width: the list and the change page never scroll sideways; the diff 
     const wide = await save(w.b, await create(w.b, "A very long title for a change that keeps going well past the width of a phone screen"), [put("src/a/really/deeply/nested/folder/with/a/long/path/route.ts", longLine)]);
     const page = w.alice;
     await page.goto(`${S.url}/repos/atlas/changes`);
-    await expect(row(page, "Add the ready doc")).toContainText("Ready to land");
+    await expect(row(page, "Add the ready doc")).toContainText("No blockers reported");
     await expect(row(page, "Rename the product")).toContainText("Conflicts with main");
     await noPageOverflow(page);
     await shot(page, "phone-list");

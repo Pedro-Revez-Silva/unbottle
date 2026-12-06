@@ -123,7 +123,7 @@ test("the state a newcomer reads first", () => {
   expect(standingLabel("conflict", "main")).toBe("Conflicts with main");
   expect(standingLabel("protected_branch", "main")).toBe("Blocked by branch protection");
   expect(standingLabel("nothing_to_land", "main")).toBe("Nothing to land yet");
-  expect(standingLabel("ready", "main")).toBe("Ready to land");
+  expect(standingLabel("ready", "main")).toBe("No blockers reported");
   expect(standingOf({ landable: false, blockers: ["review_not_ready", "review_outdated"] })).toBe("review_outdated");
   expect(standingOf({ landable: false, blockers: ["review_not_ready", "conflict"] })).toBe("conflict");
   expect(standingLabel("review_outdated", "main")).toBe("Review is behind the change");

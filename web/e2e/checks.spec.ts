@@ -333,20 +333,25 @@ plain("branch protection: an administrator requires checks, the merge dialog nam
     await page.locator(".review-bar").getByRole("button", { name: /^Merge/ }).click();
     const dialog = page.getByRole("dialog", { name: "Merge into main" });
     const required = dialog.getByRole("list", { name: "Required checks", exact: true });
-    await expect(dialog).toContainText("2 of 2 required checks not passed:");
-    await expect(required.getByRole("listitem")).toHaveText(["tests no passing result", "lint no passing result"]);
+    await expect(dialog).toContainText("main's protection rule requires 2 checks; as last reported, 2 of 2 not passed:");
+    await expect(required.getByRole("listitem")).toHaveText(["tests no result reported", "lint no result reported"]);
     const merge = dialog.getByRole("button", { name: "Merge", exact: true });
     await expect(merge).toBeDisabled();
-    await expect(required.getByRole("listitem")).toHaveText(["tests no passing result", "lint no passing result"]);
+    await expect(required.getByRole("listitem")).toHaveText(["tests no result reported", "lint no result reported"]);
 
     expect((await H.report({ commit: head, name: "tests", status: "failed" })).status).toBe(201);
-    await expect(required.getByRole("listitem")).toHaveText([`tests failed (${head.slice(0, 7)})`, "lint no passing result"]);
+    await expect(required.getByRole("listitem")).toHaveText([`tests failed (${head.slice(0, 7)})`, "lint no result reported"]);
     expect((await H.report({ commit: head, name: "tests", status: "passed" })).status).toBe(201);
     expect((await H.report({ commit: head, name: "lint", status: "passed" })).status).toBe(201);
-    await expect(dialog).toContainText("Every required check passed:");
+    await expect(dialog).toContainText("main's protection rule requires 2 checks; as last reported, each passed:");
     await expect(required.getByRole("listitem")).toHaveText([`tests passed (${head.slice(0, 7)})`, `lint passed (${head.slice(0, 7)})`]);
     await expect(merge).toBeEnabled();
     expect(await kept(page), "the reports arrived without a reload").toBe("kept");
+    await page.keyboard.press("Escape");
+    await page.locator(".review-bar .checks-pill").click();
+    await expect(page.getByRole("dialog", { name: "Checks" }).locator(".check-line"), "a pull request without a change marks no row required or optional").toHaveText([/^lint\s*passed$/, /^tests\s*passed$/]);
+    await page.keyboard.press("Escape");
+    await page.locator(".review-bar").getByRole("button", { name: /^Merge/ }).click();
     await merge.click();
     await expect.poll(async () => ((await H.session("GET", `/api/prs/${pr.id}`)) as { state: string }).state).toBe("merged");
     expect(H.errors).toEqual([]);
@@ -370,26 +375,35 @@ plain("change page and land dialog: a change waits for its required checks, and 
     await expect(page.locator("[data-standing]")).toHaveText(/Waiting for required checks/);
     await expect(page.getByTestId("standing")).toContainText("main's protection rule requires checks that haven't passed on this version");
     const standing = page.locator(".ch-standing").getByRole("list", { name: "Required checks", exact: true });
-    await expect(standing.getByRole("listitem")).toHaveText(["tests no passing result"]);
+    await expect(standing.getByRole("listitem")).toHaveText(["tests no result reported"]);
 
+    await expect(page.getByRole("button", { name: "Land…" }), "the land action looks the same whatever was reported").not.toHaveClass(/primary/);
     await page.getByRole("button", { name: "Land…" }).click();
     const panel = page.getByRole("form", { name: "Land this change" });
-    await expect(panel.getByRole("list", { name: "Required checks", exact: true }).getByRole("listitem")).toHaveText(["tests no passing result"]);
+    await expect(panel).toContainText("The last status read reported blockers for this version, listed above; Unbottle checks again when you land and refuses while any remain.");
+    await expect(panel.getByRole("list", { name: "Required checks", exact: true }).getByRole("listitem")).toHaveText(["tests no result reported"]);
     await panel.getByRole("button", { name: "Land on main" }).click();
     await expect(panel.getByRole("alert")).toHaveText("Not landed. Its protection rule requires checks that haven't passed on this version (listed below). main was not changed.");
-    await expect(panel.getByRole("list", { name: "Required checks not passed" }).getByRole("listitem")).toHaveText(["tests no passing result"]);
+    await expect(panel.getByRole("list", { name: "Required checks not passed" }).getByRole("listitem")).toHaveText(["tests no result reported"]);
 
     expect((await H.report({ commit: c.head, name: "tests", status: "running" })).status).toBe(201);
     await expect(standing.getByRole("listitem")).toHaveText([`tests still running (${String(c.head).slice(0, 7)})`]);
     expect((await H.report({ commit: c.head, name: "tests", status: "passed" })).status).toBe(201);
-    await expect(page.locator("[data-standing]")).toHaveText(/Ready to land/);
-    await expect(page.locator(".ch-standing")).toContainText("Every required check passed:");
+    await expect(page.locator("[data-standing]")).toHaveText(/No blockers reported/);
+    await expect(page.locator("[data-standing]"), "a report of no blockers is not shown as a clearance").toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(page.locator(".ch-standing")).toContainText("main's protection rule requires 1 check; as last reported, it passed:");
     await expect(standing.getByRole("listitem")).toHaveText([`tests passed (${String(c.head).slice(0, 7)})`]);
     expect(await kept(page), "the reports arrived without a reload").toBe("kept");
     await panel.getByRole("button", { name: "Close" }).click();
+    await expect(page.getByRole("button", { name: "Land…" })).not.toHaveClass(/primary/);
     await page.getByRole("button", { name: "Land…" }).click();
-    await page.getByRole("form", { name: "Land this change" }).getByRole("button", { name: "Land on main" }).click();
+    await expect(panel).toContainText("The last status read reported no blockers for this version; Unbottle checks again when you land.");
+    await expect(panel.getByRole("list", { name: "Required checks", exact: true })).toHaveCount(0);
+    const landing = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith(`/changes/${c.id}/land`));
+    await panel.getByRole("button", { name: "Land on main" }).click();
+    expect((await landing).postDataJSON(), "the land is bound to the version the page showed").toEqual({ expectedHead: c.head });
     await expect(page.getByRole("status").filter({ hasText: "Landed on main" })).toBeVisible();
+    await expect(page.locator(".ch-head .ch-state"), "green is kept for the landed outcome").toHaveCSS("background-color", "rgba(46, 160, 67, 0.12)");
     expect(H.errors).toEqual([]);
   } finally {
     await H.close();
@@ -425,14 +439,14 @@ plain("change page: conflicting files and required checks each sit under their o
     await expect(conflictGroup.locator("p")).toHaveText("Conflicts with main in 1 file:");
     await expect(conflictGroup.getByRole("listitem")).toHaveText(["src/app.ts"]);
     const checksGroup = page.locator(".ch-standing .required-checks");
-    await expect(checksGroup.locator("p")).toHaveText("1 of 1 required check not passed:");
-    await expect(checksGroup.getByRole("listitem")).toHaveText(["tests no passing result"]);
+    await expect(checksGroup.locator("p")).toHaveText("main's protection rule requires 1 check; as last reported, 1 of 1 not passed:");
+    await expect(checksGroup.getByRole("listitem")).toHaveText(["tests no result reported"]);
     await expect(page.locator(".ch-standing").getByRole("listitem")).toHaveCount(2);
 
     expect((await H.report({ commit: conflicting.head, name: "tests", status: "passed" })).status).toBe(201);
     await page.reload();
     await expect(page.getByTestId("standing")).toContainText("conflicts with main in 1 file.");
-    await expect(page.locator(".ch-standing .required-checks p")).toHaveText("Every required check passed:");
+    await expect(page.locator(".ch-standing .required-checks p")).toHaveText("main's protection rule requires 1 check; as last reported, it passed:");
     expect(await standingParts(), "a conflict alone, with every required check passed: as before, the checks then the files").toEqual(["ch-sentence", "required-checks", "ch-conflicts"]);
     await expect(page.locator(".ch-standing")).not.toContainText("Conflicts with main in");
 
@@ -440,7 +454,7 @@ plain("change page: conflicting files and required checks each sit under their o
     await page.goto(`${H.url}/repos/atlas/changes/${clean.id}`);
     await expect(page.locator("[data-standing]")).toHaveText(/Waiting for required checks/);
     expect(await standingParts(), "checks alone: the sentence, then the required checks").toEqual(["ch-sentence", "required-checks"]);
-    await expect(page.locator(".ch-standing .required-checks p")).toHaveText("1 of 1 required check not passed:");
+    await expect(page.locator(".ch-standing .required-checks p")).toHaveText("main's protection rule requires 1 check; as last reported, 1 of 1 not passed:");
     await expect(page.getByLabel("Conflicting paths")).toHaveCount(0);
     expect(H.errors).toEqual([]);
   } finally {
@@ -463,17 +477,33 @@ plain("a reviewed change: the land dialog names its required checks, and a pass 
     await page.locator(".review-bar").getByRole("button", { name: "Land…" }).click();
     const dialog = page.getByRole("dialog", { name: "Land on main" });
     const required = dialog.getByRole("list", { name: "Required checks", exact: true });
-    await expect(required.getByRole("listitem")).toHaveText(["tests no passing result"]);
+    await expect(required.getByRole("listitem")).toHaveText(["tests no result reported"]);
     const land = dialog.getByRole("button", { name: "Land on main" });
     await expect(land).toBeDisabled();
     expect((await H.report({ commit: c.head, name: "tests", status: "failed" })).status).toBe(201);
     await expect(required.getByRole("listitem")).toHaveText([`tests failed (${String(c.head).slice(0, 7)})`]);
     expect((await H.report({ commit: review.revision.id, name: "tests", status: "passed" })).status).toBe(201);
     await expect(required.getByRole("listitem")).toHaveText([`tests passed (${review.revision.id.slice(0, 7)})`]);
-    await expect(dialog).toContainText("Every required check passed:");
+    await expect(dialog).toContainText("main's protection rule requires 1 check; as last reported, it passed:");
     await expect(land).toBeEnabled();
     expect(await kept(page), "the report arrived without a reload").toBe("kept");
+    const prHead = ((await H.session("GET", `/api/prs/${review.pr}`)) as { headSha: string }).headSha;
+    await expect(dialog).toContainText(`The status read for ${prHead.slice(0, 7)} reported no blockers; Unbottle checks again when you land.`);
+    await expect(page.locator(".review-bar").getByRole("button", { name: "Land…" }), "Land stays neutral when nothing was reported blocking").not.toHaveClass(/merge-btn/);
+
+    expect((await H.report({ commit: review.revision.id, name: "lint", status: "failed" })).status).toBe(201);
+    await page.keyboard.press("Escape");
+    const pill = page.locator(".review-bar .checks-pill");
+    await expect(pill).toContainText("1 failing");
+    await pill.click();
+    const checks = page.getByRole("dialog", { name: "Checks" });
+    await expect(checks.locator(".check-line"), "the rule's names mark required and optional rows of the same status").toHaveText([/^lint\s*failed\s*optional$/, /^tests\s*passed\s*required$/]);
+    await page.keyboard.press("Escape");
+    await page.locator(".review-bar").getByRole("button", { name: "Land…" }).click();
+    await expect(dialog).toContainText(`The status read for ${prHead.slice(0, 7)} reported no blockers`);
+    const landing = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith(`/api/prs/${review.pr}/merge`));
     await land.click();
+    expect((await landing).postDataJSON(), "the land is bound to the revision on screen").toEqual({ method: "land", expectedHeadSha: prHead });
     await expect.poll(async () => (await H.call("GET", `${CH}/${c.id}`)).body.state).toBe("landed");
     expect(H.errors).toEqual([]);
   } finally {

@@ -87,7 +87,14 @@ export function ReviewBar({ pr, me, comments, canMerge, content }: ReviewBarProp
             {checkSt.checkSummary.pending > 0 && ` · ${checkSt.checkSummary.pending} running`}
             {earlierCount(checkSt) > 0 && ` · ${earlierCount(checkSt)} earlier`}
           </button>
-          {open === "checks" && <ChecksPopover checks={checkSt.checks} error={checkSt.checksError} labelled={pr.githubNumber > 0 || !!pr.githubUrl} />}
+          {open === "checks" && (
+            <ChecksPopover
+              checks={checkSt.checks}
+              error={checkSt.checksError}
+              labelled={pr.githubNumber > 0 || !!pr.githubUrl}
+              required={pr.change && checkSt.native ? (checkSt.native.protection?.requiredChecks ?? []) : undefined}
+            />
+          )}
         </span>
       )}
       {st && st.unresolved > 0 && <span className="muted small">{st.unresolved} unresolved</span>}
@@ -138,7 +145,7 @@ export function ReviewBar({ pr, me, comments, canMerge, content }: ReviewBarProp
         <span className="popover-anchor">
           <button
             ref={(b) => void (triggers.current.merge = b)}
-            className={st?.canMerge && !st.blockers.length ? "merge-btn" : ""}
+            className={!pr.change && st?.canMerge && !st.blockers.length ? "merge-btn" : ""}
             aria-expanded={open === "merge"}
             aria-controls={open === "merge" ? "merge-popover" : undefined}
             onClick={() => toggle("merge")}
@@ -197,13 +204,13 @@ function checkIcon(st: Status) {
   return st.checkSummary.failed ? "✕" : st.checkSummary.pending ? "◌" : st.checkSummary.total ? "✓" : "○";
 }
 
-function ChecksPopover({ checks, error, labelled }: { checks: Check[]; error?: string; labelled: boolean }) {
+function ChecksPopover({ checks, error, labelled, required }: { checks: Check[]; error?: string; labelled: boolean; required?: string[] }) {
   const pop = useRef<HTMLDivElement>(null);
   useKeepOnScreen(pop);
   return (
     <div ref={pop} className="popover checks-pop" id="checks-popover" role="dialog" aria-label="Checks">
       {error && <p className="warn small">{error}</p>}
-      <ChecksList checks={checks} unit="revision" labelled={labelled} />
+      <ChecksList checks={checks} unit="revision" labelled={labelled} required={required} />
     </div>
   );
 }
@@ -436,7 +443,7 @@ function NativeMergePopover({ pr, n, shown, notice, status, onDone }: MergeProps
           </ul>
         )
       )}
-      <RequiredChecksList checks={n.requiredChecks} />
+      <RequiredChecksList checks={n.requiredChecks} target={n.baseRef} />
       {n.protection && (
         <p className="muted small">
           {n.baseRef} is protected

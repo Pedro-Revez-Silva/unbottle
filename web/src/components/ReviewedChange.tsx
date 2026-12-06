@@ -177,7 +177,7 @@ export function LandPopover({ pr, change, n, shown, notice, onLanded, onDone }: 
     <div ref={pop} className="popover merge-pop" id="merge-popover" role="dialog" aria-labelledby="land-review-title">
       <strong id="land-review-title">Land on {change.target}</strong>
       {n.blockers.length === 0 ? (
-        <p className="good-text">Ready to land.</p>
+        <p className="small">The status read for {short(n.headSha)} reported no blockers; Unbottle checks again when you land.</p>
       ) : (
         n.blockers.some((b) => !requiredChecksBlocker(b)) && (
           <ul className="blockers" aria-label="Blocking the land">
@@ -187,7 +187,7 @@ export function LandPopover({ pr, change, n, shown, notice, onLanded, onDone }: 
           </ul>
         )
       )}
-      <RequiredChecksList checks={n.requiredChecks} />
+      <RequiredChecksList checks={n.requiredChecks} target={change.target} />
       <div className="row-end">
         <span className="muted small spacer">
           {revision.ready ? (

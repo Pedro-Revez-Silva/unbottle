@@ -107,7 +107,7 @@ test("review page: a reviewed change lands through the queue from the merge cont
     await page.goto(`${S.url}/prs/${duplicatePR}`);
     await page.getByRole("button", { name: "Land…" }).click();
     const pop = page.getByRole("dialog", { name: "Land on main" });
-    await expect(pop).toContainText("Ready to land.");
+    await expect(pop).toContainText("reported no blockers; Unbottle checks again when you land.");
     await pop.getByRole("button", { name: "Land on main" }).click();
     await expect(pop.getByRole("alert")).toHaveText("Not landed. main already has everything this change does. main was not changed.");
     expect((await w.a.call<Change>("GET", `${CH}/${duplicate.id}`)).state).toBe("open");
@@ -134,7 +134,7 @@ test("review page: a reviewed change lands through the queue from the merge cont
     await expect(reviewedChange(page)).toContainText(`Reviews change ${c.id} into main`);
     await page.getByRole("button", { name: "Land…" }).click();
     const landing = page.getByRole("dialog", { name: "Land on main" });
-    await expect(landing).toContainText("Ready to land.");
+    await expect(landing).toContainText("reported no blockers; Unbottle checks again when you land.");
     const confirmedFor = (await S.session(page, "GET", `/api/prs/${prId}`) as PR).headSha;
     await expect(landing, "the confirmation binds to the revision on screen first").toContainText(`Lands ${confirmedFor.slice(0, 7)}, the revision shown`);
     c = await save(w.a, c, [put("docs/legend.md", "legend, revised\n")]);
@@ -233,12 +233,12 @@ test("a protected target: the change shows its review not ready, then behind; ve
     expect(approved.filter((r) => r.state === "APPROVED").map((r) => r.commitSha)).toEqual([moved.headSha]);
 
     await page.goto(`${S.url}/repos/atlas/changes/${c.id}`);
-    await expect(pill).toHaveText(/Ready to land$/);
+    await expect(pill).toHaveText(/No blockers reported$/);
 
     await page.goto(`${S.url}/prs/${prId}`);
     await page.locator(".review-bar").getByRole("button", { name: "Land…" }).click();
     const pop = page.getByRole("dialog", { name: "Land on main" });
-    await expect(pop).toContainText("Ready to land.");
+    await expect(pop).toContainText("reported no blockers; Unbottle checks again when you land.");
     await page.route(`**/api/prs/${prId}/merge`, async (route) => {
       c = await save(w.a, c, [put("docs/relief.md", "relief, shaded thrice\n")]);
       await ask(c.head);

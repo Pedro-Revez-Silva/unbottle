@@ -40,7 +40,7 @@ function CheckDetails({ c }: { c: Check }) {
   );
 }
 
-function CheckRow({ c, mixed, unit }: { c: Check; mixed: boolean; unit: string }) {
+function CheckRow({ c, mixed, unit, policy }: { c: Check; mixed: boolean; unit: string; policy?: "required" | "optional" }) {
   const earlier = (c.revisionsAgo ?? 0) > 0;
   const by = [c.reporter, c.agent].filter(Boolean).join(" · ");
   return (
@@ -56,6 +56,7 @@ function CheckRow({ c, mixed, unit }: { c: Check; mixed: boolean; unit: string }
         )}
         <span className="muted small">{checkState(c)}</span>
         {mixed && <span className="tag">{sourceName(c)}</span>}
+        {policy && <span className="tag">{policy}</span>}
         {c.summary && <span className="muted small ellipsis">{c.summary}</span>}
         {!earlier && !!c.annotations?.length && <span className="tag">{c.annotations.length} in diff</span>}
       </div>
@@ -76,14 +77,16 @@ function CheckRow({ c, mixed, unit }: { c: Check; mixed: boolean; unit: string }
   );
 }
 
-export function ChecksList({ checks, unit, labelled = false }: { checks: Check[]; unit: "revision" | "head"; labelled?: boolean }) {
+type ChecksListProps = { checks: Check[]; unit: "revision" | "head"; labelled?: boolean; required?: string[] };
+
+export function ChecksList({ checks, unit, labelled = false, required }: ChecksListProps) {
   const current = checks.filter((c) => !c.revisionsAgo).sort((a, b) => rank(a) - rank(b));
   const earlier = checks.filter((c) => !!c.revisionsAgo);
   const mixed = labelled || new Set(checks.map((c) => c.source ?? "github")).size > 1;
   return (
     <div className="checks-list">
       {current.map((c, i) => (
-        <CheckRow key={`c${i}`} c={c} mixed={mixed} unit={unit} />
+        <CheckRow key={`c${i}`} c={c} mixed={mixed} unit={unit} policy={required && (required.includes(c.name) ? "required" : "optional")} />
       ))}
       {current.length === 0 && <p className="muted small">No checks on this {unit} yet.</p>}
       {earlier.length > 0 && (

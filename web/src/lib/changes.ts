@@ -278,7 +278,7 @@ export function standingOf(s: { landable: boolean; blockers: Blocker[] }): Stand
 export function standingLabel(s: Standing, target: string) {
   switch (s) {
     case "ready":
-      return "Ready to land";
+      return "No blockers reported";
     case "conflict":
       return `Conflicts with ${target}`;
     case "target_not_found":

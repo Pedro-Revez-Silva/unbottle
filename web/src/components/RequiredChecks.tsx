@@ -8,7 +8,7 @@ function stateWords(c: RequiredCheck) {
     case "passed":
       return "passed";
     case "missing":
-      return "no passing result";
+      return "no result reported";
     case "running":
       return "still running";
     case "failed":
@@ -50,12 +50,18 @@ export function RefusedChecks({ error }: { error: unknown }) {
   );
 }
 
-export function RequiredChecksList({ checks }: { checks?: RequiredCheck[] }) {
-  if (!checks?.length) return null;
+function requiredSummary(checks: RequiredCheck[], target: string) {
   const unmet = checks.filter((c) => c.state !== "passed").length;
+  const rule = `${target}'s protection rule requires ${checks.length} check${checks.length === 1 ? "" : "s"}`;
+  if (unmet) return `${rule}; as last reported, ${unmet} of ${checks.length} not passed:`;
+  return `${rule}; as last reported, ${checks.length === 1 ? "it" : "each"} passed:`;
+}
+
+export function RequiredChecksList({ checks, target }: { checks?: RequiredCheck[]; target: string }) {
+  if (!checks?.length) return null;
   return (
     <div className="required-checks">
-      <p className="small">{unmet ? `${unmet} of ${checks.length} required check${checks.length === 1 ? "" : "s"} not passed:` : "Every required check passed:"}</p>
+      <p className="small">{requiredSummary(checks, target)}</p>
       <ul aria-label="Required checks">
         {checks.map((c) => (
           <li key={c.name} className={c.state === "passed" ? "good-text" : "warn"}>
