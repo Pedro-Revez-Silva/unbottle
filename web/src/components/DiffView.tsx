@@ -299,11 +299,11 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   const lineH = useMediaQuery("(pointer: coarse)") ? LINE_H_COARSE : LINE_H;
   const getItemKey = useCallback((i: number) => rows[i].key, [rows]);
   const virtualizer = useRef<Virtualizer<HTMLDivElement, Element> | null>(null);
-  const [scrolled, setScrolled] = useState("");
+  const [, setScrolled] = useState("");
   useEffect(() => {
     const el = parentRef.current;
     if (!el) return;
-    const follow = () => setScrolled(`${el.scrollTop}:${el.clientHeight}`);
+    const follow = () => flushSync(() => setScrolled(`${el.scrollTop}:${el.clientHeight}`));
     const ro = new ResizeObserver(follow);
     ro.observe(el);
     el.addEventListener("scroll", follow, { passive: true });
@@ -313,35 +313,37 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     };
   }, []);
   const drawnLines = useRef(new Map<number, [number, number]>());
-  const rangeExtractor = useCallback(
-    (range: Range) => {
-      const vz = virtualizer.current;
-      const placed = vz?.measurementsCache;
-      const drawn = new Map<number, [number, number]>();
-      drawnLines.current = drawn;
-      if (!vz || placed?.length !== range.count || rows.length !== range.count) {
-        return Array.from({ length: range.endIndex - range.startIndex + 1 }, (_, k) => range.startIndex + k);
-      }
-      const size = (i: number) => lineRows(rows[i]);
-      const lineAt = (i: number, y: number, round: (n: number) => number) => (size(i) > 1 ? Math.min(size(i) - 1, Math.max(0, round((y - placed[i].start) / lineH))) : 0);
-      const top = vz.scrollOffset ?? 0;
-      const bottom = top + (vz.scrollRect?.height ?? 0);
-      let first = range.startIndex;
-      let from = lineAt(first, top, Math.floor) - SPAN_OVERSCAN_LINES;
-      while (from < 0 && first > 0) from += size(--first);
-      from = Math.max(0, from);
-      let last = range.endIndex;
-      let to = lineAt(last, bottom, (n) => Math.ceil(n) - 1) + SPAN_OVERSCAN_LINES + 1;
-      while (to > size(last) && last < range.count - 1) to -= size(last++);
-      to = Math.min(to, size(last));
-      for (let i = first; i <= last; i++) {
-        const r = rows[i];
-        if (isSpan(r)) drawn.set(i, [r.from + (i === first ? from : 0), r.from + (i === last ? to : size(i))]);
-      }
-      return Array.from({ length: last - first + 1 }, (_, k) => first + k);
-    },
-    [rows, lineH, scrolled],
-  );
+  const rangeExtractor = (range: Range) => {
+    const drawn = new Map<number, [number, number]>();
+    drawnLines.current = drawn;
+    const placed = virtualizer.current?.measurementsCache;
+    const height = virtualizer.current?.scrollRect?.height ?? 0;
+    const el = parentRef.current;
+    if (!el || !height || placed?.length !== range.count || rows.length !== range.count) return [];
+    const top = el.scrollTop;
+    const bottom = top + height;
+    const size = (i: number) => lineRows(rows[i]);
+    const lineAt = (i: number, y: number, round: (n: number) => number) => (size(i) > 1 ? Math.min(size(i) - 1, Math.max(0, round((y - placed[i].start) / lineH))) : 0);
+    let first = 0;
+    for (let hi = range.count - 1; first < hi; ) {
+      const mid = (first + hi + 1) >> 1;
+      if (placed[mid].start <= top) first = mid;
+      else hi = mid - 1;
+    }
+    let last = first;
+    while (last < range.count - 1 && placed[last].end < bottom) last++;
+    let from = lineAt(first, top, Math.floor) - SPAN_OVERSCAN_LINES;
+    while (from < 0 && first > 0) from += size(--first);
+    from = Math.max(0, from);
+    let to = lineAt(last, bottom, (n) => Math.ceil(n) - 1) + SPAN_OVERSCAN_LINES + 1;
+    while (to > size(last) && last < range.count - 1) to -= size(last++);
+    to = Math.min(to, size(last));
+    for (let i = first; i <= last; i++) {
+      const r = rows[i];
+      if (isSpan(r)) drawn.set(i, [r.from + (i === first ? from : 0), r.from + (i === last ? to : size(i))]);
+    }
+    return Array.from({ length: last - first + 1 }, (_, k) => first + k);
+  };
   const v = useVirtualizer({
     count: rows.length,
     getScrollElement: () => parentRef.current,

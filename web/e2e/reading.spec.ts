@@ -490,11 +490,11 @@ test("refreshing to a new head drops context expanded for the old one", async ({
   await expect(page.locator(".line.extra")).toHaveCount(0);
 });
 
-async function longFilesPR(app: App & { url: string; signIn: (page: Page) => Promise<void>; createPR: (page: Page) => Promise<{ id: number }> }, page: Page, wideLine?: number) {
+async function longFilesPR(app: App & { url: string; signIn: (page: Page) => Promise<void>; createPR: (page: Page) => Promise<{ id: number }> }, page: Page, { wideLine = -1, length = 240 } = {}) {
   await app.signIn(page);
   const source = app.git("rev-parse", "--show-toplevel");
   for (let file = 0; file < 25; file++) {
-    const body = Array.from({ length: 240 }, (_, row) => `export const x${row} = "longfile-${file}-${row}-end${file === 0 && row === wideLine ? " wide".repeat(3500) : ""}";`).join("\n") + "\n";
+    const body = Array.from({ length }, (_, row) => `export const x${row} = "longfile-${file}-${row}-end${file === 0 && row === wideLine ? " wide".repeat(3500) : ""}";`).join("\n") + "\n";
     writeFileSync(resolve(source, `mod-${String(file).padStart(3, "0")}.ts`), body);
   }
   app.git("add", ".");
@@ -611,7 +611,7 @@ for (const wrapped of [true, false]) {
 }
 
 test("with wrapping, a focused line control keeps focus while the reader scrolls inside a very tall wrapped line below it and back", async ({ app, page }) => {
-  await longFilesPR(app, page, 119);
+  await longFilesPR(app, page, { wideLine: 119 });
   await page.keyboard.press("w");
   await expect(page.getByRole("checkbox", { name: "Wrap lines" })).toBeChecked();
   const scroller = page.locator(".diff-scroll");
@@ -634,6 +634,66 @@ test("with wrapping, a focused line control keeps focus while the reader scrolls
   await scroller.evaluate((el, y) => el.scrollTo(0, y), reading);
   await expect(control).toBeInViewport();
   await expect(control).toBeFocused();
+});
+
+test("large wheel steps inside one run of lines never paint a frame without code", async ({ app, page }) => {
+  await longFilesPR(app, page, { length: 800 });
+  const scroller = page.locator(".diff-scroll");
+  await scroller.evaluate((el) => el.scrollTo(0, 1000));
+  await expect(longLine(page, 0, 50)).toBeInViewport();
+  const box = (await scroller.boundingBox())!;
+  await page.mouse.move(box.x + 150, box.y + 250);
+  const sampled = scroller.evaluate((el) => new Promise<{ offset: number; blank: number }[]>((done) => {
+    const samples: { offset: number; blank: number }[] = [];
+    const view = el.getBoundingClientRect();
+    let last = el.scrollTop;
+    let frames = 0;
+    const frame = () => {
+      if (el.scrollTop !== last) {
+        last = el.scrollTop;
+        const blank = [80, view.height / 2, view.height - 20].filter((y) => !document.elementFromPoint(view.left + 130, view.top + y)?.closest(".line .code")).length;
+        samples.push({ offset: last, blank });
+      }
+      if (++frames < 55) requestAnimationFrame(frame);
+      else done(samples);
+    };
+    requestAnimationFrame(frame);
+  }));
+  for (const delta of [1500, 1500, 1500, 1500, -1800, -1800, 1800, 1800, 1800, -1800, -1800, -1800]) await page.mouse.wheel(0, delta);
+  const samples = await sampled;
+  expect(samples.length).toBeGreaterThan(5);
+  expect(samples.filter((s) => s.blank > 0)).toEqual([]);
+});
+
+test("a thread above the screen that changes height when the window widens leaves no blank lines below it", async ({ app, page }) => {
+  const pr = await longFilesPR(app, page, { length: 800 });
+  const discussion = Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1} of the discussion: a reviewer reads the changed line and writes an observation in a very ordinary sentence.`).join("\n\n");
+  await app.api(page, "POST", `/api/prs/${pr.id}/comments`, { body: discussion, filePath: "mod-000.ts", line: 120, side: "RIGHT" });
+  await page.reload();
+  await expect(longLine(page, 0, 0)).toBeInViewport();
+  const scroller = page.locator(".diff-scroll");
+  const thread = scroller.locator(".thread").filter({ hasText: "of the discussion" });
+  await scroller.evaluate((el) => el.scrollTo(0, 2750));
+  await expect(thread).toBeVisible();
+  await page.waitForTimeout(300);
+  const below = await thread.evaluate((el) => {
+    const s = el.closest(".diff-scroll")!;
+    return Math.round(s.scrollTop + el.getBoundingClientRect().bottom - s.getBoundingClientRect().top + 145);
+  });
+  await scroller.evaluate((el, y) => el.scrollTo(0, y + 100), below);
+  await page.waitForTimeout(300);
+  await scroller.evaluate((el, y) => el.scrollTo(0, y), below);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  const total = () => scroller.evaluate((el) => el.scrollHeight);
+  const totalBefore = await total();
+  await page.setViewportSize({ width: 1900, height: 900 });
+  await expect.poll(total).toBeLessThan(totalBefore - 1000);
+  await page.waitForTimeout(400);
+  const blank = await scroller.evaluate((el) => {
+    const view = el.getBoundingClientRect();
+    return [el.clientHeight / 2, el.clientHeight - 10].filter((y) => !document.elementFromPoint(view.left + 130, view.top + y)?.closest(".line .code")).length;
+  });
+  expect(blank).toBe(0);
 });
 
 test("a Conversation link to a line just below a long, unmeasured thread brings that line into view", async ({ app, page }) => {
@@ -677,16 +737,17 @@ test.describe("a 300,000-line PR", () => {
         observer.observe({ type: "long-animation-frame" });
         const clicked = performance.now();
         (element as HTMLAnchorElement).click();
-        const onScreen = (line: Element) => {
-          const box = line.getBoundingClientRect();
-          const view = line.closest(".diff-scroll")!.getBoundingClientRect();
-          const y = Math.max(box.top, view.top) + 1;
-          return box.bottom > view.top && box.top < view.bottom && document.elementFromPoint(box.left + box.width / 2, y)?.closest(".line") === line;
+        const exposed = (el: Element | null | undefined, target: string) => {
+          if (!el) return false;
+          const box = el.getBoundingClientRect();
+          const x = box.left + Math.min(box.width / 2, 20);
+          const y = box.top + box.height / 2;
+          return box.width > 0 && box.height > 0 && document.elementFromPoint(x, y)?.closest(target) === el;
         };
-        const opened = () => !!document.querySelector('nav[aria-label="Walkthrough"] .outline-list li:not(.outline-overview)') &&
-          [...document.querySelectorAll(".diff-scroll .line.add")].some((line) => line.textContent?.includes('"fixture-0-0"') && onScreen(line));
+        const opened = () => exposed(document.querySelector('nav[aria-label="Walkthrough"] .outline-list li:not(.outline-overview) .outline-section'), ".outline-section") &&
+          [...document.querySelectorAll(".diff-scroll .line.add .code")].some((code) => code.textContent?.includes('"fixture-0-0"') && exposed(code, ".code"));
         const frame = () => {
-          if (!opened()) return requestAnimationFrame(frame);
+          if (!opened() && performance.now() - clicked < 2_000) return requestAnimationFrame(frame);
           const openedMs = performance.now() - clicked;
           setTimeout(() => {
             observer.disconnect();
