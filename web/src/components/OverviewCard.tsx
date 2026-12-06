@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { forwardRef, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, api, type PR } from "../lib/api";
 import { markdown } from "../lib/markdown";
 import { useEvent } from "../lib/util";
@@ -47,9 +47,9 @@ export function useDescriptionDraft(prId: number) {
   return { draft, setDraft, save, open, submit };
 }
 
-type Props = { pr: PR; canEdit: boolean; refreshing: boolean; description: ReturnType<typeof useDescriptionDraft> };
+type Props = { pr: PR; canEdit: boolean; refreshing: boolean; description: ReturnType<typeof useDescriptionDraft>; actions?: ReactNode; children?: ReactNode };
 
-export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard({ pr, canEdit, refreshing, description }, ref) {
+export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard({ pr, canEdit, refreshing, description, actions, children }, ref) {
   const { save, setDraft, submit } = description;
   const draft = canEdit ? description.draft : null;
   const [expanded, setExpanded] = useState(false);
@@ -88,6 +88,7 @@ export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard
           Overview
         </h2>
         <span className="spacer" />
+        {actions}
         {mayOpen && (
           <button ref={editButton} className="link" aria-label="Edit title and description" onClick={open}>
             Edit
@@ -126,6 +127,7 @@ export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard
       ) : (
         <p className="muted overview-empty">No description.</p>
       )}
+      {children}
     </section>
   );
 });

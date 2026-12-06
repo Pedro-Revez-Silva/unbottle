@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
-import { api, uploadMedia, type Chapter, type DiagramStep, type Media, type Section } from "../lib/api";
+import { api, uploadMedia, type Chapter, type DiagramStep, type Media, type MediaList, type Section } from "../lib/api";
+import { withPlacement } from "../lib/evidence";
 import { bytes, clock } from "../lib/util";
 import { CompareSlider } from "./CompareSlider";
 import { DiagramPlayer } from "./DiagramPlayer";
@@ -16,11 +17,12 @@ type Props = {
   storage: boolean;
   currentCode: () => CodeOnScreen | undefined;
   codeOnScreen: boolean;
+  canPlace: boolean;
 };
 
 type Upload = { id: number; name: string; file: Blob; progress: number; error?: string };
 
-export function MediaPanel({ prId, media, sections, onFocus, storage, currentCode, codeOnScreen }: Props) {
+export function MediaPanel({ prId, media, sections, onFocus, storage, currentCode, codeOnScreen, canPlace }: Props) {
   const qc = useQueryClient();
   // The media shown; null (or an item not listed yet) falls back to the first one.
   const [selected, setSelected] = useState<number | null>(null);
@@ -74,6 +76,17 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
     },
   });
   const rebase = useMutation({ mutationFn: (id: number) => api.updateMedia(id, { rebase: true }), onSuccess: () => invalidate() });
+  const placement = useMutation({
+    mutationFn: async (m: Media): Promise<Pick<Media, "id" | "placement">> => {
+      if (!m.placement) return { id: m.id, placement: await api.placeMedia(m.id, "overview") };
+      await api.unplaceMedia(m.id);
+      return { id: m.id, placement: undefined };
+    },
+    onSuccess: ({ id, placement }) => {
+      qc.setQueryData<MediaList>(["media", prId], (list) => withPlacement(list, id, placement));
+      return invalidate();
+    },
+  });
 
   const select = (m: Media) => {
     setSelected(m.id);
@@ -81,6 +94,7 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
     setMode("view");
     del.reset();
     rebase.reset();
+    placement.reset();
   };
   const toggleGroup = (g: string) =>
     setOpenGroups((s) => {
@@ -96,7 +110,7 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
     </button>
   );
   const images = media.filter((m) => m.kind === "image" && m.status === "ready");
-  const actionError = (del.error ?? rebase.error)?.message;
+  const actionError = (del.error ?? rebase.error ?? placement.error)?.message;
 
   return (
     <div
@@ -346,6 +360,11 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
             {current.kind === "diagram" && mode !== "diagram" && (
               <button className="link" onClick={() => setMode("diagram")}>
                 Edit
+              </button>
+            )}
+            {canPlace && current.kind === "compare" && (
+              <button className="link" aria-disabled={placement.isPending} onClick={() => placement.isPending || placement.mutate(current)}>
+                {current.placement ? "Remove from Overview" : "Show in Overview"}
               </button>
             )}
             <button

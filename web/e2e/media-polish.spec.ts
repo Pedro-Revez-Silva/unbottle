@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
-import type { Page, TestInfo } from "@playwright/test";
+import type { Page, Route, TestInfo } from "@playwright/test";
 import { test, expect } from "./fixtures";
 
 // Media panel, players and the walkthrough editor: uploads (including rejected and retried
@@ -541,4 +541,352 @@ test("relinking a diagram step or a chapter, or choosing its section, replaces t
     { sectionKey: "auto:core", filePath: "greeting.go", line: undefined },
     { sectionKey: "auto:core", filePath: undefined, line: undefined },
   ]);
+});
+
+test("an author places a comparison in the Overview, reviewers use it inline on desktop and phone, and it never loads where nothing is placed", async ({ app, page, browser }, info) => {
+  const c = captions(info);
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  await page.goto(`${app.url}/prs/${pr.id}`);
+  await openMedia(page);
+  await fileInput(page).setInputFiles([before, after]);
+  await expect(page.locator(".media-tab")).toHaveCount(2);
+  await page.getByRole("button", { name: "Compare", exact: true }).click();
+  const editor = page.locator(".compare-editor");
+  await editor.getByRole("textbox", { name: "Comparison title" }).fill("Sign-in button");
+  await editor.getByRole("combobox").first().selectOption({ label: "login-before" });
+  await editor.getByRole("combobox").last().selectOption({ label: "login-after" });
+  await editor.getByRole("button", { name: "Create comparison" }).click();
+  await expect(page.locator(".media-tab.active")).toContainText("Sign-in button");
+  const comparison = ((await app.api(page, "GET", `/api/prs/${pr.id}/media`)) as { id: number; title: string }[]).find((m) => m.title === "Sign-in button")!;
+  await app.api(page, "PUT", `/api/media/${comparison.id}/chapters`, [{ startSec: 0, title: "The test", filePath: "greeting_test.go", line: 6 }]);
+
+  const overview = page.getByRole("region", { name: "Overview" });
+  const figure = overview.getByRole("figure", { name: "Sign-in button" });
+  await expect(overview).toContainText("Review the greeting and its test.");
+  await expect(figure).toHaveCount(0);
+
+  await c.step(page, "Nothing is placed yet: opening the PR fetches none of the comparison's images");
+  await page.getByRole("button", { name: "Hide panel" }).click();
+  const mediaFiles: string[] = [];
+  page.on("request", (r) => {
+    if (new URL(r.url()).pathname.startsWith("/media/")) mediaFiles.push(new URL(r.url()).pathname);
+  });
+  await page.reload();
+  await expect(page.locator(".diff-pane .line.add").first()).toBeInViewport();
+  await expect(overview.locator(".overview-evidence")).toHaveCount(0);
+  expect(mediaFiles.filter((p) => p.startsWith(`/media/${comparison.id}/`))).toEqual([]);
+
+  await c.step(page, "The author places the comparison in the Overview from the media panel, even when the list can't be read again");
+  await page.getByRole("button", { name: /^Panel/ }).click();
+  await openMedia(page);
+  await page.locator(".media-tab").filter({ hasText: "Sign-in button" }).click();
+  const placeToggle = page.locator(".media-panel").getByRole("button", { name: "Show in Overview", exact: true });
+  await page.route(`**/api/prs/${pr.id}/media`, (route) => route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"database busy"}' }));
+  await placeToggle.click();
+  await expect(page.locator(".media-panel").getByRole("button", { name: "Remove from Overview", exact: true })).toBeFocused();
+  await expect(figure).toBeVisible();
+  await page.unroute(`**/api/prs/${pr.id}/media`);
+  await expect(overview.getByRole("button", { name: "Remove from Overview", exact: true })).toHaveAccessibleDescription("Sign-in button");
+
+  await c.step(page, "Placed evidence leaves the first changed line on screen and loads its two images");
+  await page.getByRole("button", { name: "Hide panel" }).click();
+  mediaFiles.length = 0;
+  await page.reload();
+  await expect(figure.getByRole("img", { name: "Sign-in button (before)" })).toHaveJSProperty("naturalWidth", 320);
+  await expect(page.locator(".diff-pane .line.add").first()).toBeInViewport();
+  expect(mediaFiles.filter((p) => p.startsWith(`/media/${comparison.id}/`)).sort()).toEqual([`/media/${comparison.id}/before`, `/media/${comparison.id}/file`]);
+
+  await c.step(page, "A long description stays clamped above it, and Enlarge widens the comparison to the column");
+  await app.api(page, "PATCH", `/api/prs/${pr.id}`, { body: Array.from({ length: 60 }, (_, i) => `Reason ${i + 1} for the change.`).join("\n\n") });
+  await expect(overview.getByRole("button", { name: "Show full description" })).toBeVisible();
+  await expect(figure).toBeInViewport();
+  const compact = (await figure.getByRole("img", { name: "Sign-in button (before)" }).boundingBox())!;
+  await figure.getByRole("button", { name: "Enlarge", exact: true }).click();
+  await expect(figure.getByRole("button", { name: "Reduce", exact: true })).toBeFocused();
+  const enlarged = (await figure.getByRole("img", { name: "Sign-in button (before)" }).boundingBox())!;
+  expect(enlarged.width).toBeGreaterThan(compact.width * 1.5);
+  await figure.getByRole("button", { name: "Reduce", exact: true }).click();
+
+  await c.step(page, "A reviewer drives the slider inline, without code links or removal");
+  expect((await fetch(`${app.github}/_fake/permission?repo=fixture/project&login=reviewer&perm=pull`, { method: "POST" })).ok).toBe(true);
+  const reviewerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const reviewer = await reviewerContext.newPage();
+  await app.signIn(reviewer, "reviewer");
+  await reviewer.goto(`${app.url}/prs/${pr.id}`);
+  const seen = reviewer.getByRole("region", { name: "Overview" }).getByRole("figure", { name: "Sign-in button" });
+  const slider = seen.getByRole("slider", { name: "Before / after position" });
+  await slider.focus();
+  await reviewer.keyboard.press("Home");
+  await expect(slider).toHaveAttribute("aria-valuenow", "0");
+  await expect(seen.getByRole("img", { name: "Sign-in button (after)" })).toHaveCSS("clip-path", "inset(0px 0px 0px 0%)");
+  await expect(seen.getByRole("button")).toHaveText(["Enlarge"]);
+  await reviewer.locator("aside.side .tabs").getByText(/^Media/).click();
+  await reviewer.locator(".media-tab").filter({ hasText: "Sign-in button" }).click();
+  await expect(reviewer.locator(".media-panel").getByRole("button", { name: /Overview/ })).toHaveCount(0);
+  expect(await app.api(reviewer, "PUT", `/api/media/${comparison.id}/placement`, { place: "overview" }).catch((e: Error) => e.message)).toContain("403");
+  await reviewerContext.close();
+
+  await c.step(page, "After a push changes the code it points at, Refresh rechecks it, says when it couldn't, and shows the warning inline");
+  const pushTestChange = (log: string) => {
+    app.git("checkout", "-q", "feature/greeting");
+    writeFileSync(`${app.git("rev-parse", "--show-toplevel")}/greeting_test.go`, `package greeting\n\nimport "testing"\n\nfunc TestMessage(t *testing.T) {\n\tt.Log("${log}")\n\tif Message() == "" { t.Fatal("empty greeting") }\n}\n`);
+    app.git("-c", "commit.gpgsign=false", "commit", "-qam", `Log ${log} in the test`);
+  };
+  const evidenceCheck = overview.locator(".overview-evidence").getByRole("status");
+  const hold = () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    return { held, release };
+  };
+  const prRead = hold();
+  const firstList = hold();
+  const recheck = hold();
+  const listRead = [hold(), hold()];
+  let listReads = 0;
+  await page.route(
+    `**/api/prs/${pr.id}`,
+    async (route) => {
+      await prRead.held;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await page.route(
+    `**/api/prs/${pr.id}/media`,
+    async (route) => {
+      const n = listReads++;
+      const response = await route.fetch();
+      listRead[n].release();
+      await (n === 0 ? firstList : recheck).held;
+      await route.fulfill({ response });
+    },
+    { times: 2 },
+  );
+  await page.reload();
+  await listRead[0].held;
+  pushTestChange("on load");
+  await app.api(page, "POST", `/api/prs/${pr.id}/refresh`);
+  prRead.release();
+  await expect(page.locator(".diff-pane .line.add").first()).toBeVisible();
+  firstList.release();
+  await listRead[1].held;
+  await expect(overview.locator(".overview-evidence")).toHaveCount(0);
+  recheck.release();
+  await expect(figure).toContainText("Changed since attached: greeting_test.go");
+  await expect(evidenceCheck).toHaveCount(0);
+  await app.api(page, "PATCH", `/api/media/${comparison.id}`, { rebase: true });
+  await page.reload();
+  await expect(figure).toBeVisible();
+  await expect(figure).not.toContainText("Changed since attached");
+
+  const headShown = (sha: string) => expect(page.getByText(`head ${sha.slice(0, 7)}`)).toBeVisible();
+  const replacedRead = hold();
+  const replacedFetched = hold();
+  await page.route(
+    `**/api/prs/${pr.id}/media`,
+    async (route) => {
+      const response = await route.fetch();
+      replacedFetched.release();
+      await replacedRead.held;
+      await route.fulfill({ response }).catch(() => {});
+    },
+    { times: 1 },
+  );
+  pushTestChange("moving");
+  const moving = app.git("rev-parse", "HEAD");
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await headShown(moving);
+  await replacedFetched.held;
+  const prReads = hold();
+  const holdPRReads = async (route: Route) => {
+    await prReads.held;
+    await route.continue().catch(() => {});
+  };
+  await page.route(`**/api/prs/${pr.id}`, holdPRReads);
+  pushTestChange("on load");
+  const back = app.git("rev-parse", "HEAD");
+  await app.api(page, "POST", `/api/prs/${pr.id}/refresh`);
+  const anImage = ((await app.api(page, "GET", `/api/prs/${pr.id}/media`)) as { id: number; kind: string }[]).find((m) => m.kind === "image")!;
+  await app.api(page, "PATCH", `/api/media/${anImage.id}`, { title: "login-before, renamed" });
+  await expect(evidenceCheck).toHaveText("Couldn't check for code changes since the latest push. Refresh to try again.", { timeout: 15_000 });
+  replacedRead.release();
+  await page.getByRole("button", { name: /^Panel/ }).click();
+  await page.getByRole("button", { name: "Hide panel" }).click();
+  await expect(evidenceCheck).toHaveText("Couldn't check for code changes since the latest push. Refresh to try again.");
+  await headShown(moving);
+  prReads.release();
+  await page.unroute(`**/api/prs/${pr.id}`, holdPRReads);
+  await headShown(back);
+  await expect(evidenceCheck).toHaveCount(0);
+  await expect(figure).not.toContainText("Changed since attached");
+
+  let releaseList = () => {};
+  const listHeld = new Promise<void>((resolve) => (releaseList = resolve));
+  await page.route(
+    `**/api/prs/${pr.id}/media`,
+    async (route) => {
+      const response = await route.fetch();
+      await listHeld;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await page.reload();
+  await expect(page.locator(".diff-pane .line.add").first()).toBeVisible();
+  pushTestChange("checking");
+  const refreshed = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/prs/${pr.id}` && r.request().method() === "GET");
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await refreshed;
+  releaseList();
+  await expect(figure).toContainText("Changed since attached: greeting_test.go");
+  await expect(evidenceCheck).toHaveCount(0);
+  pushTestChange("again");
+  await page.route(`**/api/prs/${pr.id}/media`, (route) => route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"database busy"}' }));
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(evidenceCheck).toHaveText("Couldn't check for code changes since the latest push. Refresh to try again.", { timeout: 15_000 });
+  await page.unroute(`**/api/prs/${pr.id}/media`);
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(evidenceCheck).toHaveCount(0);
+
+  await c.step(page, "Placed comparisons share one row on desktop, and the first changed line stays on screen");
+  const images = ((await app.api(page, "GET", `/api/prs/${pr.id}/media`)) as { id: number; kind: string }[]).filter((m) => m.kind === "image");
+  const more: { id: number }[] = [];
+  for (const title of ["Header contrast", "Footer spacing"]) {
+    const added = (await app.api(page, "POST", `/api/prs/${pr.id}/compare`, { before: images[0].id, after: images[1].id, title })) as { id: number };
+    await app.api(page, "PUT", `/api/media/${added.id}/chapters`, [{ startSec: 0, title: "The test", filePath: "greeting_test.go", line: 6 }]);
+    await app.api(page, "PUT", `/api/media/${added.id}/placement`, { place: "overview" });
+    more.push(added);
+  }
+  await app.api(page, "PATCH", `/api/prs/${pr.id}`, {
+    body: "The sign-in button said Continue in a low-contrast grey, so people missed it.\n\nThis renames it to **Sign in**, uses the accent colour and says how long the session lasts.\n\nThe test now checks the label, so a later rename can't bring the grey button back unnoticed.",
+  });
+  pushTestChange("once more");
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(overview.locator(".evidence-warning")).toHaveCount(3);
+  await expect(evidenceCheck).toHaveCount(0);
+  await page.reload();
+  await expect(overview.getByRole("figure", { name: "Footer spacing" }).getByRole("img", { name: "Footer spacing (after)" })).toHaveJSProperty("complete", true);
+  await expect(page.locator(".diff-pane .line.add").first()).toBeInViewport({ ratio: 1 });
+  const showEvidence = (count: string) => overview.getByRole("button", { name: `${count}, changed since attached` });
+  await expect(showEvidence("3 comparisons")).toBeHidden();
+
+  await c.step(page, "Narrowed to a phone, the comparisons fold behind one control and the first changed line stays on screen");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(showEvidence("3 comparisons")).toHaveAttribute("aria-expanded", "false");
+  await expect(overview.getByRole("figure")).toHaveCount(0);
+  await expect(page.locator(".diff-pane .line.add").first()).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(overview.getByRole("figure")).toHaveCount(3);
+  await expect(showEvidence("3 comparisons")).toBeHidden();
+
+  await c.step(page, "On a phone the comparisons start folded and load nothing until a reviewer opens them by touch or keyboard");
+  const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 }, screen: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const phone = await phoneContext.newPage();
+  const placedFiles = [comparison, ...more].flatMap((m) => [`/media/${m.id}/before`, `/media/${m.id}/file`]);
+  const phoneFiles: string[] = [];
+  phone.on("request", (r) => {
+    const path = new URL(r.url()).pathname;
+    if (placedFiles.includes(path)) phoneFiles.push(path);
+  });
+  await app.signIn(phone);
+  await phone.goto(`${app.url}/prs/${pr.id}`);
+  const phoneOverview = phone.getByRole("region", { name: "Overview" });
+  const phoneToggle = (count: string) => phoneOverview.getByRole("button", { name: `${count}, changed since attached` });
+  const firstLine = phone.locator(".diff-pane .line.add").first();
+  await expect(phoneToggle("3 comparisons")).toHaveAttribute("aria-expanded", "false");
+  await expect(firstLine).toBeInViewport({ ratio: 1 });
+  await expect(phoneOverview.getByRole("figure")).toHaveCount(0);
+  const foldedTop = { tall: (await firstLine.boundingBox())!.y, short: 0 };
+  await phone.setViewportSize({ width: 375, height: 667 });
+  await expect(phoneToggle("3 comparisons")).toBeVisible();
+  foldedTop.short = (await firstLine.boundingBox())!.y;
+  expect(phoneFiles).toEqual([]);
+  await phone.setViewportSize({ width: 390, height: 844 });
+
+  await phoneToggle("3 comparisons").tap();
+  await expect(phoneToggle("3 comparisons")).toHaveAttribute("aria-expanded", "true");
+  const onPhone = phoneOverview.getByRole("figure", { name: "Sign-in button" });
+  await expect(onPhone.getByRole("img", { name: "Sign-in button (after)" })).toHaveJSProperty("complete", true);
+  await expect(phoneOverview.locator(".evidence-warning")).toHaveCount(3);
+  expect(phoneFiles).toContain(`/media/${comparison.id}/before`);
+  expect(phoneFiles).toContain(`/media/${comparison.id}/file`);
+  const phoneSlider = onPhone.getByRole("slider", { name: "Before / after position" });
+  const sliderBox = (await onPhone.locator(".compare-box").boundingBox())!;
+  await phone.touchscreen.tap(sliderBox.x + sliderBox.width / 4, sliderBox.y + sliderBox.height / 2);
+  expect(Math.abs(Number(await phoneSlider.getAttribute("aria-valuenow")) - 25)).toBeLessThanOrEqual(2);
+  await expect(onPhone.getByRole("button", { name: "Remove from Overview" })).toBeInViewport({ ratio: 1 });
+  await expect(phoneOverview.getByRole("figure", { name: "Header contrast" })).toBeInViewport();
+  expect(await phoneOverview.locator(".evidence-row").evaluate((row) => row.scrollWidth > row.clientWidth)).toBe(true);
+  expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+
+  await phoneToggle("3 comparisons").focus();
+  await phone.keyboard.press("Enter");
+  await expect(phoneToggle("3 comparisons")).toHaveAttribute("aria-expanded", "false");
+  await expect(phoneToggle("3 comparisons")).toBeFocused();
+  await expect(phoneOverview.getByRole("figure")).toHaveCount(0);
+  await phone.keyboard.press("Enter");
+  for (let tabs = 0; tabs < 8 && !(await phoneSlider.evaluate((el) => el === document.activeElement)); tabs++) await phone.keyboard.press("Tab");
+  await expect(phoneSlider).toBeFocused();
+  await phone.keyboard.press("End");
+  await expect(phoneSlider).toHaveAttribute("aria-valuenow", "100");
+  await phoneToggle("3 comparisons").focus();
+  await phone.keyboard.press("Enter");
+  await phone.setViewportSize({ width: 844, height: 390 });
+  await expect(phoneOverview.getByRole("figure")).toHaveCount(3);
+  await expect(phoneToggle("3 comparisons")).toBeHidden();
+  await phone.setViewportSize({ width: 390, height: 844 });
+  await expect(phoneOverview.getByRole("figure")).toHaveCount(0);
+  await phoneToggle("3 comparisons").tap();
+
+  await c.step(page, "Removing one comparison on the phone returns focus to the control, which counts what is left, scrolled back into view");
+  const removeFooter = phoneOverview.getByRole("figure", { name: "Footer spacing" }).getByRole("button", { name: "Remove from Overview", exact: true });
+  await removeFooter.evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await expect(phoneToggle("3 comparisons")).not.toBeInViewport();
+  await removeFooter.tap();
+  await expect(phoneToggle("2 comparisons")).toBeFocused();
+  await expect(phoneToggle("2 comparisons")).toBeInViewport({ ratio: 1, timeout: 2000 });
+  await expect(phoneToggle("2 comparisons")).toHaveAttribute("aria-expanded", "true");
+  await expect(phoneOverview.getByRole("figure")).toHaveCount(2);
+  for (const added of more) await app.api(page, "DELETE", `/api/media/${added.id}/placement`);
+  await page.reload();
+  await expect(overview.getByRole("figure")).toHaveCount(1);
+
+  await c.step(page, "A failed removal keeps the evidence and keyboard focus on the control to retry");
+  await page.route(`**/api/media/${comparison.id}/placement`, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"storage unavailable"}' });
+  });
+  const removeButton = figure.getByRole("button", { name: /^(Remove from Overview|Removing…)$/ });
+  await removeButton.focus();
+  await page.keyboard.press("Enter");
+  await expect(overview.getByRole("alert")).toContainText("Couldn't remove it from the Overview");
+  await expect(figure).toBeVisible();
+  await expect(removeButton).toBeFocused();
+  await page.unroute(`**/api/media/${comparison.id}/placement`);
+
+  await c.step(page, "The author removes it from the Overview, even when the list can't be read again, and the media library keeps it");
+  await page.route(`**/api/prs/${pr.id}/media`, (route) => route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"database busy"}' }));
+  await figure.getByRole("button", { name: "Remove from Overview", exact: true }).click();
+  await expect(figure).toHaveCount(0);
+  await expect(overview.getByRole("heading", { name: "Overview" })).toBeFocused();
+  await page.unroute(`**/api/prs/${pr.id}/media`);
+
+  await c.step(page, "A comparison placed again while the phone is open starts folded, and with nothing placed the first changed line sits exactly where it did behind the folded control");
+  await expect(phoneOverview.getByRole("button", { name: /comparison/ })).toHaveCount(0);
+  await app.api(page, "PUT", `/api/media/${comparison.id}/placement`, { place: "overview" });
+  await expect(phoneOverview.getByRole("button", { name: /^1 comparison/ })).toHaveAttribute("aria-expanded", "false");
+  await app.api(page, "DELETE", `/api/media/${comparison.id}/placement`);
+  await expect(phoneOverview.getByRole("button", { name: /comparison/ })).toHaveCount(0);
+  await phone.reload();
+  await expect(firstLine).toBeInViewport({ ratio: 1 });
+  await expect(phoneOverview.getByRole("button", { name: /comparison/ })).toHaveCount(0);
+  expect((await firstLine.boundingBox())!.y).toBe(foldedTop.tall);
+  await phone.setViewportSize({ width: 375, height: 667 });
+  await expect.poll(async () => (await firstLine.boundingBox())!.y).toBe(foldedTop.short);
+  await phoneContext.close();
+  await page.getByRole("button", { name: /^Panel/ }).click();
+  await openMedia(page);
+  await expect(page.locator(".media-tab").filter({ hasText: "Sign-in button" })).toHaveCount(1);
+  await c.hold(page);
 });

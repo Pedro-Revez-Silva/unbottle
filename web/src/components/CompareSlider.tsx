@@ -4,7 +4,7 @@ import "./media.css";
 
 // Before/after comparison: the "after" image sits on top, clipped to the slider position,
 // so dragging (or the arrow keys) reveals one over the other.
-export function CompareSlider({ media }: { media: Media }) {
+export function CompareSlider({ media, loading }: { media: Media; loading?: "lazy" }) {
   const [pos, setPos] = useState(50);
   const [broken, setBroken] = useState(false);
   // Remounting the images retries them after a failed load.
@@ -49,9 +49,10 @@ export function CompareSlider({ media }: { media: Media }) {
         onPointerUp={() => (dragging.current = false)}
         onPointerCancel={() => (dragging.current = false)}
       >
-        <img key={`b${attempt}`} src={media.beforeUrl} alt={`${media.title} (before)`} draggable={false} onError={() => setBroken(true)} />
+        <img key={`b${attempt}`} loading={loading} src={media.beforeUrl} alt={`${media.title} (before)`} draggable={false} onError={() => setBroken(true)} />
         <img
           key={`a${attempt}`}
+          loading={loading}
           className="compare-after"
           src={media.url}
           alt={`${media.title} (after)`}

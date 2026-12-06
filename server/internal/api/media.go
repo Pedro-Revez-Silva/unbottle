@@ -51,14 +51,24 @@ type Media struct {
 	Diagram         json.RawMessage `json:"diagram,omitempty"`
 	Chapters        []Chapter       `json:"chapters"`
 	// Stale: files this media points at changed after it was attached.
-	Stale      bool     `json:"stale"`
-	StaleFiles []string `json:"staleFiles,omitempty"`
-	CreatedAt  string   `json:"createdAt"`
+	Stale      bool            `json:"stale"`
+	StaleFiles []string        `json:"staleFiles,omitempty"`
+	Placement  *MediaPlacement `json:"placement,omitempty"`
+	CreatedAt  string          `json:"createdAt"`
 }
+
+type MediaPlacement struct {
+	Place    string `json:"place"`
+	Position int    `json:"position"`
+}
+
+const placeOverview = "overview"
 
 func (s *Server) loadMedia(ctx context.Context, where string, args ...any) ([]Media, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id, kind, title, content_type, size, duration, status, error, head_sha, poster_key, diagram, created_at,
-		group_name, before_key, transcript_status, transcript_error
+		group_name, before_key, transcript_status, transcript_error,
+		COALESCE((SELECT place FROM media_placements WHERE media_id=media.id), ''),
+		COALESCE((SELECT position FROM media_placements WHERE media_id=media.id), 0)
 		FROM media WHERE `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
@@ -66,11 +76,15 @@ func (s *Server) loadMedia(ctx context.Context, where string, args ...any) ([]Me
 	out := []Media{}
 	for rows.Next() {
 		var m Media
-		var poster, diagram, before string
+		var poster, diagram, before, place string
+		var position int
 		if err := rows.Scan(&m.ID, &m.Kind, &m.Title, &m.ContentType, &m.Size, &m.Duration, &m.Status, &m.Error, &m.HeadSHA, &poster, &diagram, &m.CreatedAt,
-			&m.Group, &before, &m.Transcript, &m.TranscriptError); err != nil {
+			&m.Group, &before, &m.Transcript, &m.TranscriptError, &place, &position); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if place != "" {
+			m.Placement = &MediaPlacement{Place: place, Position: position}
 		}
 		if m.Kind != "diagram" && m.Status == "ready" {
 			m.URL = fmt.Sprintf("/media/%d/file", m.ID)
@@ -115,17 +129,20 @@ func (s *Server) listMedia(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	s.markStale(r.Context(), repo, p, ms)
+	if s.markStale(r.Context(), repo, p, ms) {
+		w.Header().Set("Unbottle-Checked-Head", p.HeadSHA)
+	}
 	return ok(w, ms)
 }
 
 // markStale flags media whose referenced files changed since it was attached. Media without
 // code anchors is checked against the whole PR, since it describes the change as a whole.
-func (s *Server) markStale(ctx context.Context, repo Repo, p PR, ms []Media) {
+func (s *Server) markStale(ctx context.Context, repo Repo, p PR, ms []Media) bool {
 	m, err := s.mirror(repo)
 	if err != nil {
-		return
+		return false
 	}
+	checked := true
 	changed := map[string][]string{}
 	for i := range ms {
 		x := &ms[i]
@@ -134,7 +151,9 @@ func (s *Server) markStale(ctx context.Context, repo Repo, p PR, ms []Media) {
 		}
 		files, ok := changed[x.HeadSHA]
 		if !ok {
-			files, _ = m.ChangedFiles(ctx, x.HeadSHA, p.HeadSHA)
+			if files, err = m.ChangedFiles(ctx, x.HeadSHA, p.HeadSHA); err != nil {
+				checked = false
+			}
 			changed[x.HeadSHA] = files
 		}
 		refs := map[string]bool{}
@@ -153,6 +172,7 @@ func (s *Server) markStale(ctx context.Context, repo Repo, p PR, ms []Media) {
 		}
 		x.Stale = len(x.StaleFiles) > 0
 	}
+	return checked
 }
 
 func diagramFiles(raw json.RawMessage) []string {
@@ -761,6 +781,78 @@ func (s *Server) deleteMedia(w http.ResponseWriter, r *http.Request) error {
 	}
 	// Objects are kept in storage for now; a retention job can sweep unreferenced keys later.
 	if _, err := s.DB.ExecContext(r.Context(), `DELETE FROM media WHERE id=?`, mid); err != nil {
+		return err
+	}
+	s.Events.Publish(Event{Type: "media", PR: prID})
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *Server) placeMedia(w http.ResponseWriter, r *http.Request) error {
+	mid, err := pathID(r, "mid")
+	if err != nil {
+		return err
+	}
+	prID, err := s.mediaPR(r, mid)
+	if err != nil {
+		return err
+	}
+	var in struct {
+		Place string `json:"place"`
+	}
+	if err := decode(r, &in); err != nil {
+		return err
+	}
+	if in.Place != placeOverview {
+		return errf(400, "place must be %q", placeOverview)
+	}
+	var kind, afterKey, beforeKey string
+	err = s.DB.QueryRowContext(r.Context(), `SELECT kind, object_key, before_key FROM media WHERE id=? AND pr_id=?`, mid, prID).Scan(&kind, &afterKey, &beforeKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errf(404, "not found")
+	}
+	if err != nil {
+		return err
+	}
+	if kind != "compare" {
+		return errf(422, "only before/after image comparisons can be placed in the Overview")
+	}
+	still, err := s.comparisonIsStill(r.Context(), beforeKey, afterKey)
+	if err != nil {
+		return err
+	}
+	if !still {
+		return errf(422, "only comparisons of still PNG, JPEG or WebP images can be placed in the Overview")
+	}
+	if _, err := s.DB.ExecContext(r.Context(), `INSERT INTO media_placements(media_id, place, position)
+		SELECT id, ?, (SELECT COALESCE(MAX(mp.position), 0) + 1 FROM media_placements mp JOIN media pm ON pm.id=mp.media_id WHERE pm.pr_id=? AND mp.place=?)
+		FROM media WHERE id=? AND pr_id=? AND kind='compare' AND object_key=? AND before_key=?
+		ON CONFLICT(media_id) DO NOTHING`, in.Place, prID, in.Place, mid, prID, afterKey, beforeKey); err != nil {
+		return err
+	}
+	s.Events.Publish(Event{Type: "media", PR: prID})
+	var placed MediaPlacement
+	err = s.DB.QueryRowContext(r.Context(), `SELECT mp.place, mp.position FROM media_placements mp JOIN media m ON m.id=mp.media_id WHERE mp.media_id=? AND m.pr_id=?`, mid, prID).
+		Scan(&placed.Place, &placed.Position)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errf(404, "not found")
+	}
+	if err != nil {
+		return err
+	}
+	return ok(w, placed)
+}
+
+func (s *Server) unplaceMedia(w http.ResponseWriter, r *http.Request) error {
+	mid, err := pathID(r, "mid")
+	if err != nil {
+		return err
+	}
+	prID, err := s.mediaPR(r, mid)
+	if err != nil {
+		return err
+	}
+	if _, err := s.DB.ExecContext(r.Context(), `DELETE FROM media_placements WHERE media_id IN (SELECT id FROM media WHERE id=? AND pr_id=?)`, mid, prID); err != nil {
 		return err
 	}
 	s.Events.Publish(Event{Type: "media", PR: prID})

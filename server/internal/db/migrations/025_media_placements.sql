@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS media_placements (
+  media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
+  place    TEXT NOT NULL,
+  position INTEGER NOT NULL
+);

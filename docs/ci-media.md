@@ -16,6 +16,8 @@ commenting).
 | `GET /api/prs/{id}/media/search?q=` | Search video transcripts |
 | `GET /api/media/{mid}/transcript` | Transcript segments as JSON |
 | `GET /media/{mid}/captions.vtt` | Transcript as a WebVTT caption track |
+| `PUT /api/media/{mid}/placement` | Show a comparison in the PR's Overview |
+| `DELETE /api/media/{mid}/placement` | Take it out of the Overview |
 
 `{repo}` is the repository's name in Unbottle (see `unbottle repo add`, usually the GitHub repo
 name). A PR opened on github.com that Unbottle hasn't imported yet is imported on the first upload.
@@ -40,6 +42,35 @@ Send either JSON with two images already attached to the PR,
 `{"before": 12, "after": 13, "title": "Header"}`, or multipart with `before` and `after`
 files plus optional `title`, `group` and `commit`. Unbottle shows the result as a slider:
 drag it, or use the arrow keys, to wipe between the two images.
+
+### Showing a comparison in the Overview
+
+Someone with write access to the repository can place a comparison in the PR's Overview with
+`PUT /api/media/{mid}/placement` and `{"place": "overview"}`, or with **Show in Overview** in
+the media panel. Reviewers then use its slider without opening the panel. Placed comparisons
+are listed in the order they were placed; placing one again keeps its position, and
+`DELETE` takes it out. Only comparisons of two still PNG, JPEG or WebP images can be placed,
+only in the Overview (`422` and `400` otherwise); a GIF, an animated PNG or an animated WebP
+would play on every visit. Deleting the media removes its placement. In `GET /api/prs/{id}/media`, placed
+items carry `placement` (`{"place": "overview", "position": 1}`); other items omit it. When
+the server could check every item's `stale` against the PR's code, the list carries the
+header `Unbottle-Checked-Head` with the head it checked against; otherwise it leaves the
+header out.
+
+The Overview shows the comparison with its slider, and the media's own warning when code it
+points at changed after it was attached. It appears once the list was checked against the
+head on screen. When the head on screen and the checked head differ it reads the list
+again, says it is checking until that read returns, and says it couldn't check if they still
+differ or the read fails; **Refresh** tries again. Placed comparisons share one row that scrolls sideways, so
+more of them don't push the diff further down. On a screen 560 px wide or narrower the row
+starts folded behind one control in the Overview heading, such as "⚠ 3 comparisons", which
+opens and closes it; while folded, the Overview takes no more height than with nothing placed
+and the comparison images are not fetched. Chapters set on a
+comparison are not offered as code links: following one exactly needs the revision each link
+was written against, which Unbottle does not record. Video and diagram links in the media
+panel work as before.
+
+The placement request answers with the placement itself, `{"place": "overview", "position": 1}`.
 
 ## GitHub Actions
 

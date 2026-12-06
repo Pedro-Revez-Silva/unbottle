@@ -19,6 +19,7 @@ import { CommentProvider, useCommentActions, useCommentCtx } from "../lib/commen
 import { LabelChip, MetaPanel } from "../components/MetaPanel";
 import { GitHubNotice, PRSyncIndicator, SyncBadge } from "../components/SyncStatus";
 import { OverviewCard, useDescriptionDraft } from "../components/OverviewCard";
+import { EvidenceToggle, OverviewEvidence, type EvidenceCheck } from "../components/OverviewEvidence";
 
 export function PRPage({ id, since }: { id: number; since?: string }) {
   const qc = useQueryClient();
@@ -47,6 +48,21 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
     return () => clearTimeout(t);
   }, [unplaced, comments.dataUpdatedAt, id, refetchComments]);
   const media = useQuery({ queryKey: ["media", id], queryFn: () => api.media(id) });
+  const mediaItems = media.data?.media;
+  const hasPlacedEvidence = !!mediaItems?.some((m) => m.placement);
+  const evidenceRead = !hasPlacedEvidence || !head || media.data?.checkedHead === head;
+  const evidenceShown = useRef(false);
+  if (hasPlacedEvidence && evidenceRead) evidenceShown.current = true;
+  const [evidenceOpen, setEvidenceOpen] = useState(false);
+  if (evidenceOpen && !hasPlacedEvidence) setEvidenceOpen(false);
+  const evidenceRetriedAt = useRef<string | undefined>(undefined);
+  const refetchMedia = media.refetch;
+  useEffect(() => {
+    if (evidenceRead || media.isFetching || evidenceRetriedAt.current === head) return;
+    evidenceRetriedAt.current = head;
+    void refetchMedia();
+  }, [evidenceRead, media.isFetching, head, refetchMedia]);
+  const evidenceCheck: EvidenceCheck = evidenceRead ? "current" : media.isFetching || evidenceRetriedAt.current !== head ? (evidenceShown.current ? "checking" : "confirming") : "failed";
   const status = useQuery({ queryKey: ["status", id], queryFn: () => api.status(id), enabled: !!head });
   const proposals = useQuery({ queryKey: ["proposals", id], queryFn: () => api.proposals(id) });
   const { lines, request, failed: failedLines, absent: absentLines, retry: retryLines } = useHunkLines(id, range, `${head}:${rangeKey}`);
@@ -116,8 +132,8 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const drafts = (comments.data?.length ?? 0) - published;
   const tab: SideTab | undefined =
     tabChoice ??
-    (media.data && comments.data && pr.data
-      ? media.data.length || (!published && owns(me.data?.userId ?? 0, pr.data.authorId))
+    (mediaItems && comments.data && pr.data
+      ? mediaItems.length || (!published && owns(me.data?.userId ?? 0, pr.data.authorId))
         ? "media"
         : "conversation"
       : undefined);
@@ -230,7 +246,10 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
       qc.invalidateQueries({ queryKey: ["proposals", id] });
     },
   });
-  const refresh = useMutation({ mutationFn: () => api.refreshPR(id), onSuccess: () => qc.invalidateQueries({ queryKey: ["pr", id] }) });
+  const refresh = useMutation({
+    mutationFn: () => api.refreshPR(id),
+    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: ["pr", id] }), hasPlacedEvidence && qc.invalidateQueries({ queryKey: ["media", id] })]),
+  });
   const publish = useMutation({ mutationFn: () => api.publishPR(id), onSuccess: () => qc.invalidateQueries({ queryKey: ["pr", id] }) });
   const reviewed = useMutation({ mutationFn: () => api.markReviewed(id), onSuccess: () => qc.invalidateQueries({ queryKey: ["pr", id] }) });
 
@@ -332,7 +351,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
       onClick={() => toggleSide(!sideOpen)}
       title={`${sideOpen ? "Hide" : "Show"} media, details and conversation (s)`}
     >
-      {sideOpen ? "Hide panel" : `Panel${media.data?.length ? ` · ${media.data.length} media` : ""}`}
+      {sideOpen ? "Hide panel" : `Panel${mediaItems?.length ? ` · ${mediaItems.length} media` : ""}`}
     </button>
   );
 
@@ -345,7 +364,16 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const fork = p.headRef.startsWith("refs/pull/");
   const lead = (
     <>
-      <OverviewCard ref={overviewRef} pr={p} canEdit={canWrite} refreshing={pr.isFetching} description={description} />
+      <OverviewCard
+        ref={overviewRef}
+        pr={p}
+        canEdit={canWrite}
+        refreshing={pr.isFetching}
+        description={description}
+        actions={<EvidenceToggle media={mediaItems ?? []} check={evidenceCheck} open={evidenceOpen} onToggle={() => setEvidenceOpen(!evidenceOpen)} />}
+      >
+        <OverviewEvidence prId={id} media={mediaItems ?? []} canPlace={canWrite} check={evidenceCheck} open={evidenceOpen} />
+      </OverviewCard>
       {manifest.isLoading && (
         <div className="diff-status" role="status">
           <span className="spinner" /> Computing diff…
@@ -688,7 +716,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                   onClick={() => openTab(t)}
                 >
                   {t === "media" ? "Media" : t === "details" ? "Details" : "Conversation"}
-                  {t === "media" && !!media.data?.length && <span className="tab-count">{media.data.length}</span>}
+                  {t === "media" && !!mediaItems?.length && <span className="tab-count">{mediaItems.length}</span>}
                   {t === "conversation" && published > 0 && <span className="tab-count">{published}</span>}
                   {t === "conversation" && drafts > 0 && (
                     <span className="tab-draft" title={`${drafts} draft comment${drafts === 1 ? "" : "s"} of yours, published when you finish your review`}>
@@ -711,12 +739,13 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           {tab === "media" && (
             <MediaPanel
               prId={id}
-              media={media.data ?? []}
+              media={mediaItems ?? []}
               sections={sections}
               storage={!!me.data?.storage}
               onFocus={(f) => setFocus({ ...f })}
               currentCode={currentCode}
               codeOnScreen={codeOnScreen}
+              canPlace={canWrite}
             />
           )}
           {tab === "details" && (

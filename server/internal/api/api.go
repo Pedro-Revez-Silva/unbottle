@@ -223,6 +223,8 @@ func (s *Server) Routes() http.Handler {
 	h("PATCH /api/media/{mid}", s.updateMedia)
 	h("DELETE /api/media/{mid}", s.deleteMedia)
 	h("PUT /api/media/{mid}/chapters", s.putChapters)
+	h("PUT /api/media/{mid}/placement", s.placeMedia)
+	h("DELETE /api/media/{mid}/placement", s.unplaceMedia)
 	h("GET /api/media/{mid}/transcript", s.getTranscript)
 	mux.HandleFunc("GET /media/{mid}/{variant}", s.serveMedia)
 

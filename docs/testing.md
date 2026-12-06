@@ -806,7 +806,20 @@ after access was lost leaves the page on "not found".
 diagrams (including invalid Mermaid), video chapters, walkthrough assignment by
 menu/drag, the phone drawer, and diagram steps that link only to code on screen at
 the click, never to a comment thread or a row that only grazes the edge, with a
-relink or a chosen section replacing the whole link of a step or chapter. Evidence and demonstrations use synthetic data.
+relink or a chosen section replacing the whole link of a step or chapter. It also
+covers a comparison placed in the Overview: no image requests before it is placed,
+the first changed line still on screen with three placed and warning in one row on desktop,
+the row folded behind one control on a phone and when a desktop window is narrowed to one,
+and inline without the control on a phone turned to landscape,
+no comparison images fetched while folded, opening it by touch and by keyboard and using the
+slider by both, the first changed line on a phone at 390×844 and 375×667 exactly where it is
+with nothing placed, focus returning to the control, scrolled back into view, after removing one of several, a
+comparison placed again during the visit starting folded, a reader's keyboard slider without code links or removal, its warning
+after Refresh shows a push that changed its code, including one that lands while the page
+loads or while a media read is in flight, a note when that recheck fails and the warning
+after a second Refresh, focus kept on a removal that fails,
+and removal by the author even when the media list can't be read again.
+Evidence and demonstrations use synthetic data.
 
 `recording.spec.ts` uses a canvas screen and oscillator microphone with Chromium's
 real recorder: start/stop/upload/reload, ended share, leaving mid-recording, late

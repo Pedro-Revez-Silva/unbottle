@@ -184,12 +184,12 @@ func (m *Mirror) Branches(ctx context.Context) ([]string, error) {
 
 // ChangedFiles lists paths that differ between two commits; used to flag media whose code moved on.
 func (m *Mirror) ChangedFiles(ctx context.Context, from, to string) ([]string, error) {
-	out, err := m.run(ctx, "diff", "--name-only", "--no-renames", from, to)
+	out, err := m.run(ctx, "diff", "--name-only", "-z", "--no-renames", from, to)
 	if err != nil {
 		return nil, err
 	}
 	var res []string
-	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	for _, l := range strings.Split(string(out), "\x00") {
 		if l != "" {
 			res = append(res, l)
 		}

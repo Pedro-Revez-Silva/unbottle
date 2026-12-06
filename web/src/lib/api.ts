@@ -288,8 +288,12 @@ export type Media = {
   chapters: Chapter[];
   stale: boolean;
   staleFiles?: string[];
+  placement?: MediaPlacement;
   createdAt: string;
 };
+
+export type MediaList = { media: Media[]; checkedHead: string | null };
+export type MediaPlacement = { place: "overview"; position: number };
 
 export type TranscriptSegment = { start: number; end: number; text: string };
 export type TranscriptHit = { mediaId: number; title: string; start: number; end: number; text: string };
@@ -500,7 +504,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+async function send(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   const init: RequestInit = { method, headers: method === "GET" ? {} : { "X-CSRF-Token": csrf }, signal };
   if (body instanceof FormData) {
     init.body = body;
@@ -522,6 +526,11 @@ export async function req<T>(method: string, path: string, body?: unknown, signa
     } catch {}
     throw new ApiError(res.status, msg, data);
   }
+  return res;
+}
+
+export async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const res = await send(method, path, body, signal);
   if (res.status === 204) return undefined as T;
   return res.json();
 }
@@ -671,12 +680,17 @@ export const api = {
   retrySync: (job: number) => req<void>("POST", `/api/sync/jobs/${job}/retry`),
   discardSync: (job: number) => req<void>("POST", `/api/sync/jobs/${job}/discard`),
 
-  media: (id: number) => req<Media[]>("GET", `/api/prs/${id}/media`),
+  media: async (id: number): Promise<MediaList> => {
+    const res = await send("GET", `/api/prs/${id}/media`);
+    return { media: await res.json(), checkedHead: res.headers.get("Unbottle-Checked-Head") };
+  },
   createDiagram: (id: number, title: string, steps: DiagramStep[]) => req<Media>("POST", `/api/prs/${id}/diagrams`, { title, steps }),
   updateMedia: (mid: number, body: { title?: string; steps?: DiagramStep[]; rebase?: boolean }) =>
     req<Media>("PATCH", `/api/media/${mid}`, body),
   deleteMedia: (mid: number) => req<void>("DELETE", `/api/media/${mid}`),
   setChapters: (mid: number, chapters: Chapter[]) => req<Media>("PUT", `/api/media/${mid}/chapters`, chapters),
+  placeMedia: (mid: number, place: MediaPlacement["place"]) => req<MediaPlacement>("PUT", `/api/media/${mid}/placement`, { place }),
+  unplaceMedia: (mid: number) => req<void>("DELETE", `/api/media/${mid}/placement`),
   transcript: (mid: number) => req<TranscriptSegment[]>("GET", `/api/media/${mid}/transcript`),
   searchMedia: (id: number, text: string) => req<TranscriptHit[]>("GET", `/api/prs/${id}/media/search${q({ q: text })}`),
   createCompare: (id: number, body: { before: number; after: number; title?: string; group?: string }) =>
