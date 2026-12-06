@@ -1085,6 +1085,19 @@ test.describe("a 300,000-line PR", () => {
     }
     expect(Math.min(...openings), "at least one of the three openings shows them within 100 ms").toBeLessThan(100);
 
+    await expect(changed(0, 0)).toBeInViewport();
+    const hunkRequests: number[] = [];
+    page.on("request", (req) => {
+      const u = new URL(req.url());
+      if (u.pathname === `/api/prs/${pr.id}/hunks`) hunkRequests.push((u.searchParams.get("ids") ?? "").split(",").filter(Boolean).length);
+    });
+    await page.locator(".review-bar").getByRole("button", { name: "Comment", exact: true }).click();
+    const verdict = page.getByRole("dialog", { name: "Finish your review" });
+    await expect(verdict.getByRole("button", { name: "Submit review" })).toBeEnabled();
+    expect(hunkRequests.reduce((a, b) => a + b, 0), "opening Review on a 300k-line PR does not fetch all 500 hunks").toBeLessThan(20);
+    await page.keyboard.press("Escape");
+    await expect(verdict).toHaveCount(0);
+
     const bottomLineShown = () => page.locator(".diff-scroll").evaluate((scroller) => {
       const box = scroller.getBoundingClientRect();
       return !!document.elementFromPoint(box.left + box.width / 2, box.bottom - 10)?.closest(".line:not(.placeholder)");

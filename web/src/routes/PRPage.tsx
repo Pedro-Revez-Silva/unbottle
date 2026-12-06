@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ApiError, api, owns, type DiffManifest, type PR, type Proposal, type Range, type Section, type Walkthrough } from "../lib/api";
 import { useHunkLines } from "../lib/hunks";
 import type { ContentProblem } from "../lib/revisionBinding";
@@ -68,11 +68,17 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const evidenceCheck: EvidenceCheck = evidenceRead ? "current" : media.isFetching || evidenceRetriedAt.current !== head ? (evidenceShown.current ? "checking" : "confirming") : "failed";
   const status = useQuery({ queryKey: ["status", id], queryFn: () => api.status(id), enabled: !!head });
   const proposals = useQuery({ queryKey: ["proposals", id], queryFn: () => api.proposals(id) });
-  const { lines, request, failed: failedLines, absent: absentLines, retry: retryLines } = useHunkLines(id, range, `${head}:${rangeKey}`);
+  const diffKey = `${head}:${rangeKey}`;
+  const { lines, request, failed: failedLines, absent: absentLines, retry: retryLines } = useHunkLines(id, range, diffKey);
+  const [visibleHunks, setVisibleHunks] = useState<{ key: string | undefined; ids: string[] }>({ key: undefined, ids: [] });
+  const handleVisibleHunks = useCallback((key: string | undefined, ids: string[]) => {
+    setVisibleHunks((prev) => (prev.key === key && prev.ids.length === ids.length && prev.ids.every((v, i) => v === ids[i]) ? prev : { key, ids }));
+  }, []);
   const [linesWanted, setLinesWanted] = useState(false);
   useEffect(() => {
-    if (linesWanted && manifest.data) request(manifest.data.files.flatMap((f) => f.hunks.map((h) => h.id)));
-  }, [linesWanted, manifest.data, request]);
+    if (!linesWanted || !manifest.data) return;
+    if (visibleHunks.key === diffKey && visibleHunks.ids.length) request(visibleHunks.ids);
+  }, [linesWanted, manifest.data, visibleHunks, diffKey, request]);
 
   const [focus, setFocus] = useState<Focus | null>(null);
   const [activeSection, setActiveSection] = useState<string>("");
@@ -309,7 +315,10 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const viewedCount = allHunks.filter((h) => viewed.has(h)).length;
 
   const hasFiles = !!manifest.data && manifest.data.files.length > 0;
-  const changedLinesLoaded = !!manifest.data && manifest.data.files.every((f) => f.hunks.every((h) => h.id.startsWith("file:") || lines.has(h.id)));
+  const hasTextHunks = !!manifest.data && manifest.data.files.some((f) => f.hunks.some((h) => !h.id.startsWith("file:")));
+  const hasFailedLines = !!manifest.data && manifest.data.files.some((f) => f.hunks.some((h) => failedLines.has(h.id)));
+  const visibleLinesLoaded = !hasTextHunks || (visibleHunks.key === diffKey && visibleHunks.ids.every((hid) => lines.has(hid)));
+  const changedLinesLoaded = !!manifest.data && !hasFailedLines && visibleLinesLoaded;
   const shownHead = revisionOnScreen && (!hasFiles || changedLinesLoaded) ? revisionOnScreen : null;
   const refetchComparison = () => {
     void manifest.refetch();
@@ -698,9 +707,10 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                 )
               );
             }}
-            diffKey={`${head}:${rangeKey}`}
+            diffKey={diffKey}
             onReadingLead={setReadingOverview}
             onCodeOnScreen={setCodeOnScreen}
+            onVisibleHunks={handleVisibleHunks}
             toolbarStart={outlineToggle}
             toolbarEnd={sideToggle}
             prId={id}

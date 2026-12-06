@@ -63,6 +63,7 @@ type Props = {
   diffKey?: string;
   onReadingLead?: (reading: boolean) => void;
   onCodeOnScreen?: (visible: boolean) => void;
+  onVisibleHunks?: (diffKey: string | undefined, hunkIds: string[]) => void;
 };
 
 // Fixed row heights, mirrored in styles.css (.line, .file-row, .hunk-row). Rows with these
@@ -415,6 +416,38 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     }
     if (want.size) requestLines([...want]);
   }, [firstIndex, lastIndex, wantFrom, wantTo, lineH, rows, loaded, requestLines, v]);
+
+  const reportVisibleHunks = useEvent((key: string | undefined, ids: string[]) => p.onVisibleHunks?.(key, ids));
+  const lastReportedVisible = useRef<{ key: string | undefined; ids: string[] } | null>(null);
+  useEffect(() => {
+    if (!p.onVisibleHunks || shownDiff !== p.diffKey || (p.manifest.files.length > 0 && p.sections.length === 0)) return;
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    if (lastIndex >= firstIndex && lastIndex >= 0) {
+      for (let i = firstIndex; i <= lastIndex && i < rows.length; i++) {
+        const r = rows[i];
+        if ((r.t === "lines" || r.t === "hunk") && !seen.has(r.hunk.id)) {
+          seen.add(r.hunk.id);
+          ids.push(r.hunk.id);
+        }
+      }
+    }
+    // If uncollapsed hunks exist below a tall lead (or before first viewport measure),
+    // still require the first uncollapsed hunk so actions wait for real lines to load.
+    if (ids.length === 0) {
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        if (r.t === "lines" || r.t === "hunk") {
+          ids.push(r.hunk.id);
+          break;
+        }
+      }
+    }
+    const prev = lastReportedVisible.current;
+    if (prev && prev.key === p.diffKey && prev.ids.length === ids.length && prev.ids.every((id, j) => id === ids[j])) return;
+    lastReportedVisible.current = { key: p.diffKey, ids };
+    reportVisibleHunks(p.diffKey, ids);
+  }, [p.onVisibleHunks, p.diffKey, shownDiff, p.manifest.files.length, p.sections.length, firstIndex, lastIndex, rows, reportVisibleHunks]);
 
   // Where the reader is: the section and the file row that the top of the viewport belongs to.
   const { activeSection, fileIndex } = useMemo(() => {
