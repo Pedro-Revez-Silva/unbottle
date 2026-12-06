@@ -8,6 +8,9 @@ import { ago, useStoredFlag } from "../lib/util";
 export function AppBar({ compact = false, context, children }: { compact?: boolean; context?: ReactNode; children?: ReactNode }) {
   return (
     <header className={compact ? "app-bar compact" : "app-bar"}>
+      <a className="skip-link" href="#main-content">
+        Skip to main content
+      </a>
       <Link to="/" className="brand">
         <span className="brand-mark" aria-hidden>
           U

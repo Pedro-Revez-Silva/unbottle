@@ -7,7 +7,7 @@ import { ApiError, api, type History, type RepoBlob, type RepoInfo, type Refs, t
 import { changesApi } from "../lib/changes";
 import { VisibilityBadge } from "./Publications";
 import { labApi } from "../lib/lab";
-import { ago, bytes, short } from "../lib/util";
+import { ago, bytes, short, useTitle } from "../lib/util";
 import "./repo.css";
 
 // Links within a repository share a route; only an identical location counts as the current
@@ -94,11 +94,12 @@ export function useRepo(name: string) {
 
 // The directory of repositories this person can read: GitHub mirrors and hosted ones.
 export function RepoDirectoryPage() {
+  useTitle("Repositories · Unbottle");
   const repos = useQuery({ queryKey: ["repos"], queryFn: api.repos });
   return (
     <>
       <AppBar />
-      <main className="repo-page">
+      <main className="repo-page" id="main-content" tabIndex={-1}>
         <div className="repo-head">
           <h1>Repositories</h1>
           <span className="spacer" />
@@ -159,7 +160,7 @@ export function RepoShell({ name, tab, children }: { name: string; tab: RepoTab;
   return (
     <>
       <AppBar />
-      <main className="repo-page">
+      <main className="repo-page" id="main-content" tabIndex={-1}>
         <p className="small">
           <Link to="/repos">← Repositories</Link>
         </p>

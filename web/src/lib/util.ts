@@ -150,3 +150,24 @@ export function useKeepOnScreen(ref: RefObject<HTMLElement | null>, open = true)
     return () => window.removeEventListener("resize", fit);
   }, [ref, open]);
 }
+
+// Moves keyboard focus into a dialog popover when it opens, without fighting an explicit
+// autoFocus control already focused inside it.
+export function useFocusDialog(ref: RefObject<HTMLElement | null>, open = true) {
+  useEffect(() => {
+    if (!open) return;
+    const el = ref.current;
+    if (!el || el.contains(document.activeElement)) return;
+    const first = el.querySelector<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+    (first ?? el).focus();
+  }, [ref, open]);
+}
+
+export function useTitle(title: string | undefined) {
+  useEffect(() => {
+    if (title) document.title = title;
+    return () => {
+      document.title = "Unbottle";
+    };
+  }, [title]);
+}

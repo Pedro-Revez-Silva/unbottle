@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { ApiError, api, owns, type DiffManifest, type PR, type Proposal, type Range, type Section, type Walkthrough } from "../lib/api";
 import { useHunkLines } from "../lib/hunks";
 import type { ContentProblem } from "../lib/revisionBinding";
-import { ago, disambiguatePaths, short, useKey, useMediaQuery, useStoredFlag } from "../lib/util";
+import { ago, disambiguatePaths, short, useKey, useMediaQuery, useStoredFlag, useTitle } from "../lib/util";
 import { markdown } from "../lib/markdown";
 import { AppBar } from "../components/AppBar";
 import { RecoveryPage } from "../components/NotFound";
@@ -123,8 +123,17 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   // key moves focus into it, and closing it from the keyboard returns focus to that button.
   const outlineRef = useRef<HTMLElement>(null);
   const sideRef = useRef<HTMLElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
   const outlineButton = useRef<HTMLButtonElement>(null);
   const sideButton = useRef<HTMLButtonElement>(null);
+  const drawerOpen = outlineOpen || (narrow && sideNarrow);
+  useTitle(pr.data ? `${pr.data.title} · ${pr.data.repo} · Unbottle` : undefined);
+  const focusDiff = () => {
+    if (outlineOpen) {
+      setOutlineOpen(false);
+      requestAnimationFrame(() => mainRef.current?.focus({ preventScroll: true }));
+    }
+  };
   const toggleOutline = (open: boolean) => {
     setOutlineOpen(open);
     if (open) requestAnimationFrame(() => outlineRef.current?.querySelector<HTMLElement>("button, a[href]")?.focus());
@@ -625,9 +634,11 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                     className="outline-section"
                     aria-current={readingOverview ? "location" : undefined}
                     onClick={() => {
-                      overviewRef.current?.scrollIntoView({ block: "start" });
-                      overviewRef.current?.focus({ preventScroll: true });
                       setOutlineOpen(false);
+                      requestAnimationFrame(() => {
+                        overviewRef.current?.scrollIntoView({ block: "start" });
+                        overviewRef.current?.focus({ preventScroll: true });
+                      });
                     }}
                   >
                     <span className="title">Overview</span>
@@ -650,7 +661,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                         aria-current={active ? "location" : undefined}
                         onClick={() => {
                           setFocus({ sectionKey: s.key });
-                          setOutlineOpen(false);
+                          focusDiff();
                         }}
                       >
                         <span className="title">{s.title}</span>
@@ -667,7 +678,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                                 aria-current={f === activeFile ? "location" : undefined}
                                 onClick={() => {
                                   setFocus({ sectionKey: s.key, filePath: f });
-                                  setOutlineOpen(false);
+                                  focusDiff();
                                 }}
                                 title={f}
                               >
@@ -697,7 +708,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           )}
         </nav>
 
-        <main className="diff-pane">
+        <main className="diff-pane" id="main-content" tabIndex={-1} ref={mainRef} inert={drawerOpen || undefined}>
           <DiffView
             ref={diffRef}
             lead={lead}

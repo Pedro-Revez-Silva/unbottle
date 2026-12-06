@@ -35,7 +35,7 @@ export function PublicMissing() {
   return (
     <div className="public-page">
       <PublicBar />
-      <main className="repo-page">
+      <main className="repo-page" id="main-content" tabIndex={-1}>
         <LoadError what="this repository" error={missing} retry={() => undefined} busy={false} />
       </main>
     </div>
@@ -48,6 +48,9 @@ function PublicBar() {
   const back = encodeURIComponent(location.pathname + location.search);
   return (
     <header className="app-bar public-bar">
+      <a className="skip-link" href="#main-content">
+        Skip to main content
+      </a>
       <span className="brand">
         <span className="brand-mark" aria-hidden>
           U
@@ -117,7 +120,7 @@ function PublicShell({ tab, children }: { tab: PublicTab; children: (r: RepoInfo
   return (
     <div className="public-page">
       <PublicBar />
-      <main className="repo-page">
+      <main className="repo-page" id="main-content" tabIndex={-1}>
         {r && (
           <>
             <div className="repo-head">

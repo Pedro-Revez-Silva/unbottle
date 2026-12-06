@@ -7,12 +7,13 @@ import { LabelChip } from "../components/MetaPanel";
 import { GitHubNotice } from "../components/SyncStatus";
 import { GitHubRepoPicker } from "../components/GitHubRepoPicker";
 import { VisibilityBadge } from "./Publications";
-import { ago } from "../lib/util";
+import { ago, useTitle } from "../lib/util";
 
 export function HomePage() {
   const navigate = useNavigate();
   const search = useSearch({ strict: false }) as { view?: "inbox" | "open" | "closed" | "merged" | "all"; repo?: string; q?: string };
   const state = search.view ?? "inbox";
+  useTitle(state === "inbox" ? "Inbox · Unbottle" : "Pull requests · Unbottle");
   const repoFilter = search.repo ?? "";
   const query = search.q ?? "";
   const setSearch = (patch: Partial<{ view?: "inbox" | "open" | "closed" | "merged" | "all"; repo?: string; q?: string }>) => {
@@ -56,7 +57,7 @@ export function HomePage() {
     <>
       <AppBar />
       <div className="home">
-        <main className="home-main" id="main-content">
+        <main className="home-main" id="main-content" tabIndex={-1}>
           <div className="home-head">
             <h1>{state === "inbox" ? "Inbox" : "Pull requests"}</h1>
             <div className="home-filters">
@@ -549,6 +550,7 @@ function Repos({ github, picking, setPicking }: { github: boolean; picking: bool
 }
 
 export function NewPRPage() {
+  useTitle("New pull request · Unbottle");
   const navigate = useNavigate();
   const repos = useQuery({ queryKey: ["repos"], queryFn: api.repos });
   const me = useQuery({ queryKey: ["me"], queryFn: api.me, staleTime: Infinity });
@@ -602,7 +604,7 @@ export function NewPRPage() {
     return (
       <>
         <AppBar />
-        <main className="new-pr">
+        <main className="new-pr" id="main-content" tabIndex={-1}>
           <h1>Open a pull request</h1>
           {repos.isPending && <span className="spinner" aria-label="Loading repositories" />}
           {repos.error && (
@@ -628,7 +630,7 @@ export function NewPRPage() {
   return (
     <>
     <AppBar />
-    <main className="new-pr">
+    <main className="new-pr" id="main-content" tabIndex={-1}>
       <h1>Open a pull request</h1>
       <p className="muted">
         {repoInfo?.native

@@ -5,7 +5,7 @@ import { ApiError, api, type NativeMergeStatus, type PR, type PRChange } from ".
 import { changesApi } from "../lib/changes";
 import { RefusedChecks, RequiredChecksList, checksRefusal, refusedBlockers, requiredChecksBlocker } from "./RequiredChecks";
 import { useRevisionBinding, type RevisionBinding } from "../lib/revisionBinding";
-import { short, useKeepOnScreen } from "../lib/util";
+import { short, useFocusDialog, useKeepOnScreen } from "../lib/util";
 
 function newerSaves(change: PRChange) {
   const n = change.newerSaves;
@@ -161,6 +161,7 @@ type LandProps = { pr: PR; change: PRChange; n: NativeMergeStatus; shown: string
 export function LandPopover({ pr, change, n, shown, notice, onLanded, onDone }: LandProps) {
   const pop = useRef<HTMLDivElement>(null);
   useKeepOnScreen(pop);
+  useFocusDialog(pop);
   const refresh = useRefreshReview(pr);
   const revision = useRevisionBinding(pr.headSha, shown, true);
   const statusAgrees = revision.ready && n.headSha === revision.bound;
@@ -174,7 +175,7 @@ export function LandPopover({ pr, change, n, shown, notice, onLanded, onDone }: 
     onError: (e) => e instanceof ApiError && e.status === 409 && refresh(),
   });
   return (
-    <div ref={pop} className="popover merge-pop" id="merge-popover" role="dialog" aria-labelledby="land-review-title">
+    <div ref={pop} className="popover merge-pop" id="merge-popover" role="dialog" aria-labelledby="land-review-title" tabIndex={-1}>
       <strong id="land-review-title">Land on {change.target}</strong>
       {n.blockers.length === 0 ? (
         <p className="small">The status read for {short(n.headSha)} reported no blockers; Unbottle checks again when you land.</p>

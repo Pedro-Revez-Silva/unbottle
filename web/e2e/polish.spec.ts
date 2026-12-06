@@ -1189,3 +1189,79 @@ test("inbox filters sync to the URL and updated PRs link straight to changes sin
   await expect(reviewer).toHaveURL(new RegExp(`/prs/${pr.id}\\?since=${headBefore}`));
   await expect(reviewer.locator(".since-banner")).toContainText(`Showing changes since ${headBefore.slice(0, 7)}`);
 });
+
+test("accessible navigation: skip link, route titles, radio groups, dialog focus, narrow drawer inert, and live announcements", async ({ app, page, browser }) => {
+  await app.signIn(page);
+  await expect(page).toHaveTitle("Inbox · Unbottle");
+
+  // Skip link is first in header and moves focus to #main-content.
+  const skip = page.getByRole("link", { name: "Skip to main content" });
+  await expect(skip).toHaveAttribute("href", "#main-content");
+  await skip.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#main-content")).toBeFocused();
+
+  await page.goto(`${app.url}/settings`);
+  await expect(page).toHaveTitle("Settings · Unbottle");
+
+  const pr = await app.createPR(page);
+  const reviewer = await (await browser.newContext()).newPage();
+  await app.signIn(reviewer, "reviewer");
+  await reviewer.goto(`${app.url}/prs/${pr.id}`);
+  await expect(reviewer).toHaveTitle("A clearer greeting · project · Unbottle");
+  await expect(reviewer.locator(".diff-pane")).toContainText("Hello from Unbottle");
+
+  // ReviewPopover radio group supports arrow-key navigation via shared name inside fieldset.
+  const reviewBtn = reviewer.locator(".review-bar").getByRole("button", { name: /^Review/ });
+  await reviewBtn.click();
+  const commentRadio = reviewer.getByRole("radio", { name: /^Comment/ });
+  const approveRadio = reviewer.getByRole("radio", { name: /^Approve/ });
+  await expect(commentRadio).toHaveAttribute("name", "review-verdict");
+  await expect(approveRadio).toHaveAttribute("name", "review-verdict");
+  await commentRadio.focus();
+  await reviewer.keyboard.press("ArrowDown");
+  await expect(approveRadio).toBeChecked();
+  await reviewer.keyboard.press("Escape");
+  await expect(reviewBtn).toBeFocused();
+
+  // MergePopover moves focus into the dialog and groups merge-method radios.
+  const mergeBtn = reviewer.locator(".review-bar").getByRole("button", { name: /^Merge/ });
+  await mergeBtn.click();
+  const mergeDialog = reviewer.getByRole("dialog", { name: "Merge" });
+  await expect(mergeDialog).toBeVisible();
+  await expect.poll(() => reviewer.evaluate(() => document.getElementById("merge-popover")?.contains(document.activeElement) ?? false)).toBe(true);
+  const squashRadio = mergeDialog.getByRole("radio", { name: "squash" });
+  const mergeRadio = mergeDialog.getByRole("radio", { name: "merge" });
+  await expect(squashRadio).toHaveAttribute("name", "merge-method");
+  await squashRadio.focus();
+  await reviewer.keyboard.press("ArrowRight");
+  await expect(mergeRadio).toBeChecked();
+  await reviewer.keyboard.press("Escape");
+  await expect(mergeBtn).toBeFocused();
+
+  // Sync popover moves focus into the dialog on open and returns focus on Escape.
+  const syncBtn = reviewer.locator(".sync-indicator");
+  await syncBtn.click();
+  await expect.poll(() => reviewer.evaluate(() => document.getElementById("sync-popover")?.contains(document.activeElement) ?? false)).toBe(true);
+  await reviewer.keyboard.press("Escape");
+  await expect(syncBtn).toBeFocused();
+
+  // Keyboard jumps announce in the polite live region.
+  const live = reviewer.locator(".diff-live");
+  await reviewer.locator("#main-content").focus();
+  await reviewer.keyboard.press("j");
+  await expect(live).toContainText("Hunk in");
+  await reviewer.keyboard.press("v");
+  await expect(live).toContainText("Marked hunk in");
+  await reviewer.keyboard.press("u");
+  await expect(live).toContainText("No unresolved threads in diff");
+
+  // On narrow viewports, opening the Walkthrough drawer marks main inert and selecting a section focuses main.
+  await reviewer.setViewportSize({ width: 760, height: 700 });
+  const outlineBtn = reviewer.locator(".outline-toggle");
+  await outlineBtn.click();
+  await expect(reviewer.locator("#main-content")).toHaveAttribute("inert", "");
+  await reviewer.getByRole("navigation", { name: "Walkthrough" }).locator(".outline-section").nth(1).click();
+  await expect(reviewer.locator("#main-content")).not.toHaveAttribute("inert", "");
+  await expect(reviewer.locator("#main-content")).toBeFocused();
+});

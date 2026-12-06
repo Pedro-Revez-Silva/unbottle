@@ -5,19 +5,20 @@ import { AppBar } from "../components/AppBar";
 import { CopyField, RepoTabs, useRepo } from "./Repo";
 import { VisibilityBadge, visibilityWords } from "./Publications";
 import { ApiError, api, getCSRF, type RepoAccess, type RepoGrant, type VisibilityPreview, type RepoPermission, type Visibility as VisibilityLevel, type WorkspaceMember } from "../lib/api";
-import { short } from "../lib/util";
+import { short, useTitle } from "../lib/util";
 
 // Repository access settings: who decides access (GitHub or Unbottle), Unbottle's grants,
 // and whose GitHub credentials copy review work. Everything is enforced by the server;
 // this page only shows what the caller may change.
 export function RepoAccessPage() {
   const { name } = useParams({ strict: false }) as { name: string };
+  useTitle(`${name} · access · Unbottle`);
   const access = useQuery({ queryKey: ["repos", name, "access"], queryFn: () => api.repoAccess(name) });
   const a = access.data;
   return (
     <>
       <AppBar />
-      <main className="new-pr repo-access">
+      <main className="new-pr repo-access" id="main-content" tabIndex={-1}>
         <p className="small">
           <Link to="/">← Home</Link>
         </p>

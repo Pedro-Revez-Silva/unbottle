@@ -1,8 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, api, owns, type Check, type Comment, type NativeMergeMethod, type NativeMergeStatus, type PR, type Status } from "../lib/api";
-import { short } from "../lib/util";
-import { useKeepOnScreen } from "../lib/util";
+import { short, useFocusDialog, useKeepOnScreen } from "../lib/util";
 import { useRevisionBinding, type ContentProblem, type RevisionBinding, type ShownContent } from "../lib/revisionBinding";
 import { LandPopover, ReviewedChange, RevisionMoved, StatusBehind, type StatusCheck } from "./ReviewedChange";
 import { ChecksList } from "./Checks";
@@ -207,8 +206,9 @@ function checkIcon(st: Status) {
 function ChecksPopover({ checks, error, labelled, required }: { checks: Check[]; error?: string; labelled: boolean; required?: string[] }) {
   const pop = useRef<HTMLDivElement>(null);
   useKeepOnScreen(pop);
+  useFocusDialog(pop);
   return (
-    <div ref={pop} className="popover checks-pop" id="checks-popover" role="dialog" aria-label="Checks">
+    <div ref={pop} className="popover checks-pop" id="checks-popover" role="dialog" aria-label="Checks" tabIndex={-1}>
       {error && <p className="warn small">{error}</p>}
       <ChecksList checks={checks} unit="revision" labelled={labelled} required={required} />
     </div>
@@ -247,18 +247,21 @@ function ReviewPopover({ pr, me, pending, draft, setDraft, revision, notice, onD
     <div ref={pop} className="popover review-pop" id="review-popover" role="dialog" aria-labelledby="review-pop-title">
       <strong id="review-pop-title">Finish your review</strong>
       <textarea rows={4} autoFocus aria-label="Review summary" placeholder="Summary (Markdown)" value={body} onChange={(e) => setBody(e.target.value)} />
-      <label className="radio">
-        <input type="radio" checked={event === "COMMENT"} onChange={() => setEvent("COMMENT")} /> Comment
-        <span className="muted small">General feedback without a verdict.</span>
-      </label>
-      <label className={`radio ${own ? "disabled" : ""}`}>
-        <input type="radio" disabled={own} checked={event === "APPROVE"} onChange={() => setEvent("APPROVE")} /> Approve
-        <span className="muted small">Ready to merge.</span>
-      </label>
-      <label className={`radio ${own ? "disabled" : ""}`}>
-        <input type="radio" disabled={own} checked={event === "REQUEST_CHANGES"} onChange={() => setEvent("REQUEST_CHANGES")} /> Request changes
-        <span className="muted small">Must be addressed before merging.</span>
-      </label>
+      <fieldset className="review-verdicts">
+        <legend className="sr-only">Review verdict</legend>
+        <label className="radio">
+          <input type="radio" name="review-verdict" checked={event === "COMMENT"} onChange={() => setEvent("COMMENT")} /> Comment
+          <span className="muted small">General feedback without a verdict.</span>
+        </label>
+        <label className={`radio ${own ? "disabled" : ""}`}>
+          <input type="radio" name="review-verdict" disabled={own} checked={event === "APPROVE"} onChange={() => setEvent("APPROVE")} /> Approve
+          <span className="muted small">Ready to merge.</span>
+        </label>
+        <label className={`radio ${own ? "disabled" : ""}`}>
+          <input type="radio" name="review-verdict" disabled={own} checked={event === "REQUEST_CHANGES"} onChange={() => setEvent("REQUEST_CHANGES")} /> Request changes
+          <span className="muted small">Must be addressed before merging.</span>
+        </label>
+      </fieldset>
       <div className="row-end">
         <span className="muted small spacer">
           {pending} pending comment{pending === 1 ? "" : "s"} will be published{pr.githubNumber ? "; saved in Unbottle at once, then copied to GitHub" : ""}
@@ -287,6 +290,7 @@ type MergeProps = { pr: PR; shown: string | null; notice: ReactNode; status: Sta
 function MergePopover({ pr, st, shown, notice, status, onDone }: MergeProps & { st: Status }) {
   const pop = useRef<HTMLDivElement>(null);
   useKeepOnScreen(pop);
+  useFocusDialog(pop);
   const qc = useQueryClient();
   const [method, setMethod] = useState<"squash" | "merge" | "rebase">("squash");
   const [title, setTitle] = useState(`${pr.title} (#${pr.githubNumber})`);
@@ -311,7 +315,7 @@ function MergePopover({ pr, st, shown, notice, status, onDone }: MergeProps & { 
   const am = st.autoMerge;
   const behind = st.merge?.mergeableState === "behind";
   return (
-    <div ref={pop} className="popover merge-pop" id="merge-popover" role="dialog" aria-label="Merge">
+    <div ref={pop} className="popover merge-pop" id="merge-popover" role="dialog" aria-label="Merge" tabIndex={-1}>
       {st.blockers.length > 0 ? (
         <ul className="blockers">
           {st.blockers.map((b) => (
@@ -329,13 +333,14 @@ function MergePopover({ pr, st, shown, notice, status, onDone }: MergeProps & { 
           </button>
         </p>
       )}
-      <div className="row">
+      <fieldset className="merge-methods">
+        <legend className="sr-only">Merge method</legend>
         {(["squash", "merge", "rebase"] as const).map((m) => (
           <label key={m} className="check">
-            <input type="radio" checked={method === m} onChange={() => setMethod(m)} /> {m}
+            <input type="radio" name="merge-method" checked={method === m} onChange={() => setMethod(m)} /> {m}
           </label>
         ))}
-      </div>
+      </fieldset>
       {method === "squash" && <input aria-label="Squash commit title" value={title} onChange={(e) => setTitle(e.target.value)} />}
       {am?.enabled ? (
         <div className="auto-merge on">
@@ -393,6 +398,7 @@ const METHOD_LABEL: Record<NativeMergeMethod, string> = { merge: "Merge commit",
 function NativeMergePopover({ pr, n, shown, notice, status, onDone }: MergeProps & { n: NativeMergeStatus }) {
   const pop = useRef<HTMLDivElement>(null);
   useKeepOnScreen(pop);
+  useFocusDialog(pop);
   const qc = useQueryClient();
   const all: NativeMergeMethod[] = ["merge", "squash", "fast-forward"];
   const [method, setMethod] = useState<NativeMergeMethod>(() => (n.methods.includes("merge") ? "merge" : n.methods[0] ?? "merge"));
@@ -430,7 +436,7 @@ function NativeMergePopover({ pr, n, shown, notice, status, onDone }: MergeProps
   const err = merge.error instanceof ApiError ? merge.error : null;
   const reason = err?.data.reason as string | undefined;
   return (
-    <div ref={pop} className="popover merge-pop" id="merge-popover" role="dialog" aria-labelledby="native-merge-title">
+    <div ref={pop} className="popover merge-pop" id="merge-popover" role="dialog" aria-labelledby="native-merge-title" tabIndex={-1}>
       <strong id="native-merge-title">Merge into {n.baseRef}</strong>
       {n.blockers.length === 0 ? (
         <p className="good-text">Ready to merge.</p>

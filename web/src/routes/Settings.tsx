@@ -2,9 +2,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppBar } from "../components/AppBar";
 import { useState } from "react";
 import { api, type InventoryRepo, type Me, type WorkspaceMember } from "../lib/api";
-import { ago } from "../lib/util";
+import { ago, useTitle } from "../lib/util";
 
 export function SettingsPage() {
+  useTitle("Settings · Unbottle");
   const qc = useQueryClient();
   const me = useQuery({ queryKey: ["me"], queryFn: api.me, staleTime: Infinity });
   const tokens = useQuery({ queryKey: ["tokens"], queryFn: api.tokens, enabled: !!me.data?.auth });
@@ -22,7 +23,7 @@ export function SettingsPage() {
   return (
     <>
     <AppBar />
-    <main className="new-pr">
+    <main className="new-pr" id="main-content" tabIndex={-1}>
       <h1>Settings</h1>
       {me.data?.mode === "workos" && <GitHubAccount m={me.data} />}
       {me.data?.mode === "workos" && me.data.tenant.role === "admin" && <Inventory selfId={me.data.userId} />}

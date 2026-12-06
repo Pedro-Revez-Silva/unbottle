@@ -102,6 +102,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   const [extraCtx, setExtraCtx] = useState<Map<string, { start: number; lines: string[] }>>(() => new Map());
   const [highlightLine, setHighlightLine] = useState<{ file: string; line: number; left?: boolean } | null>(null);
   const [showViewed, setShowViewed] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
   const [dimMoved, setDimMoved] = useState(true);
   const [wrap, setWrap] = useStoredFlag("unbottle.wrapLines", false);
   // Without wrapping, lines longer than the code column are cut off. Those lines get a
@@ -607,30 +608,42 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       const lead = liveLeadHeight();
       const start = kind === "hunk" ? currentHunkIndex() : lead > 0 && liveOffset() < lead - 1 ? -1 : indexAt(liveOffset() + 1);
       for (let i = start + dir; i >= 0 && i < rows.length; i += dir) {
-        if (rows[i].t === kind) {
+        const r = rows[i];
+        if (r.t === kind) {
           scrollToIndex(i);
+          if (r.t === "hunk") setAnnouncement(`Hunk in ${r.file.path}${r.hunk.header ? `, ${r.hunk.header}` : ""}`);
+          else if (r.t === "file") setAnnouncement(`File ${r.file.path}`);
+          else if (r.t === "section") setAnnouncement(`Section ${r.section.title}`);
           return;
         }
       }
-      if (kind === "section" && dir < 0 && lead > 0) v.scrollToOffset(0);
+      if (kind === "section" && dir < 0 && lead > 0) {
+        v.scrollToOffset(0);
+        setAnnouncement("Overview");
+      }
     },
     nextThread: (dir) => {
       const lead = liveLeadHeight();
       const start = lead > 0 && liveOffset() < lead - 1 ? -1 : indexAt(liveOffset() + 1);
       const isOpenThread = (r: Row) => r.t === "thread" && !r.comments.every((c) => c.resolved);
       for (let i = start + dir; i >= 0 && i < rows.length; i += dir) {
-        if (isOpenThread(rows[i])) {
+        const r = rows[i];
+        if (isOpenThread(r)) {
           v.scrollToIndex(i, { align: "center" });
+          if (r.t === "thread") setAnnouncement(`Unresolved thread on ${r.file.path}`);
           return true;
         }
       }
       // Wrap around so repeated presses cycle through every unresolved thread in the diff.
       for (let i = dir > 0 ? 0 : rows.length - 1; i >= 0 && i < rows.length && i !== start; i += dir) {
-        if (isOpenThread(rows[i])) {
+        const r = rows[i];
+        if (isOpenThread(r)) {
           v.scrollToIndex(i, { align: "center" });
+          if (r.t === "thread") setAnnouncement(`Unresolved thread on ${r.file.path}`);
           return true;
         }
       }
+      setAnnouncement("No unresolved threads in diff");
       return false;
     },
     codeOnScreen,
@@ -638,7 +651,9 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       const i = currentHunkIndex();
       if (i < 0) return;
       const r = rows[i] as HunkRowT;
-      p.onViewed([r.hunk.id], !r.viewed);
+      const nextViewed = !r.viewed;
+      p.onViewed([r.hunk.id], nextViewed);
+      setAnnouncement(`${nextViewed ? "Marked" : "Unmarked"} hunk in ${r.file.path} viewed`);
       if (!r.viewed) {
         const j = rows.findIndex((row, k) => k > i && row.t === "hunk");
         if (j < 0) return;
@@ -782,6 +797,9 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
         )}
         {p.toolbarEnd}
       </div>
+      <div className="sr-only diff-live" role="status" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </div>
       <div className="diff-viewport">
       {fileRow && fileIndex < topIndex && (
         <div className="sticky-file">
@@ -922,7 +940,7 @@ const FileRow = memo(function FileRow({
       <span className="del">−{f.dels}</span>
       {!readOnly && (
         <label className="check" onClick={(e) => e.stopPropagation()}>
-          <input type="checkbox" checked={viewed} onChange={(e) => onViewed(r.hunkIds, e.target.checked)} /> Viewed
+          <input type="checkbox" checked={viewed} aria-description={`Mark ${f.path} viewed`} onChange={(e) => onViewed(r.hunkIds, e.target.checked)} /> Viewed
         </label>
       )}
     </div>
@@ -965,7 +983,13 @@ const HunkRow = memo(function HunkRow({
       )}
       {!readOnly && (
         <label className="check">
-          <input type="checkbox" checked={r.viewed} onChange={() => onViewed([h.id], !r.viewed)} /> {r.collapsed ? `Viewed · ${h.count} lines hidden` : "Viewed"}
+          <input
+            type="checkbox"
+            checked={r.viewed}
+            aria-description={`Mark hunk ${h.oldStart} to ${h.newStart} in ${r.file.path} viewed`}
+            onChange={() => onViewed([h.id], !r.viewed)}
+          />{" "}
+          {r.collapsed ? `Viewed · ${h.count} lines hidden` : "Viewed"}
         </label>
       )}
     </div>
