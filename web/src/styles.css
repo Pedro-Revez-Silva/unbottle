@@ -589,7 +589,7 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   .form-grid { grid-template-columns: 1fr; gap: 6px; }
   .app-bar.compact { flex-wrap: wrap; height: auto; min-height: 40px; padding: 4px 12px; row-gap: 4px; }
   .app-bar.compact .pr-title-row { display: contents; }
-  .app-bar.compact .pr-title-row .pr-labels { order: 11; flex: 1 1 100%; max-height: none; }
+  .app-bar.compact .pr-title-row .pr-labels { order: 11; flex: 1 1 100%; max-height: 42px; }
   .app-bar.compact .account { position: static; }
   .app-bar.compact .account-menu { top: 100%; right: 8px; }
   /* The title gets its own line instead of shrinking to nothing beside the chips. */
@@ -627,6 +627,7 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   .pr-meta { position: relative; }
 }
 @media (max-width: 380px) {
+  .pr-title-row .pr-labels { display: none; }
   .pr-title-row { column-gap: 6px; }
   /* Settings stays a tap away in the account menu. */
   .app-nav .nav-settings { display: none; }
@@ -656,7 +657,7 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   .app-bar.compact { flex-wrap: nowrap; }
   .app-bar.compact .pr-title-row { display: flex; }
   .pr-page:has(> .pr-header.details-open) .app-bar.compact .pr-title-row { flex-wrap: wrap; row-gap: 4px; }
-  .pr-page:has(> .pr-header.details-open) .app-bar.compact .pr-title-row .pr-labels { order: 11; flex: 1 1 100%; max-height: none; }
+  .pr-page:has(> .pr-header.details-open) .app-bar.compact .pr-title-row .pr-labels { order: 11; flex: 1 1 100%; max-height: 42px; }
   .pr-title-row { flex-wrap: nowrap; }
   .pr-title-row h1 { order: 0; flex: 1 1 auto; font-size: 15px; display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
   .review-bar { margin-top: 2px; }

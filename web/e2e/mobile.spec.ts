@@ -178,6 +178,19 @@ test("labels never squeeze out the repository link or the title, and the account
   await page.getByRole("button", { name: "Details" }).click();
   await expect(label).toBeVisible();
   await expectOnScreen(label, 402);
+
+  const many = Array.from({ length: 24 }, (_, i) => `requires infrastructure migration ${i + 1}`);
+  await app.api(page, "PATCH", `/api/prs/${pr.id}/meta`, { labels: many });
+  for (const [width, height] of [[320, 568], [360, 640], [756, 352]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.reload();
+    await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+    await page.getByRole("button", { name: "Details" }).click();
+    await expect(page.getByRole("banner").getByText(many[0], { exact: true })).toBeVisible({ visible: width > 380 });
+    await page.getByRole("button", { name: "Refresh" }).click({ trial: true, timeout: 2000 });
+    for (const top of [repo, title]) expect((await top.boundingBox())!.y, `${width}x${height}`).toBeGreaterThanOrEqual(0);
+    expect(await page.locator(".diff-scroll").evaluate((e) => e.getBoundingClientRect().height), `diff at ${width}x${height}`).toBeGreaterThan(100);
+  }
 });
 
 test("a line comment draft survives unfolding, rotating, folding and the diff collapsing", async ({ app, browser }) => {
