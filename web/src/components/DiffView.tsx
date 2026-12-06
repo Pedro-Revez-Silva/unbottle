@@ -28,6 +28,7 @@ type Row =
 export type DiffViewHandle = {
   focus: (f: Focus) => void;
   next: (kind: "hunk" | "section" | "file", dir: 1 | -1) => void;
+  nextThread: (dir: 1 | -1) => boolean;
   toggleViewedCurrent: () => void;
   toggleWrap: () => void;
   codeOnScreen: () => { sectionKey: string; filePath: string } | undefined;
@@ -612,6 +613,25 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
         }
       }
       if (kind === "section" && dir < 0 && lead > 0) v.scrollToOffset(0);
+    },
+    nextThread: (dir) => {
+      const lead = liveLeadHeight();
+      const start = lead > 0 && liveOffset() < lead - 1 ? -1 : indexAt(liveOffset() + 1);
+      const isOpenThread = (r: Row) => r.t === "thread" && !r.comments.every((c) => c.resolved);
+      for (let i = start + dir; i >= 0 && i < rows.length; i += dir) {
+        if (isOpenThread(rows[i])) {
+          v.scrollToIndex(i, { align: "center" });
+          return true;
+        }
+      }
+      // Wrap around so repeated presses cycle through every unresolved thread in the diff.
+      for (let i = dir > 0 ? 0 : rows.length - 1; i >= 0 && i < rows.length && i !== start; i += dir) {
+        if (isOpenThread(rows[i])) {
+          v.scrollToIndex(i, { align: "center" });
+          return true;
+        }
+      }
+      return false;
     },
     codeOnScreen,
     toggleViewedCurrent: () => {
@@ -1321,7 +1341,7 @@ function CommentBody({ c }: { c: Comment }) {
   );
 }
 
-function Composer({
+export function Composer({
   draftKey,
   onSubmit,
   onCancel,

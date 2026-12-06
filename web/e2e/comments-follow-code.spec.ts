@@ -59,6 +59,22 @@ test("a comment whose line changed is not drawn on other code: Conversation show
   const item = page.locator(".conv-item").filter({ hasText: "Is this the right wording?" });
   await expect(item).toContainText(`Written on ${short(app.head)}, an earlier version: its line has changed or been removed since.`);
   await expect(item.getByLabel("The line it was written on")).toHaveText('\treturn "Hello from Unbottle"');
+
+  // Earlier-version threads are not rendered in the diff, so Conversation must let people reply inline.
+  await item.getByRole("button", { name: "Reply…", exact: true }).click();
+  await item.getByLabel("Reply").fill("Updated the wording on the new push.");
+  await item.getByRole("button", { name: "Reply", exact: true }).click();
+  await expect(item).toContainText("Updated the wording on the new push.");
+  await page.reload();
+  await page.getByRole("tab", { name: /^Conversation/ }).click();
+  await expect(page.locator(".conv-item").filter({ hasText: "Is this the right wording?" })).toContainText("Updated the wording on the new push.");
+
+  // Resolving and filtering by Unresolved hides resolved threads while keeping All complete.
+  await page.locator(".conv-item").filter({ hasText: "Is this the right wording?" }).getByRole("button", { name: "Resolve", exact: true }).click();
+  await page.locator(".conversation").getByRole("button", { name: /^Unresolved/ }).click();
+  await expect(page.locator(".conversation")).toContainText("No unresolved threads.");
+  await page.locator(".conversation").getByRole("button", { name: /^All/ }).click();
+  await expect(page.locator(".conv-item").filter({ hasText: "Is this the right wording?" })).toBeVisible();
 });
 
 test("a comment whose line is unchanged but outside the range on screen waits in Conversation, and is drawn in the full diff", async ({ app, page }) => {

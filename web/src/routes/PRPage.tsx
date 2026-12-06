@@ -4,11 +4,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { ApiError, api, owns, type DiffManifest, type PR, type Proposal, type Range, type Section, type Walkthrough } from "../lib/api";
 import { useHunkLines } from "../lib/hunks";
 import type { ContentProblem } from "../lib/revisionBinding";
-import { ago, short, useKey, useMediaQuery, useStoredFlag } from "../lib/util";
+import { ago, disambiguatePaths, short, useKey, useMediaQuery, useStoredFlag } from "../lib/util";
 import { markdown } from "../lib/markdown";
 import { AppBar } from "../components/AppBar";
 import { RecoveryPage } from "../components/NotFound";
-import { CommentView, DiffView, type DiffViewHandle, type Focus } from "../components/DiffView";
+import { CommentView, Composer, DiffView, type DiffViewHandle, type Focus } from "../components/DiffView";
 import { earlierNote, whereabouts, type Whereabouts } from "../lib/placement";
 import { MediaPanel } from "../components/MediaPanel";
 import { WalkthroughEditor, draftFrom, type DraftSection } from "../components/WalkthroughEditor";
@@ -93,6 +93,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const [readingOverview, setReadingOverview] = useState(true);
   const [codeOnScreen, setCodeOnScreen] = useState(false);
   const [linkingCode, setLinkingCode] = useState(false);
+  const [outlineFilter, setOutlineFilter] = useState("");
   // Viewed writes not yet confirmed, newest per hunk. Confirmed writes land in the walkthrough cache.
   const [pendingViewed, setPendingViewed] = useState<Map<string, { seq: number; v: boolean }>>(() => new Map());
   const [viewedError, setViewedError] = useState<string | null>(null);
@@ -280,6 +281,8 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
       else if (e.key === "p") diffRef.current?.next("section", -1);
       else if (e.key === "]") diffRef.current?.next("file", 1);
       else if (e.key === "[") diffRef.current?.next("file", -1);
+      else if (e.key === "u") diffRef.current?.nextThread(1);
+      else if (e.key === "U") diffRef.current?.nextThread(-1);
       else if (e.key === "v") diffRef.current?.toggleViewedCurrent();
       else if (e.key === "w") diffRef.current?.toggleWrap();
       else if (e.key === "s") toggleSide(!sideOpen);
@@ -605,6 +608,16 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             />
           ) : (
             <>
+              {hasFiles && (manifest.data?.files.length ?? 0) > 1 && (
+                <input
+                  type="search"
+                  className="outline-filter"
+                  aria-label="Filter files"
+                  placeholder="Filter files…"
+                  value={outlineFilter}
+                  onChange={(e) => setOutlineFilter(e.target.value)}
+                />
+              )}
               <ol className="outline-list">
                 <li className={`outline-overview ${readingOverview ? "active" : ""}`}>
                   <button
@@ -623,7 +636,12 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                   const ids = s.hunks.map((h) => h.hunkId);
                   const done = ids.filter((h) => viewed.has(h)).length;
                   const files = [...new Set(s.hunks.map((h) => h.file))];
+                  const labelsByPath = disambiguatePaths(files);
+                  const query = outlineFilter.trim().toLowerCase();
+                  const shownFiles = query ? files.filter((f) => f.toLowerCase().includes(query)) : files;
+                  if (query && shownFiles.length === 0) return null;
                   const active = s.key === activeSection && !readingOverview;
+                  const showFiles = active || !!query;
                   return (
                     <li key={s.key} className={`${active ? "active" : ""} ${done === ids.length && ids.length ? "done" : ""}`}>
                       <button
@@ -639,9 +657,9 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                           {done}/{ids.length}
                         </span>
                       </button>
-                      {active && (
+                      {showFiles && (
                         <ul className="outline-files">
-                          {files.map((f) => (
+                          {shownFiles.map((f) => (
                             <li key={f}>
                               <button
                                 className={`link ${f === activeFile ? "current" : ""}`}
@@ -652,7 +670,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                                 }}
                                 title={f}
                               >
-                                {f.split("/").pop()}
+                                {labelsByPath.get(f) ?? f.split("/").pop()}
                               </button>
                             </li>
                           ))}
@@ -813,6 +831,9 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
               manifest={manifest.data}
               onJump={(f) => setFocus(f)}
               onResolve={(cid, r) => resolve.mutate({ cid, r })}
+              onReply={async (parentId, body) => {
+                await reply.mutateAsync({ parentId, body });
+              }}
               github={!!p.githubNumber}
               drafts={drafts}
             />
@@ -958,6 +979,7 @@ function Conversation({
   manifest,
   onJump,
   onResolve,
+  onReply,
   github,
   drafts,
 }: {
@@ -966,12 +988,31 @@ function Conversation({
   manifest?: DiffManifest;
   onJump: (f: Focus) => void;
   onResolve: (cid: number, r: boolean) => void;
+  onReply: (parentId: number, body: string) => Promise<void>;
   github: boolean;
   drafts: number;
 }) {
   const qc = useQueryClient();
-  const viewer = useCommentCtx()?.me ?? 0;
-  const [body, setBody] = useState("");
+  const commentCtx = useCommentCtx();
+  const viewer = commentCtx?.me ?? 0;
+  const unsentDrafts = commentCtx?.drafts;
+  const [body, setBodyState] = useState(() => unsentDrafts?.get("pr:comment") ?? "");
+  const setBody = (next: string) => {
+    if (next) unsentDrafts?.set("pr:comment", next);
+    else unsentDrafts?.delete("pr:comment");
+    setBodyState(next);
+  };
+  const [filter, setFilter] = useState<"all" | "unresolved">("all");
+  const [replyingTo, setReplyingTo] = useState<Set<number>>(
+    () => new Set(comments.filter((c) => !c.parentId && unsentDrafts?.has(`reply:${c.id}`)).map((c) => c.id)),
+  );
+  const toggleReply = (cid: number, open: boolean) =>
+    setReplyingTo((prev) => {
+      const next = new Set(prev);
+      if (open) next.add(cid);
+      else next.delete(cid);
+      return next;
+    });
   const reviews = useQuery({ queryKey: ["reviews", id], queryFn: () => api.reviews(id) });
   const add = useMutation({
     mutationFn: () => api.addComment(id, { body }),
@@ -992,10 +1033,11 @@ function Conversation({
   const roots = comments.filter((c) => !c.parentId && (!c.pending || (c.filePath && where(c).kind === "earlier")));
   const open = roots.filter((c) => !c.resolved && c.filePath);
   type Item = { at: string; kind: "comment"; c: (typeof comments)[number] } | { at: string; kind: "review"; r: import("../lib/api").Review };
-  const items: Item[] = [
+  const allItems: Item[] = [
     ...roots.map((c) => ({ at: c.createdAt, kind: "comment" as const, c })),
     ...(reviews.data ?? []).map((r) => ({ at: r.submittedAt, kind: "review" as const, r })),
   ].sort((a, b) => a.at.localeCompare(b.at));
+  const items = filter === "unresolved" ? allItems.filter((it) => it.kind === "comment" && !it.c.resolved && !!it.c.filePath) : allItems;
   return (
     <div className="conversation">
       <div className="row">
@@ -1007,6 +1049,20 @@ function Conversation({
           </button>
         )}
       </div>
+      {allItems.length > 0 && (
+        <div className="conv-filters" role="group" aria-label="Filter conversation">
+          <button className={`ghost small ${filter === "all" ? "active" : ""}`} aria-pressed={filter === "all"} onClick={() => setFilter("all")}>
+            All ({allItems.length})
+          </button>
+          <button
+            className={`ghost small ${filter === "unresolved" ? "active" : ""}`}
+            aria-pressed={filter === "unresolved"}
+            onClick={() => setFilter("unresolved")}
+          >
+            Unresolved ({open.length})
+          </button>
+        </div>
+      )}
       {drafts > 0 && (
         <p className="muted small draft-note">
           {drafts} draft comment{drafts === 1 ? "" : "s"} of yours {drafts === 1 ? "is" : "are"} shown in the diff and published when you finish your
@@ -1018,7 +1074,8 @@ function Conversation({
           Couldn't pull from GitHub: {sync.error.message}
         </p>
       )}
-      {items.length === 0 && <p className="muted small">No comments yet. Start the conversation below, or comment on a line in the diff.</p>}
+      {allItems.length === 0 && <p className="muted small">No comments yet. Start the conversation below, or comment on a line in the diff.</p>}
+      {allItems.length > 0 && items.length === 0 && <p className="muted small">No unresolved threads.</p>}
       {items.map((it) =>
         it.kind === "review" ? (
           <div key={`r${it.r.id}`} className={`review-item rv-${it.r.state.toLowerCase()}`}>
@@ -1043,6 +1100,22 @@ function Conversation({
                   <CommentView c={r} />
                 </div>
               ))}
+            {it.c.filePath && !it.c.pending && (
+              replyingTo.has(it.c.id) ? (
+                <Composer
+                  draftKey={`reply:${it.c.id}`}
+                  onCancel={() => toggleReply(it.c.id, false)}
+                  onSubmit={async (text) => {
+                    await onReply(it.c.id, text);
+                    toggleReply(it.c.id, false);
+                  }}
+                />
+              ) : (
+                <button className="reply-box" onClick={() => toggleReply(it.c.id, true)}>
+                  Reply…
+                </button>
+              )
+            )}
           </div>
         ),
       )}
@@ -1121,6 +1194,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
       ["j / k", "Next / previous hunk"],
       ["] / [", "Next / previous file"],
       ["n / p", "Next / previous walkthrough section"],
+      ["u / U", "Next / previous unresolved thread"],
       ["v", "Mark the current hunk viewed and move on"],
       ["w", "Wrap long lines"],
     ],

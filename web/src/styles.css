@@ -217,6 +217,7 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .outline-files li { display: flex; }
 .outline-files .link { text-align: left; overflow: hidden; text-overflow: ellipsis; max-width: 100%; padding: 1px 4px; }
 .outline-files .link.current { color: var(--fg); font-weight: 600; }
+.outline-filter { width: 100%; font-size: 12px; padding: 4px 8px; margin-bottom: 8px; }
 .keys { margin-top: 16px; line-height: 1.9; }
 .diff-pane { min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .side { border-left: 1px solid var(--border); overflow: auto; display: flex; flex-direction: column; background: var(--bg); }
@@ -231,7 +232,9 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .tabs button.close { flex: none; width: 40px; font-size: 16px; }
 .commits-panel, .conversation { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .commits { padding-left: 16px; margin: 0; font-size: 13px; }
+.conv-filters { display: flex; gap: 6px; }
 .conv-item { border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+.conv-item .composer { margin: 8px 0 0; }
 .drawer-backdrop { display: none; }
 .outline-toggle { display: none; }
 .pr-skeleton { padding: 16px; display: flex; flex-direction: column; gap: 10px; }

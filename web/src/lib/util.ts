@@ -101,6 +101,37 @@ export function useMediaQuery(query: string) {
   return match;
 }
 
+// Minimal readable label for each path in a list: bare basename when unique, or the
+// shortest trailing path segments needed to tell duplicate basenames apart.
+export function disambiguatePaths(paths: string[]): Map<string, string> {
+  const unique = [...new Set(paths)];
+  const parts = new Map(unique.map((p) => [p, p.split("/")]));
+  const depth = new Map(unique.map((p) => [p, 1]));
+  const label = (p: string, d: number) => parts.get(p)!.slice(-d).join("/");
+  for (;;) {
+    const counts = new Map<string, string[]>();
+    for (const p of unique) {
+      const l = label(p, depth.get(p)!);
+      const group = counts.get(l);
+      if (group) group.push(p);
+      else counts.set(l, [p]);
+    }
+    let grew = false;
+    for (const group of counts.values()) {
+      if (group.length < 2) continue;
+      for (const p of group) {
+        const cur = depth.get(p)!;
+        if (cur < parts.get(p)!.length) {
+          depth.set(p, cur + 1);
+          grew = true;
+        }
+      }
+    }
+    if (!grew) break;
+  }
+  return new Map(unique.map((p) => [p, label(p, depth.get(p)!)]));
+}
+
 // Shifts an absolutely positioned popover left until it fits on screen, again on resize
 // and rotation. Phone and foldable browsers zoom the whole page out when something sticks
 // out past the right edge, which also pushes the popover's own buttons out of reach.
