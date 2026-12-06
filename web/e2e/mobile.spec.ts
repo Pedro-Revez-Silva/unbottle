@@ -203,6 +203,20 @@ test("labels never squeeze out the repository link or the title, and the account
     for (const target of [repo, page.getByRole("button", { name: "Refresh" }), page.getByRole("button", { name: "Fewer details" })]) await target.click({ trial: true, timeout: 2000 });
     expect(await page.locator(".diff-scroll").evaluate((e) => e.getBoundingClientRect().height), `diff at ${width}x${height}`).toBeGreaterThan(minDiff);
   }
+
+  await app.api(page, "PATCH", `/api/prs/${pr.id}`, { state: "closed" });
+  const mouse = await (await browser.newContext({ viewport: { width: 320, height: 568 } })).newPage();
+  await app.signIn(mouse);
+  await mouse.goto(`${app.url}/prs/${pr.id}`);
+  await expect(mouse.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  for (const width of [320, 341, 380]) {
+    await mouse.setViewportSize({ width, height: 640 });
+    for (const toggle of ["Details", "Fewer details"]) {
+      await expectOnScreen(mouse.getByRole("button", { name: /^Account/ }), width);
+      await expectNoZoomOut(mouse, width);
+      await mouse.getByRole("button", { name: toggle, exact: true }).click();
+    }
+  }
 });
 
 test("a line comment draft survives unfolding, rotating, folding and the diff collapsing", async ({ app, browser }) => {

@@ -639,9 +639,12 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
 @media (max-width: 440px) {
   .app-bar.compact .nav-repos { display: none; }
 }
-@media (max-width: 340px) {
+@media (max-width: 380px) {
   .app-bar.compact { column-gap: 4px; padding-left: 8px; padding-right: 8px; }
   .app-bar.compact .app-nav a:not(.button) { padding-left: 4px; padding-right: 4px; }
+}
+@media (max-width: 340px) {
+  .app-bar.compact { grid-template-columns: auto minmax(2em, max-content) auto 1fr auto auto auto; }
 }
 @media (max-width: 380px) {
   .pr-title-row .label-chip { display: none; }
