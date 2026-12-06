@@ -107,17 +107,20 @@ and videos as described below.
 
 A video is placed the same way once it has finished processing; while it is still processing,
 or if processing failed, placement answers `422` ("a video can be placed in the Overview once
-it has finished processing"). Images and HTML reports still get `422`. A placed video shares the row with placed comparisons and diagrams in placement order,
-and the phone fold names it ("1 comparison, 1 video").
+it has finished processing"). Images and HTML reports still get `422`. A placed video shares
+the row with placed comparisons and diagrams in placement order, and the phone fold names it
+("1 comparison, 1 video").
 
 Reviewers play it inline with the browser's own video controls, also on a phone, where it
 doesn't switch to full screen; it never plays by itself. Its player is drawn only once it
 scrolls near the screen (or, on a phone, once the fold is opened), when it fetches its poster
 image. It fetches no video data until it is played, and its caption track is added only once
-playback is first requested, including captions that become ready later; the player then
-shows them, and its own menu can turn them off. Its transcript stays in the media panel. Playing it pauses any other video on the page, such as
-the same video in the media panel, which is drawn there too when it is the panel's selected
-or first item, as a placed comparison or diagram is.
+playback is first requested, including captions that become ready later. The browser then
+shows them as its caption preferences allow, and the player's own menu can turn them on or
+off. Its transcript stays in the media panel. Playing it pauses any other video on the page,
+such as the same video in the media panel, which is drawn there too when it is the panel's
+selected or first item, as a placed comparison or diagram is; that player, even with the
+panel hidden, loads the video's metadata and captions as it did before.
 
 Each chapter is a button that moves the video to its start and plays it; a chapter never moves
 the diff by itself. Under the player, the chapter being played offers a link only where its

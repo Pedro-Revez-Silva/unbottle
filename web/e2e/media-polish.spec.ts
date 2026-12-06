@@ -1144,10 +1144,11 @@ test("an author places a processed video in the Overview, reviewers play it inli
   await chapters.getByRole("button", { name: /The test/ }).click();
   await expect.poll(() => time(inline)).toBeGreaterThanOrEqual(3);
   expect(await paused(inline)).toBe(false);
-  await expect.poll(() => captionTrack(inline)).toEqual(captionsShown);
-  await page.unrouteAll({ behavior: "wait" });
   await expect(chapters.getByRole("button", { name: /The test/ })).toHaveAttribute("aria-current", "true");
   await expect(link).toHaveText("Open greeting_test.go");
+  await inline.evaluate((el: HTMLVideoElement) => el.pause());
+  await expect.poll(() => captionTrack(inline)).toEqual(captionsShown);
+  await page.unrouteAll({ behavior: "wait" });
   await page.waitForTimeout(300);
   expect(await page.locator(".diff-scroll").evaluate((e) => e.scrollTop)).toBe(scrollBefore);
   expect(await focusedLines()).toEqual(focusBefore);
