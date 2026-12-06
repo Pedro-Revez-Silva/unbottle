@@ -771,7 +771,7 @@ test.describe("a 300,000-line PR", () => {
         requestAnimationFrame(frame);
       }));
       expect(longestFrame, "no frame while opening the PR blocks the page for 120 ms or more").toBeLessThan(120);
-      expect(openedMs, "every opening shows the walkthrough title and the first changed line's code text, visible and on top at its position, within 300 ms of the click").toBeLessThan(300);
+      expect(openedMs, "within 300 ms of every click, the walkthrough title and the first changed line's code text have visible text styles and are what a hit test at their position reaches").toBeLessThan(300);
       openings.push(openedMs);
       await expect(changed(0, 0)).toBeInViewport();
       if (open < 2) await page.goBack();
