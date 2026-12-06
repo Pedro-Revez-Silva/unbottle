@@ -198,7 +198,7 @@ export function LandPopover({ pr, change, n, shown, notice, onLanded, onDone }: 
             `Land is available once every changed line of ${short(revision.latest)} is on screen.`
           )}
         </span>
-        <button className="primary" disabled={!n.canMerge || !statusAgrees || land.isPending} onClick={() => land.mutate()}>
+        <button disabled={!n.canMerge || !statusAgrees || land.isPending} onClick={() => land.mutate()}>
           {land.isPending ? "Landing…" : `Land on ${change.target}`}
         </button>
       </div>

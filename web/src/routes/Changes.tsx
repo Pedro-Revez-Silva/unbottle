@@ -780,7 +780,7 @@ function ReportedStanding({ landable }: { landable: boolean }) {
     <p className="muted small">
       {landable
         ? "The last status read reported no blockers for this version; Unbottle checks again when you land."
-        : "The last status read reported blockers for this version, listed above; Unbottle checks again when you land and refuses while any remain."}
+        : "The last status read reported blockers for this version; Unbottle checks again when you land and refuses while any remain."}
     </p>
   );
 }
@@ -994,7 +994,7 @@ function Actions({ r, ch, shownHead, diffShown, unseen, onDone, reload }: Action
             </div>
           )}
           <div className="row">
-            <button className="primary" autoFocus={!blind} disabled={land.isPending || (!!blind && !acknowledged)}>
+            <button autoFocus={!blind} disabled={land.isPending || (!!blind && !acknowledged)}>
               {land.isPending ? "Landing…" : `Land on ${ch.target}`}
             </button>
             <button type="button" className="link" onClick={() => setPanel("")}>

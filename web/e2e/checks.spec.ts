@@ -380,7 +380,7 @@ plain("change page and land dialog: a change waits for its required checks, and 
     await expect(page.getByRole("button", { name: "Land…" }), "the land action looks the same whatever was reported").not.toHaveClass(/primary/);
     await page.getByRole("button", { name: "Land…" }).click();
     const panel = page.getByRole("form", { name: "Land this change" });
-    await expect(panel).toContainText("The last status read reported blockers for this version, listed above; Unbottle checks again when you land and refuses while any remain.");
+    await expect(panel).toContainText("The last status read reported blockers for this version; Unbottle checks again when you land and refuses while any remain.");
     await expect(panel.getByRole("list", { name: "Required checks", exact: true }).getByRole("listitem")).toHaveText(["tests no result reported"]);
     await panel.getByRole("button", { name: "Land on main" }).click();
     await expect(panel.getByRole("alert")).toHaveText("Not landed. Its protection rule requires checks that haven't passed on this version (listed below). main was not changed.");
@@ -399,6 +399,7 @@ plain("change page and land dialog: a change waits for its required checks, and 
     await page.getByRole("button", { name: "Land…" }).click();
     await expect(panel).toContainText("The last status read reported no blockers for this version; Unbottle checks again when you land.");
     await expect(panel.getByRole("list", { name: "Required checks", exact: true })).toHaveCount(0);
+    await expect(panel.getByRole("button", { name: "Land on main" }), "the confirmation looks the same whatever was reported").not.toHaveClass(/primary/);
     const landing = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith(`/changes/${c.id}/land`));
     await panel.getByRole("button", { name: "Land on main" }).click();
     expect((await landing).postDataJSON(), "the land is bound to the version the page showed").toEqual({ expectedHead: c.head });
@@ -490,6 +491,7 @@ plain("a reviewed change: the land dialog names its required checks, and a pass 
     const prHead = ((await H.session("GET", `/api/prs/${review.pr}`)) as { headSha: string }).headSha;
     await expect(dialog).toContainText(`The status read for ${prHead.slice(0, 7)} reported no blockers; Unbottle checks again when you land.`);
     await expect(page.locator(".review-bar").getByRole("button", { name: "Land…" }), "Land stays neutral when nothing was reported blocking").not.toHaveClass(/merge-btn/);
+    await expect(land, "the enabled confirmation is not styled as a clearance").not.toHaveClass(/primary/);
 
     expect((await H.report({ commit: review.revision.id, name: "lint", status: "failed" })).status).toBe(201);
     await page.keyboard.press("Escape");
