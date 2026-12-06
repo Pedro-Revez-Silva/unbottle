@@ -104,7 +104,8 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .app-bar.compact .app-nav a { padding: 4px 10px; }
 .app-bar.compact .pr-title-row { flex: 1 1 auto; }
 .app-bar.compact > *, .app-bar.compact .pr-title-row > * { flex-shrink: 0; }
-.app-bar.compact .pr-title-row, .app-bar.compact .pr-title-row h1 { flex-shrink: 1; min-width: 0; }
+.app-bar.compact .pr-title-row, .app-bar.compact .pr-title-row h1, .app-bar.compact .crumbs { flex-shrink: 1; min-width: 0; }
+.pr-details-heading { display: none; }
 .pr-labels { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; max-height: 20px; overflow: hidden; container-type: inline-size; }
 .pr-labels .label-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 @container (max-width: 64px) {
@@ -589,7 +590,6 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   .form-grid { grid-template-columns: 1fr; gap: 6px; }
   .app-bar.compact { flex-wrap: wrap; height: auto; min-height: 40px; padding: 4px 12px; row-gap: 4px; }
   .app-bar.compact .pr-title-row { display: contents; }
-  .app-bar.compact .pr-title-row .pr-labels { order: 11; flex: 1 1 100%; max-height: 42px; }
   .app-bar.compact .account { position: static; }
   .app-bar.compact .account-menu { top: 100%; right: 8px; }
   /* The title gets its own line instead of shrinking to nothing beside the chips. */
@@ -626,8 +626,15 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   .app-bar.compact .nav-short { display: inline; }
   .pr-meta { position: relative; }
 }
+@media (max-width: 400px) {
+  .app-bar.compact .nav-repos { display: none; }
+}
+@media (max-width: 340px) {
+  .app-bar.compact { column-gap: 4px; padding-left: 8px; padding-right: 8px; }
+  .app-bar.compact .app-nav a:not(.button) { padding-left: 4px; padding-right: 4px; }
+}
 @media (max-width: 380px) {
-  .pr-title-row .pr-labels { display: none; }
+  .pr-title-row .label-chip { display: none; }
   .pr-title-row { column-gap: 6px; }
   /* Settings stays a tap away in the account menu. */
   .app-nav .nav-settings { display: none; }
@@ -637,7 +644,11 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
 .details-toggle { display: none; }
 @media (max-width: 860px), (max-height: 560px) {
   .details-toggle { display: inline-block; }
-  .pr-page:has(> .pr-header:not(.details-open)) .app-bar.compact .pr-labels { display: none; }
+  .app-bar.compact .pr-labels { display: none; }
+  .pr-header.details-open .pr-details-heading { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .pr-details-heading p { margin: 0; font-size: 16px; line-height: 1.4; font-weight: 600; max-height: max(4.2em, 25vh); overflow-y: auto; overflow-wrap: anywhere; }
+  .pr-details-heading .pr-labels { flex-wrap: nowrap; max-height: none; overflow-x: auto; scrollbar-width: thin; }
+  .pr-details-heading .label-chip { flex-shrink: 0; }
   .pr-header:not(.details-open) .pr-who,
   .pr-header:not(.details-open) .pr-meta > .muted,
   .pr-header:not(.details-open) .pr-actions > :not(.accent-btn),
@@ -649,6 +660,7 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   .review-bar { margin-top: 4px; row-gap: 6px; }
 }
 @media (max-height: 560px) {
+  .pr-details-heading .pr-labels { display: none; }
   .pr-header { padding-top: 6px; padding-bottom: 6px; gap: 4px; }
   .app-bar.compact { height: auto; min-height: 34px; }
 }
@@ -656,15 +668,13 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
 @media (max-height: 560px) and (min-width: 561px) {
   .app-bar.compact { flex-wrap: nowrap; }
   .app-bar.compact .pr-title-row { display: flex; }
-  .pr-page:has(> .pr-header.details-open) .app-bar.compact .pr-title-row { flex-wrap: wrap; row-gap: 4px; }
-  .pr-page:has(> .pr-header.details-open) .app-bar.compact .pr-title-row .pr-labels { order: 11; flex: 1 1 100%; max-height: 42px; }
   .pr-title-row { flex-wrap: nowrap; }
   .pr-title-row h1 { order: 0; flex: 1 1 auto; font-size: 15px; display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
   .review-bar { margin-top: 2px; }
 }
 /* Compact titles show at most two lines (one in landscape); Details shows the whole title. */
 @media (max-width: 860px), (max-height: 560px) {
-  .pr-page:has(> .pr-header.details-open) .pr-title-row h1 { display: block; -webkit-line-clamp: unset; white-space: normal; overflow: visible; }
+  .pr-page:has(> .pr-header.details-open) .app-bar.compact h1 { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
 
 /* GitHub sync: saved in Unbottle, copied to GitHub in the background. */

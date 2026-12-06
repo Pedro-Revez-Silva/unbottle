@@ -18,7 +18,7 @@ export function AppBar({ compact = false, context, children }: { compact?: boole
         <Link to="/" activeProps={{ className: "active" }} activeOptions={{ exact: true }}>
           Inbox
         </Link>
-        <Link to="/repos" activeProps={{ className: "active" }} activeOptions={{ includeSearch: false }} aria-label="Repositories">
+        <Link to="/repos" className="nav-repos" activeProps={{ className: "nav-repos active" }} activeOptions={{ includeSearch: false }} aria-label="Repositories">
           <span className="nav-long">Repositories</span>
           <span className="nav-short" aria-hidden>
             Repos

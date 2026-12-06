@@ -269,6 +269,13 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
       </RecoveryPage>
     );
   const p = pr.data;
+  const labels = p.meta.labels.length > 0 && (
+    <span className="pr-labels">
+      {p.meta.labels.map((l) => (
+        <LabelChip key={l.name} l={l} />
+      ))}
+    </span>
+  );
   const sinceRev = since ? p.revisions?.find((r) => r.headSha === since) : undefined;
   const canSinceLast = p.lastReviewed && p.lastReviewed !== p.headSha && !since;
 
@@ -382,13 +389,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             </nav>
             <span className={`state state-${p.draft && p.state === "open" ? "draft" : p.state}`}>{p.draft && p.state === "open" ? "draft" : p.state}</span>
             <h1 title={p.title}>{p.title}</h1>
-            {p.meta.labels.length > 0 && (
-              <span className="pr-labels">
-                {p.meta.labels.map((l) => (
-                  <LabelChip key={l.name} l={l} />
-                ))}
-              </span>
-            )}
+            {labels}
           </div>
         }
       >
@@ -400,6 +401,10 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
         </button>
       </AppBar>
       <div className={`pr-header ${details ? "details-open" : ""}`}>
+        <div className="pr-details-heading">
+          <p aria-hidden>{p.title}</p>
+          {labels}
+        </div>
         <div className="pr-meta">
           <span className="pr-who">
             <strong>@{p.author}</strong> wants to merge {p.change ? <ReviewedHead pr={p} change={p.change} /> : <code>{p.headRef.replace(/^refs\/pull\/(\d+)\/head$/, "PR #$1")}</code>} into <code>{p.baseRef}</code> in{" "}

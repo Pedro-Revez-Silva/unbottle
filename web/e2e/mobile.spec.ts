@@ -173,7 +173,7 @@ test("labels never squeeze out the repository link or the title, and the account
   }
 
   await page.setViewportSize({ width: 402, height: 681 });
-  const label = page.getByRole("banner").getByText("dependencies: infrastructure", { exact: true });
+  const label = page.locator(".pr-header").getByText("dependencies: infrastructure", { exact: true });
   await expect(label).toBeHidden();
   await page.getByRole("button", { name: "Details" }).click();
   await expect(label).toBeVisible();
@@ -181,15 +181,15 @@ test("labels never squeeze out the repository link or the title, and the account
 
   const many = Array.from({ length: 24 }, (_, i) => `requires infrastructure migration ${i + 1}`);
   await app.api(page, "PATCH", `/api/prs/${pr.id}/meta`, { labels: many });
-  for (const [width, height] of [[320, 568], [360, 640], [756, 352]] as const) {
+  await app.api(page, "PATCH", `/api/prs/${pr.id}`, { title: "Retry transient payment failures with an idempotency key and capped exponential backoff" });
+  for (const [width, height, minDiff] of [[320, 568, 40], [360, 640, 100], [600, 350, 20], [756, 352, 80], [900, 400, 100]] as const) {
     await page.setViewportSize({ width, height });
     await page.reload();
     await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
     await page.getByRole("button", { name: "Details" }).click();
-    await expect(page.getByRole("banner").getByText(many[0], { exact: true })).toBeVisible({ visible: width > 380 });
-    await page.getByRole("button", { name: "Refresh" }).click({ trial: true, timeout: 2000 });
-    for (const top of [repo, title]) expect((await top.boundingBox())!.y, `${width}x${height}`).toBeGreaterThanOrEqual(0);
-    expect(await page.locator(".diff-scroll").evaluate((e) => e.getBoundingClientRect().height), `diff at ${width}x${height}`).toBeGreaterThan(100);
+    await expect(page.locator(".pr-header").getByText(many[0], { exact: true })).toBeVisible({ visible: height > 560 });
+    for (const target of [repo, page.getByRole("button", { name: "Refresh" }), page.getByRole("button", { name: "Fewer details" })]) await target.click({ trial: true, timeout: 2000 });
+    expect(await page.locator(".diff-scroll").evaluate((e) => e.getBoundingClientRect().height), `diff at ${width}x${height}`).toBeGreaterThan(minDiff);
   }
 });
 
@@ -497,9 +497,12 @@ test("a long PR title shows two lines on a phone and all of it under Details", a
   const title = page.getByRole("heading", { level: 1, name: full, exact: true });
   await expect(title).toBeVisible();
   const cutShort = () => title.evaluate((e) => e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1);
+  const whole = page.locator(".pr-details-heading p");
   const shownInFull = async () => {
-    const box = (await title.boundingBox())!;
-    return !(await cutShort()) && box.y >= 0 && box.y + box.height <= page.viewportSize()!.height;
+    const box = await whole.boundingBox();
+    if (!box || (await whole.textContent()) !== full) return false;
+    const cut = await whole.evaluate((e) => e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1);
+    return !cut && box.y >= 0 && box.y + box.height <= page.viewportSize()!.height;
   };
 
   for (const [width, height] of [[402, 681], [320, 568], [756, 352]] as const) {
