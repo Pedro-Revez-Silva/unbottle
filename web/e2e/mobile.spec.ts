@@ -517,6 +517,12 @@ test("a long PR title shows two lines on a phone and all of it under Details", a
     return !cut && box.y >= 0 && box.y + box.height <= page.viewportSize()!.height;
   };
 
+  const repo = page.getByRole("navigation", { name: "Breadcrumbs" }).getByRole("link", { name: "project" });
+  for (const [width, height] of [[1440, 900], [861, 561], [600, 350]] as const) {
+    await page.setViewportSize({ width, height });
+    expect((await repo.boundingBox())!.width, `repository link at ${width}x${height}`).toBeGreaterThan(30);
+    await repo.click({ trial: true, timeout: 2000 });
+  }
   for (const [width, height] of [[402, 681], [320, 568], [756, 352]] as const) {
     await page.setViewportSize({ width, height });
     // This title is too long for the compact header, which shows only its start...
@@ -527,6 +533,7 @@ test("a long PR title shows two lines on a phone and all of it under Details", a
     await page.keyboard.press("Enter");
     await expect(page.getByRole("button", { name: "Fewer details" })).toHaveAttribute("aria-expanded", "true");
     await expect.poll(shownInFull, `whole title shown at ${width}x${height}`).toBe(true);
+    await repo.click({ trial: true, timeout: 2000 });
     await expectNoZoomOut(page, width);
     await shot(page, `long-title-details-${width}x${height}`);
     await page.getByRole("button", { name: "Fewer details" }).tap();
