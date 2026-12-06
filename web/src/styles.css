@@ -100,6 +100,12 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .app-nav a:hover { color: var(--fg); background: var(--bg3); text-decoration: none; }
 .app-nav a.active { color: var(--fg); background: var(--bg3); }
 .app-nav .nav-short { display: none; }
+.app-bar.compact { height: 40px; padding: 0 16px; }
+.app-bar.compact .app-nav a { padding: 4px 10px; }
+.app-bar.compact .pr-title-row { flex: 1 1 auto; }
+.app-bar.compact > *, .app-bar.compact .pr-title-row > * { flex-shrink: 0; }
+.app-bar.compact .pr-title-row, .app-bar.compact .pr-title-row h1, .app-bar.compact .crumbs { flex-shrink: 1; min-width: 0; }
+.recovery-page { padding: 0 16px; }
 /* Phones: Inbox, Repositories and Settings share the bar with New PR and the account menu,
    so the brand shows only its mark (its name stays for screen readers). */
 @media (max-width: 560px) {
@@ -162,8 +168,11 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .pr-header { padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--bg2); display: flex; flex-direction: column; gap: 6px; }
 .pr-title-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .pr-title-row h1 { font-size: 18px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pr-title-row .back { color: var(--muted); white-space: nowrap; font-size: 13px; }
-.pr-title-row .back:hover { color: var(--fg); }
+.crumbs ol { display: flex; align-items: center; gap: 6px; list-style: none; margin: 0; padding: 0; }
+.crumbs li { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.crumbs li::after { content: "/" / ""; color: var(--muted); }
+.crumbs a { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 24ch; }
+.crumbs a:hover, .crumbs a:focus-visible { color: var(--fg); }
 .pr-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
 .pr-meta code { overflow-wrap: anywhere; }
 .pr-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
@@ -572,6 +581,11 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   .diff-toggles { gap: 8px; }
   .thread, .composer, .annotations { margin-left: 12px; }
   .form-grid { grid-template-columns: 1fr; gap: 6px; }
+  .app-bar.compact { flex-wrap: wrap; height: auto; min-height: 40px; padding: 4px 12px; row-gap: 4px; }
+  .app-bar.compact .pr-title-row { display: contents; }
+  .app-bar.compact .nav-long { display: none; }
+  .app-bar.compact .brand-name { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .app-bar.compact .nav-short { display: inline; }
   /* The title gets its own line instead of shrinking to nothing beside the chips. */
   .pr-title-row { flex-wrap: wrap; row-gap: 4px; }
   .pr-title-row h1 { order: 10; flex-basis: 100%; font-size: 16px; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
@@ -584,6 +598,8 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   .pr-meta > .muted { display: none; }
   .diff-stats .lines { display: none; }
   .app-nav a:not(.button) { padding: 6px; }
+  .app-bar.compact { gap: 6px; }
+  .app-bar.compact .nav-settings, .app-bar.compact .brand { display: none; }
   /* Walkthrough, file count and Panel share the first toolbar row; the view toggles get the next. */
   .diff-toolbar .side-toggle { order: 2; }
   .diff-toggles { order: 3; flex-basis: 100%; }
@@ -624,16 +640,19 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
 }
 @media (max-height: 560px) {
   .pr-header { padding-top: 6px; padding-bottom: 6px; gap: 4px; }
+  .app-bar.compact { height: auto; min-height: 34px; }
 }
 /* Landscape: the title shares the first row instead of taking up to three lines. */
 @media (max-height: 560px) and (min-width: 561px) {
+  .app-bar.compact { flex-wrap: nowrap; }
+  .app-bar.compact .pr-title-row { display: flex; }
   .pr-title-row { flex-wrap: nowrap; }
   .pr-title-row h1 { order: 0; flex: 1 1 auto; font-size: 15px; display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
   .review-bar { margin-top: 2px; }
 }
 /* Compact titles show at most two lines (one in landscape); Details shows the whole title. */
 @media (max-width: 860px), (max-height: 560px) {
-  .pr-header.details-open .pr-title-row h1 { display: block; -webkit-line-clamp: unset; white-space: normal; overflow: visible; }
+  .pr-page:has(> .pr-header.details-open) .pr-title-row h1 { display: block; -webkit-line-clamp: unset; white-space: normal; overflow: visible; }
 }
 
 /* GitHub sync: saved in Unbottle, copied to GitHub in the background. */
@@ -677,7 +696,7 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
   button.small, .button.small, button.ghost { min-height: 32px; }
   select { min-height: 32px; }
   .hunk-row select { min-height: 0; height: 24px; }
-  .brand, .pr-title-row .back, .pr-meta > a, .home-side a, .account-menu a, .account-menu .link { min-height: 32px; display: inline-flex; align-items: center; }
+  .brand, .crumbs a, .pr-meta > a, .home-side a, .account-menu a, .account-menu .link { min-height: 32px; display: inline-flex; align-items: center; }
   .brand { min-width: 32px; justify-content: center; }
   .comment-head a, .check-row a { min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; }
   input:not([type="checkbox"]):not([type="radio"]):not([type="file"]) { min-height: 32px; }

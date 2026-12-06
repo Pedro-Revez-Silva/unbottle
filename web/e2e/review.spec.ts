@@ -55,7 +55,7 @@ test("edits walkthrough assignments and keeps viewed state after reload", async 
   const pr = await app.createPR(page);
   await page.goto(`${app.url}/prs/${pr.id}`);
   await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
-  await page.getByRole("navigation").getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("navigation", { name: "Walkthrough" }).getByRole("button", { name: "Edit", exact: true }).click();
   const editor = page.locator(".wt-editor");
   await editor.locator(".title-input").first().fill("Read the behavior first");
   await editor.getByRole("button", { name: "+ Section", exact: true }).click();
@@ -63,7 +63,7 @@ test("edits walkthrough assignments and keeps viewed state after reload", async 
   await page.getByTitle("Move this hunk to a section", { exact: true }).last().selectOption({ label: "Implementation details" });
   await editor.getByRole("button", { name: "Save walkthrough", exact: true }).click();
   await expect(editor).not.toBeVisible();
-  await expect(page.getByRole("navigation")).toContainText("Implementation details");
+  await expect(page.getByRole("navigation", { name: "Walkthrough" })).toContainText("Implementation details");
   const saved = await app.api(page, "GET", `/api/prs/${pr.id}/walkthrough`) as {
     sections: { title: string; hunks: { hunkId: string }[] }[];
   };
@@ -77,8 +77,8 @@ test("edits walkthrough assignments and keeps viewed state after reload", async 
     return wt.viewed.length;
   }).toBe(1);
   await page.reload();
-  await expect(page.getByRole("navigation")).toContainText("Read the behavior first");
-  await expect(page.getByRole("navigation")).toContainText("Implementation details");
+  await expect(page.getByRole("navigation", { name: "Walkthrough" })).toContainText("Read the behavior first");
+  await expect(page.getByRole("navigation", { name: "Walkthrough" })).toContainText("Implementation details");
   await expect(page.getByRole("checkbox", { name: "Viewed", exact: true }).first()).toBeChecked();
 });
 

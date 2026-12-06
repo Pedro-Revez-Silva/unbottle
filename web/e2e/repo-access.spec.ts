@@ -146,9 +146,14 @@ test("Unbottle repository permissions: grant, live revocation, last admin, hoste
     await expect(alice.getByRole("list", { name: "Grants" }).getByRole("listitem")).toHaveCount(1);
     await expect(carol.getByRole("heading", { name: "Pull request not found" })).toBeVisible();
     await shot(carol, "4-revoked-review-cleared");
+    const revoked = await carol.locator("main").innerText();
+    await carol.goto(`${url}/prs/${pr.id + 1000}`);
+    await expect(carol.getByRole("heading", { name: "Pull request not found" })).toBeVisible();
+    expect(await carol.locator("main").innerText(), "a review Carol lost access to reads exactly like one that never existed").toBe(revoked);
+    expect(revoked).not.toContain("project");
 
     // Carol creates a repository hosted by Unbottle and administers it.
-    await carol.goto(url);
+    await carol.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Inbox" }).click();
     await carol.getByLabel("New hosted repository name").fill("notes");
     await carol.getByRole("button", { name: "Create", exact: true }).click();
     await expect(carol.getByRole("heading", { name: "notes · access" })).toBeVisible();

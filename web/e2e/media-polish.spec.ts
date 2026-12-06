@@ -306,7 +306,7 @@ test("moves files between walkthrough sections by menu and by dragging", async (
   await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
 
   await c.step(page, "Edit the walkthrough and add a section");
-  await page.getByRole("navigation").getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("navigation", { name: "Walkthrough" }).getByRole("button", { name: "Edit", exact: true }).click();
   const editor = page.locator(".wt-editor");
   const sections = editor.locator(".wt-section:not(.unassigned)");
   const count = await sections.count();
@@ -352,7 +352,7 @@ test("moves files between walkthrough sections by menu and by dragging", async (
   const saved = (await app.api(page, "GET", `/api/prs/${pr.id}/walkthrough`)) as { sections: { title: string; hunks: { file: string }[] }[] };
   expect(saved.sections[0].title).toBe("Read the test first");
   expect(saved.sections[0].hunks.map((h) => h.file).sort()).toEqual(["greeting.go", "greeting_test.go"]);
-  await expect(page.getByRole("navigation")).toContainText("Read the test first");
+  await expect(page.getByRole("navigation", { name: "Walkthrough" })).toContainText("Read the test first");
   await c.hold(page);
 });
 

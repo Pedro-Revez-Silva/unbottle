@@ -1,5 +1,5 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { DefaultGlobalNotFound, Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DiffView } from "../components/DiffView";
@@ -26,6 +26,7 @@ import { useLineLoader } from "../lib/hunks";
 import { markdown } from "../lib/markdown";
 import { ago, short, useMediaQuery } from "../lib/util";
 import { LoadError, RepoShell } from "./Repo";
+import { PageNotFound } from "../components/NotFound";
 import "./changes.css";
 
 export type ChangesSearch = { target?: string; show?: Filter; q?: string; by?: "file"; path?: string };
@@ -49,7 +50,7 @@ function ChangesFrame({ name, children }: { name: string; children: (r: RepoInfo
         <span className="spinner" aria-label="Loading" />
       </div>
     );
-  if (!cap.data?.enabled) return <DefaultGlobalNotFound />;
+  if (!cap.data?.enabled) return <PageNotFound />;
   return (
     <RepoShell name={name} tab="changes">
       {(r) => <Eligible r={r}>{children}</Eligible>}

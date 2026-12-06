@@ -371,11 +371,11 @@ test("only the lower-case /public/ addresses are public pages; other cases behav
         if (path === "/api/me" || path === "/api/events") sessionRequests.push(path);
       });
       await page.goto(`${S.url}/no/such/page`);
-      await expect(page.getByText(/Sign in to Unbottle|Not Found/).first()).toBeVisible();
+      await expect(page.getByText(/Sign in to Unbottle|Page not found/).first()).toBeVisible();
       const unknown = await page.locator("#root").innerText();
       for (const path of [`/Public/repos/${w.id}`, `/PUBLIC/repos/${w.id}/history`, `/pubLic/repos/${w.id}`]) {
         await page.goto(`${S.url}${path}`);
-        await expect(page.getByText(/Sign in to Unbottle|Not Found/).first()).toBeVisible();
+        await expect(page.getByText(/Sign in to Unbottle|Page not found/).first()).toBeVisible();
         await expect(page.getByRole("note").filter({ hasText: "This is the public view" })).toHaveCount(0);
         expect(await page.locator("#root").innerText(), `${path} renders as an unknown member address`).toBe(unknown);
       }

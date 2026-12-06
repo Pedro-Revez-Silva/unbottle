@@ -5,10 +5,9 @@ import { api, displayName, type Me } from "../lib/api";
 import { announce } from "../lib/identity";
 import { ago, useStoredFlag } from "../lib/util";
 
-// Top bar for the inbox, new-PR and settings pages. The PR page has its own denser header.
-export function AppBar() {
+export function AppBar({ compact = false, context, children }: { compact?: boolean; context?: ReactNode; children?: ReactNode }) {
   return (
-    <header className="app-bar">
+    <header className={compact ? "app-bar compact" : "app-bar"}>
       <Link to="/" className="brand">
         <span className="brand-mark" aria-hidden>
           U
@@ -29,10 +28,14 @@ export function AppBar() {
           Settings
         </Link>
       </nav>
+      {context}
       <span className="spacer" />
-      <Link to="/new" className="button primary">
-        New PR
-      </Link>
+      {children}
+      {!compact && (
+        <Link to="/new" className="button primary">
+          New PR
+        </Link>
+      )}
       <AccountMenu />
     </header>
   );

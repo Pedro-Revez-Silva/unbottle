@@ -188,7 +188,59 @@ test("an unknown PR shows a way back instead of a bare error", async ({ app, pag
   await app.signIn(page);
   await page.goto(`${app.url}/prs/999`);
   await expect(page.getByRole("heading", { name: "Pull request not found" })).toBeVisible();
-  await page.getByRole("link", { name: "Back to inbox" }).click();
+  await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Repositories" })).toBeVisible();
+  await page.getByRole("link", { name: "Go to the Inbox" }).click();
+  await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
+});
+
+test("an unknown address shows the app's navigation and ways back, by mouse and by keyboard", async ({ app, page }) => {
+  await app.signIn(page);
+  await page.goto(`${app.url}/no/such/page`);
+  await expect(page.getByRole("heading", { name: "Page not found", level: 1 })).toBeVisible();
+  const nav = page.getByRole("navigation", { name: "Main" });
+  for (const name of ["Inbox", "Repositories", "Settings"]) await expect(nav.getByRole("link", { name })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Account/ })).toBeVisible();
+  await expect(page).toHaveTitle("Page not found · Unbottle");
+  await page.getByRole("link", { name: "Browse repositories" }).click();
+  await expect(page.getByRole("heading", { name: "Repositories", level: 1 })).toBeVisible();
+  await expect(page).toHaveTitle("Unbottle");
+
+  await page.goto(`${app.url}/prs/999/files`);
+  await expect(page.getByRole("heading", { name: "Page not found", level: 1 })).toBeVisible();
+  const inbox = page.getByRole("link", { name: "Go to the Inbox" });
+  for (let i = 0; i < 20 && !(await inbox.evaluate((e) => e === document.activeElement)); i += 1) await page.keyboard.press("Tab");
+  await expect(inbox).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
+});
+
+test("the review page keeps the app's navigation and leads back to its repository and the Inbox", async ({ app, page }) => {
+  await app.signIn(page);
+  const pr = await app.createPR(page);
+  await page.goto(app.url);
+  await page.getByRole("link").filter({ hasText: pr.title }).first().click();
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  const nav = page.getByRole("navigation", { name: "Main" });
+  for (const name of ["Inbox", "Repositories", "Settings"]) await expect(nav.getByRole("link", { name })).toBeVisible();
+  await expect(page.getByRole("link", { name: "New PR" })).toHaveCount(0);
+  for (const name of ["Refresh", "Mark reviewed", "Keyboard shortcuts"]) await expect(page.getByRole("button", { name })).toBeVisible();
+  const repo = page.getByRole("navigation", { name: "Breadcrumbs" }).getByRole("link", { name: "project" });
+  await expect(repo).toBeVisible();
+
+  await repo.click();
+  await expect(page.getByRole("heading", { name: "project", level: 1 })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Repository" }).getByRole("link", { name: "Code" })).toHaveAttribute("aria-current", "page");
+  await page.goBack();
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+
+  await nav.getByRole("link", { name: "Settings" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(repo).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "project", level: 1 })).toBeVisible();
+  await page.goBack();
+  await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
+  await nav.getByRole("link", { name: "Inbox" }).click();
   await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
 });
 

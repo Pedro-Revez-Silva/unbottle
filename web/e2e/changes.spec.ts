@@ -573,12 +573,12 @@ test("with changes off there is no Changes entry and its pages are the same not-
     const nav = alice.getByRole("navigation", { name: "Repository" });
     await expect(nav.getByRole("link", { name: "Branches" })).toBeVisible();
     await expect(nav.getByRole("link", { name: "Changes" })).toHaveCount(0);
-    await alice.goto(`${S.url}/no/such/page`);
+    await alice.goto(`${S.url}/repos/atlas/no/such/page`);
+    await expect(alice.getByRole("heading", { name: "Page not found" })).toBeVisible();
     const unknown = await alice.locator(".signed-in").innerHTML();
-    expect(unknown).toContain("Not Found");
     for (const path of ["/repos/atlas/changes", "/repos/atlas/changes/ch_whatever"]) {
       await alice.goto(`${S.url}${path}`);
-      await expect(alice.getByText("Not Found", { exact: true })).toBeVisible();
+      await expect(alice.getByRole("heading", { name: "Page not found" })).toBeVisible();
       expect(await alice.locator(".signed-in").innerHTML()).toBe(unknown);
     }
     expect(S.errors).toEqual([]);

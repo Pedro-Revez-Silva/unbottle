@@ -6,7 +6,8 @@ import { useHunkLines } from "../lib/hunks";
 import type { ContentProblem } from "../lib/revisionBinding";
 import { ago, short, useKey, useMediaQuery, useStoredFlag } from "../lib/util";
 import { markdown } from "../lib/markdown";
-import { AccountMenu } from "../components/AppBar";
+import { AppBar } from "../components/AppBar";
+import { RecoveryPage } from "../components/NotFound";
 import { CommentView, DiffView, type DiffViewHandle, type Focus } from "../components/DiffView";
 import { earlierNote, whereabouts, type Whereabouts } from "../lib/placement";
 import { MediaPanel } from "../components/MediaPanel";
@@ -258,22 +259,14 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   );
 
   if (pr.isPending) return <PRSkeleton />;
+  if (pr.error instanceof ApiError && pr.error.status === 404) return <RecoveryPage title="Pull request not found" />;
   if (pr.error)
     return (
-      <div className="state-card" role="alert">
-        <h1>{pr.error instanceof ApiError && pr.error.status === 404 ? "Pull request not found" : "Couldn't load this pull request"}</h1>
-        <p className="error">{pr.error.message}</p>
-        <div className="row">
-          {!(pr.error instanceof ApiError && pr.error.status === 404) && (
-            <button onClick={() => pr.refetch()} disabled={pr.isFetching}>
-              {pr.isFetching ? "Retrying…" : "Try again"}
-            </button>
-          )}
-          <Link to="/" className="button">
-            Back to inbox
-          </Link>
-        </div>
-      </div>
+      <RecoveryPage title="Couldn't load this pull request" detail={<span className="error">{pr.error.message}</span>}>
+        <button onClick={() => pr.refetch()} disabled={pr.isFetching}>
+          {pr.isFetching ? "Retrying…" : "Try again"}
+        </button>
+      </RecoveryPage>
     );
   const p = pr.data;
   const sinceRev = since ? p.revisions?.find((r) => r.headSha === since) : undefined;
@@ -374,26 +367,35 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
     <BatchBar />
     {help && <ShortcutsDialog onClose={() => setHelp(false)} />}
     <div className="pr-page">
+      <AppBar
+        compact
+        context={
+          <div className="pr-title-row">
+            <nav className="crumbs" aria-label="Breadcrumbs">
+              <ol>
+                <li>
+                  <Link to="/repos/$name" params={{ name: p.repo }} title={`Repository ${p.repo}`}>
+                    {p.repo}
+                  </Link>
+                </li>
+              </ol>
+            </nav>
+            <span className={`state state-${p.draft && p.state === "open" ? "draft" : p.state}`}>{p.draft && p.state === "open" ? "draft" : p.state}</span>
+            <h1 title={p.title}>{p.title}</h1>
+            {p.meta.labels.map((l) => (
+              <LabelChip key={l.name} l={l} />
+            ))}
+          </div>
+        }
+      >
+        <button className="link small details-toggle" aria-expanded={details} onClick={() => setDetails(!details)} title="Full title, branches, compare and refresh">
+          {details ? "Fewer details" : "Details"}
+        </button>
+        <button className="ghost small" onClick={() => setHelp(true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
+          ?
+        </button>
+      </AppBar>
       <header className={`pr-header ${details ? "details-open" : ""}`}>
-        <div className="pr-title-row">
-          <Link to="/" className="back" title="Back to inbox">
-            ← Inbox
-          </Link>
-          <span className={`state state-${p.draft && p.state === "open" ? "draft" : p.state}`}>{p.draft && p.state === "open" ? "draft" : p.state}</span>
-          <h1 title={p.title}>{p.title}</h1>
-          {p.meta.labels.map((l) => (
-            <LabelChip key={l.name} l={l} />
-          ))}
-          <span className="spacer" />
-          {/* Compact headers only (styles.css): the full title, branches and range actions. */}
-          <button className="link small details-toggle" aria-expanded={details} onClick={() => setDetails(!details)} title="Full title, branches, compare and refresh">
-            {details ? "Fewer details" : "Details"}
-          </button>
-          <button className="ghost small" onClick={() => setHelp(true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
-            ?
-          </button>
-          <AccountMenu />
-        </div>
         <div className="pr-meta">
           <span className="pr-who">
             <strong>@{p.author}</strong> wants to merge {p.change ? <ReviewedHead pr={p} change={p.change} /> : <code>{p.headRef.replace(/^refs\/pull\/(\d+)\/head$/, "PR #$1")}</code>} into <code>{p.baseRef}</code> in{" "}
@@ -1000,6 +1002,7 @@ function BatchBar() {
 function PRSkeleton() {
   return (
     <div className="pr-page" aria-busy="true" aria-label="Loading pull request">
+      <AppBar compact />
       <header className="pr-header pr-skeleton">
         <span className="skeleton" style={{ width: "40%", height: 20 }} />
         <span className="skeleton" style={{ width: "60%" }} />

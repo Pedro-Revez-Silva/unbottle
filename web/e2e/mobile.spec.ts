@@ -135,6 +135,15 @@ test("phone and landscape PR headers leave the diff most of the screen, with det
   await page.setViewportSize({ width: 320, height: 568 });
   await expectOnScreen(page.getByRole("button", { name: /^Account/ }), 320);
   await expectOnScreen(page.getByRole("button", { name: /^Panel/ }), 320);
+  const inbox = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Inbox" });
+  const repo = page.getByRole("navigation", { name: "Breadcrumbs" }).getByRole("link", { name: "project" });
+  await expectOnScreen(inbox, 320);
+  await expectOnScreen(repo, 320);
+  await expectNoZoomOut(page, 320);
+  await repo.tap();
+  await expect(page.getByRole("heading", { name: "project", level: 1 })).toBeVisible();
+  await page.goBack();
+  await expect(page.locator(".diff-pane")).toContainText("func Charge");
   await page.goto(app.url);
   await expectOnScreen(page.getByRole("button", { name: /^Account/ }), 320);
   await expect(page.getByRole("link", { name: "Unbottle" })).toBeVisible();
@@ -225,7 +234,7 @@ test("unsent comments stay with their own PR and end with cancel, send or lost a
   const box = page.locator(".diff-scroll .composer").getByRole("textbox", { name: "Comment" });
   // In-app navigation, so nothing is reloaded between the two PRs.
   const visit = async (title: string) => {
-    await page.getByRole("link", { name: "← Inbox" }).click();
+    await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Inbox" }).click();
     await page.getByRole("link").filter({ hasText: title }).click();
     await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
   };

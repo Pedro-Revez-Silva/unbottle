@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Outlet, RouterProvider, createRootRoute, createRoute, createRouter, lazyRouteComponent, useRouterState, DefaultGlobalNotFound } from "@tanstack/react-router";
+import { Outlet, RouterProvider, createRootRoute, createRoute, createRouter, lazyRouteComponent, useRouterState } from "@tanstack/react-router";
 import { StrictMode, Suspense, lazy, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { announce, identityKey, watchIdentity } from "./lib/identity";
 import { ApiError, api, type AuthMode, type Me } from "./lib/api";
 import { IdentityBanner } from "./components/AppBar";
+import { PageNotFound, RecoveryPage } from "./components/NotFound";
 import { createRoot } from "react-dom/client";
 import { useLiveUpdates } from "./lib/util";
 import { HomePage, NewPRPage } from "./routes/HomePage";
@@ -129,7 +130,7 @@ function Shell() {
 }
 
 function NotFound() {
-  if (!useInPublicView()) return <DefaultGlobalNotFound />;
+  if (!useInPublicView()) return <PageNotFound />;
   return (
     <Suspense fallback={<PageFallback />}>
       <PublicMissing />
@@ -172,13 +173,11 @@ const prRoute = createRoute({
     }, [mod]);
     if (failed)
       return (
-        <div className="state-card" role="alert">
-          <h1>Couldn't load the review page</h1>
-          <p className="muted">The download was interrupted, possibly by a network problem or a new Unbottle release. Reloading fetches it again.</p>
+        <RecoveryPage title="Couldn't load the review page" detail="The download was interrupted, possibly by a network problem or a new Unbottle release. Reloading fetches it again.">
           <button className="primary" onClick={() => location.reload()}>
             Reload page
           </button>
-        </div>
+        </RecoveryPage>
       );
     if (!mod) return <PageFallback />;
     return <mod.PRPage key={id} id={Number(id)} since={since} />;
