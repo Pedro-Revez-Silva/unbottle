@@ -93,13 +93,12 @@ where its target can be established:
   offers to open the file instead when it is in the changes shown. In the media panel,
   **Follow along in code** works as before.
 
-Where a step's target isn't in the changes shown, for example in a range with no changes or
-while the walkthrough can't be read, the step says so and offers no button.
+Where a step's file isn't in the changes shown, for example in a range with no changes or
+while the walkthrough can't be read, a whole-file step says so, and neither it nor a line step
+offers a button.
 
-So that a placed item is drawn once, the media panel doesn't open by itself on something the
-Overview shows: when nothing is chosen and the first item is placed, the panel says it is
-shown in the Overview, with **Show it here** to open it in the panel. An item chosen in the
-panel, or being edited, stays open there.
+The media panel is unchanged: as with a placed comparison, it still opens on its first item,
+so a placed diagram that is the first item is also shown there, with its own player.
 
 The media list and the placement request are unchanged apart from accepting diagrams.
 

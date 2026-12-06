@@ -105,6 +105,7 @@ describe("placed diagrams", () => {
     expect(stepLink(diagram(), 9, shown)).toEqual({ kind: "none" });
     const unlisted = { ...shown, sections: [{ ...shown.sections[0], hunks: [] }] };
     expect(stepLink(diagram(), 2, unlisted)).toEqual({ kind: "unavailable", reason: "a.go isn't in the changes shown." });
+    expect(stepLink(diagram(), 2, { ...shown, files: [] })).toEqual({ kind: "unavailable", reason: "a.go isn't in the changes shown." });
     expect(stepLink(diagram(), 0, unlisted)).toEqual({
       kind: "unavailable",
       reason: "Line 3 isn't linked here: Unbottle doesn't record which version of a.go it was written against.",

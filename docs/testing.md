@@ -825,9 +825,7 @@ reason and its file offered, a whole-file step and one outside the changes by ke
 reader stepping through it without removal or placement, the inline warning after a push
 changes a file a step names, the player moving to the last step when the diagram loses steps,
 the phone fold loading no diagram code until opened, stepping by touch and keyboard, and
-removal keeping the comparison. A diagram that is the only media is drawn once, with the
-media panel saying it is in the Overview until asked to show it, and on a phone loads no
-diagram code while folded, and placing the diagram a writer is editing keeps their editor and
+removal keeping the comparison; placing the diagram a writer is editing keeps their editor and
 unsaved draft. `reading.spec.ts` checks where a placed diagram's file link and a line step's
 file lead in a two-section PR, that a section step offers no jump, that stepping leaves the
 diff where it is, and that in a range with no changes the steps offer no button and say why.
