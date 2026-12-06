@@ -85,9 +85,10 @@ In the Overview, stepping never moves the diff by itself, and a step's link is o
 where its target can be established:
 
 - A link to a whole file opens that file, if it is in the changes shown.
-- A link to a walkthrough section is not offered as a jump. A section that is removed can be
-  replaced by a new one that reuses its link, so the Overview can't confirm the section is
-  the one the step was written for; the step says so.
+- A link to a walkthrough section is not offered as a jump. A step written before Unbottle
+  stopped reusing removed sections' ids can name a newer section, and the section may have
+  been rewritten since, so the Overview can't confirm the section is the one the step was
+  written for; the step says so.
 - A link to a line is not offered as a jump. Unbottle doesn't record which version of the
   code, or which side of a diff, a step's line was written against, so the step says so and
   offers to open the file instead when it is in the changes shown. In the media panel,
