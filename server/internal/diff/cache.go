@@ -3,6 +3,7 @@ package diff
 import (
 	"container/list"
 	"context"
+	"fmt"
 	"sync"
 )
 
@@ -67,9 +68,25 @@ func (c *Cache) Get(ctx context.Context, from, to string, compute func(context.C
 	c.mu.Unlock()
 
 	// Detach from the request context so one cancelled client doesn't fail others waiting on it.
+	// Always release inflight waiters even if compute panics.
+	done := false
+	defer func() {
+		if !done {
+			if rec := recover(); rec != nil {
+				cl.err = fmt.Errorf("diff compute panicked: %v", rec)
+				c.mu.Lock()
+				delete(c.inflight, key)
+				c.mu.Unlock()
+				close(cl.done)
+				panic(rec)
+			}
+			c.mu.Lock()
+			delete(c.inflight, key)
+			c.mu.Unlock()
+			close(cl.done)
+		}
+	}()
 	cl.d, cl.err = compute(context.WithoutCancel(ctx))
-	close(cl.done)
-
 	c.mu.Lock()
 	delete(c.inflight, key)
 	if cl.err == nil {
@@ -90,5 +107,7 @@ func (c *Cache) Get(ctx context.Context, from, to string, compute func(context.C
 		}
 	}
 	c.mu.Unlock()
+	done = true
+	close(cl.done)
 	return cl.d, cl.err
 }

@@ -24,6 +24,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"net"
 	"net/http"
@@ -140,8 +141,9 @@ type Service struct {
 	mu            sync.Mutex
 	clients       map[int64]cachedClient
 	refreshing    map[int64]*sync.Mutex
+	bgRefreshing  map[int64]bool
 	refreshFailed map[int64]time.Time
-	locks         map[string]*sync.Mutex
+	lockStripes   [256]sync.Mutex
 	useMu         sync.Mutex
 	useClaimed    map[string]time.Time
 	usePruned     time.Time
@@ -279,20 +281,12 @@ func parseTS(s string) time.Time {
 
 func ms(t time.Time) int64 { return t.UnixMilli() }
 
-// lock returns a named mutex (per session or per user and tenant) so concurrent requests
-// share one upstream re-verification.
+// lock returns a striped mutex for name (per session or per user and tenant) so concurrent
+// requests share one upstream re-verification without growing a map over server uptime.
 func (s *Service) lock(name string) *sync.Mutex {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.locks == nil {
-		s.locks = map[string]*sync.Mutex{}
-	}
-	m, ok := s.locks[name]
-	if !ok {
-		m = &sync.Mutex{}
-		s.locks[name] = m
-	}
-	return m
+	h := fnv.New32a()
+	h.Write([]byte(name))
+	return &s.lockStripes[h.Sum32()%uint32(len(s.lockStripes))]
 }
 
 func (s *Service) audit(ctx context.Context, e audit.Entry) { audit.Record(ctx, s.DB, e) }
@@ -736,7 +730,7 @@ func (s *Service) githubClient(ctx context.Context, uid int64, login string) (*g
 	switch {
 	case expiry.IsZero() || time.Until(expiry) > refreshWindow:
 	case time.Now().Before(expiry):
-		go s.refreshInBackground(uid)
+		s.startBackgroundRefresh(uid)
 	case s.recentlyFailed(uid):
 		stale = true
 	default:
@@ -787,6 +781,27 @@ var ErrNoCredentials = errors.New("no usable GitHub credentials; link your GitHu
 var ErrIdentityChanged = errors.New("the linked GitHub account changed since this was saved")
 
 func (s *Service) userLock(uid int64) *sync.Mutex { return s.lock(fmt.Sprintf("gh:%d", uid)) }
+
+func (s *Service) startBackgroundRefresh(uid int64) {
+	s.mu.Lock()
+	if s.bgRefreshing == nil {
+		s.bgRefreshing = map[int64]bool{}
+	}
+	if s.bgRefreshing[uid] {
+		s.mu.Unlock()
+		return
+	}
+	s.bgRefreshing[uid] = true
+	s.mu.Unlock()
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			delete(s.bgRefreshing, uid)
+			s.mu.Unlock()
+		}()
+		s.refreshInBackground(uid)
+	}()
+}
 
 func (s *Service) refreshInBackground(uid int64) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

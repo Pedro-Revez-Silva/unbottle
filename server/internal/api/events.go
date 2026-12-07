@@ -69,8 +69,14 @@ func (h *Hub) PublishTo(user string, e Event) {
 
 func (h *Hub) send(e Event, user string) {
 	b, _ := json.Marshal(e)
+	type target struct {
+		ch chan []byte
+		sb *sub
+	}
+	// Snapshot candidate subscribers under the lock, then run DB visibility checks outside
+	// h.mu so broadcasts never block SSE connects, disconnects, or other publishes.
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	targets := make([]target, 0, len(h.subs))
 	for ch, sb := range h.subs {
 		if user != "" && sb.user != user {
 			continue
@@ -82,14 +88,19 @@ func (h *Hub) send(e Event, user string) {
 			// An event that names neither a PR nor a tenant could leak across tenants.
 			continue
 		}
-		if e.PR != 0 && sb.see != nil && !sb.see(e.PR) {
+		targets = append(targets, target{ch: ch, sb: sb})
+	}
+	h.mu.Unlock()
+
+	for _, t := range targets {
+		if e.PR != 0 && t.sb.see != nil && !t.sb.see(e.PR) {
 			continue
 		}
-		if e.Repo != 0 && (sb.seeRepo == nil || !sb.seeRepo(e.Repo)) {
+		if e.Repo != 0 && (t.sb.seeRepo == nil || !t.sb.seeRepo(e.Repo)) {
 			continue
 		}
 		select {
-		case ch <- b:
+		case t.ch <- b:
 		default: // slow client; it will catch up on the next refetch
 		}
 	}

@@ -673,4 +673,9 @@ func (s *Service) ReconcileOnce(ctx context.Context) {
 	}
 	s.DB.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ?`, ts(now))
 	s.DB.ExecContext(ctx, `DELETE FROM oauth_states WHERE created_at < ?`, ts(now.Add(-stateTTL)))
+	cutoff30d := ts(now.Add(-30 * 24 * time.Hour))
+	s.DB.ExecContext(ctx, `DELETE FROM webhook_deliveries WHERE received_at < ?`, cutoff30d)
+	s.DB.ExecContext(ctx, `DELETE FROM workos_events WHERE received_at < ?`, cutoff30d)
+	s.DB.ExecContext(ctx, `DELETE FROM change_idempotency WHERE created_at < ?`, cutoff30d)
+	s.DB.ExecContext(ctx, `DELETE FROM lab_idempotency WHERE created_at < ?`, cutoff30d)
 }

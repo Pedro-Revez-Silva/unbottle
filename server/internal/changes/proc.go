@@ -88,11 +88,31 @@ func (p *proc) fail(err error) error {
 }
 
 func (p *proc) guard(ctx context.Context, fn func() error) error {
-	timer := time.AfterFunc(processTimeout, func() { p.cmd.Process.Kill() })
+	var mu sync.Mutex
+	done := false
+	killed := false
+	kill := func() {
+		mu.Lock()
+		if !done && !killed {
+			killed = true
+			if p.cmd.Process != nil {
+				p.cmd.Process.Kill()
+			}
+		}
+		mu.Unlock()
+	}
+	timer := time.AfterFunc(processTimeout, kill)
 	defer timer.Stop()
-	stop := context.AfterFunc(ctx, func() { p.cmd.Process.Kill() })
+	stop := context.AfterFunc(ctx, kill)
 	defer stop()
 	err := fn()
+	mu.Lock()
+	done = true
+	wasKilled := killed
+	mu.Unlock()
+	if wasKilled {
+		p.broken = true
+	}
 	if ctx.Err() != nil {
 		p.broken = true
 		return ctx.Err()

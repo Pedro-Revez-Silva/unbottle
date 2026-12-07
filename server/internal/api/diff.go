@@ -28,6 +28,8 @@ func (s *Server) diffFor(ctx context.Context, repo Repo, from, to string) (*diff
 	// Keyed by the repository's immutable ID (which belongs to one tenant), never its
 	// name: names are only unique within a tenant.
 	return s.Cache.Get(ctx, repoCacheKey(repo)+":"+from, to, func(ctx context.Context) (*diff.Diff, error) {
+		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
 		// Caller-supplied revisions must exist in this repository's own mirror.
 		for _, sha := range []string{from, to} {
 			if !m.HasCommit(ctx, sha) {
@@ -522,10 +524,20 @@ func (s *Server) pullViewedLater(ctx context.Context, p PR, repo Repo, d *diff.D
 	}
 	uid := id.User.ID
 	k := viewedEntity(p.ID, uid)
-	if last, ok := s.viewedPulls.Load(k); ok && time.Since(last.(time.Time)) < time.Minute {
+	now := time.Now()
+	if last, ok := s.viewedPulls.Load(k); ok && now.Sub(last.(time.Time)) < time.Minute {
 		return
 	}
-	s.viewedPulls.Store(k, time.Now())
+	s.viewedPulls.Store(k, now)
+	// Periodically prune stale entries so viewedPulls stays bounded over long uptimes.
+	n := 0
+	s.viewedPulls.Range(func(key, val any) bool {
+		n++
+		if ts, ok := val.(time.Time); ok && now.Sub(ts) > 10*time.Minute {
+			s.viewedPulls.Delete(key)
+		}
+		return n < 1024
+	})
 	client := id.GH
 	key := userKeyOf(id.User.ID)
 	go func() {

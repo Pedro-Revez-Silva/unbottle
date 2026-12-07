@@ -321,8 +321,16 @@ func (c *checksCache) get(key string, ttl time.Duration, fetch func() ([]gh.Chec
 		return e.checks, e.err
 	}
 	cs, err := fetch()
+	now := time.Now()
 	c.mu.Lock()
-	c.m[key] = checksEntry{time.Now(), cs, err}
+	if len(c.m) >= 512 {
+		for k, v := range c.m {
+			if now.Sub(v.at) > 5*time.Minute {
+				delete(c.m, k)
+			}
+		}
+	}
+	c.m[key] = checksEntry{now, cs, err}
 	c.mu.Unlock()
 	return cs, err
 }
@@ -541,7 +549,9 @@ func (s *Server) mergePR(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	go func() {
-		if err := s.fetch(context.Background(), repo); err != nil {
+		fctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := s.fetch(fctx, repo); err != nil {
 			slog.Warn("fetch after merge", "err", err)
 		}
 	}()

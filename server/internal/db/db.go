@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -66,6 +67,9 @@ var migration26 string
 
 //go:embed migrations/027_section_placements.sql
 var migration27 string
+
+//go:embed migrations/028_production_indexes.sql
+var migration28 string
 
 // migrations run in order after the baseline schema; user_version records how many
 // have been applied. Append only, never edit an applied entry.
@@ -272,19 +276,26 @@ var migrations = []string{
 	migration25,
 	migration26,
 	migration27,
+	migration28,
+}
+
+func sqliteURIPath(path string) string {
+	return strings.NewReplacer("?", "%3F", "#", "%23").Replace(path)
 }
 
 func Open(path string) (*sql.DB, error) {
 	// Transactions take the write lock when they begin (_txlock=immediate): a transaction
 	// that reads and then writes can't fail mid-way because another writer (e.g. a sync
 	// worker) committed in between; it waits its turn under busy_timeout instead.
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_txlock=immediate", path)
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_txlock=immediate", sqliteURIPath(path))
 	d, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	// WAL lets readers proceed during a write; busy_timeout serialises concurrent writers.
+	// Keep all 8 connections warm in the pool so concurrent queries don't reopen and re-run PRAGMAs.
 	d.SetMaxOpenConns(8)
+	d.SetMaxIdleConns(8)
 	if err := migrate(d); err != nil {
 		d.Close()
 		return nil, err
@@ -293,7 +304,7 @@ func Open(path string) (*sql.DB, error) {
 }
 
 func OpenReadOnly(path string, conns int) (*sql.DB, error) {
-	dsn := fmt.Sprintf("file:%s?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(250)", path)
+	dsn := fmt.Sprintf("file:%s?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(250)", sqliteURIPath(path))
 	d, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

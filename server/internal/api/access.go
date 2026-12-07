@@ -75,7 +75,11 @@ func (c *permCache) get(k permKey) (permEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.m[k]
-	if !ok || time.Since(e.at) > permTTL {
+	if !ok {
+		return permEntry{}, false
+	}
+	if time.Since(e.at) > permTTL {
+		delete(c.m, k)
 		return permEntry{}, false
 	}
 	return e, true
@@ -86,6 +90,14 @@ func (c *permCache) put(k permKey, e permEntry) {
 	defer c.mu.Unlock()
 	if c.m == nil {
 		c.m = map[permKey]permEntry{}
+	}
+	if len(c.m) >= 1024 {
+		now := time.Now()
+		for ck, cv := range c.m {
+			if now.Sub(cv.at) > permTTL {
+				delete(c.m, ck)
+			}
+		}
 	}
 	c.m[k] = e
 }

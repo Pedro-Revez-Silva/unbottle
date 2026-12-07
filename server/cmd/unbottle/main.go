@@ -122,6 +122,12 @@ func run() error {
 			return err
 		}
 	}
+	// Sweep orphaned bundle upload temp files left by an earlier crash.
+	if staleBundles, _ := filepath.Glob(filepath.Join(dataDir, "mirrors", "incoming", "bundle-*")); len(staleBundles) > 0 {
+		for _, f := range staleBundles {
+			os.Remove(f)
+		}
+	}
 	database, err := db.Open(filepath.Join(dataDir, "unbottle.db"))
 	if err != nil {
 		return err
