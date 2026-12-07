@@ -18,7 +18,7 @@ type AccessibleRepository struct {
 
 func (c *Client) AccessibleRepositories(ctx context.Context, page int) ([]AccessibleRepository, int, error) {
 	repos, resp, err := c.c.Repositories.ListByAuthenticatedUser(ctx, &github.RepositoryListByAuthenticatedUserOptions{
-		Sort: "full_name", Direction: "asc", ListOptions: github.ListOptions{Page: page, PerPage: 50},
+		Sort: "pushed", Direction: "desc", ListOptions: github.ListOptions{Page: page, PerPage: 100},
 	})
 	if err != nil {
 		return nil, 0, err
@@ -41,4 +41,29 @@ func (c *Client) AccessibleRepositories(ctx context.Context, page int) ([]Access
 		out = append(out, AccessibleRepository{ID: r.GetID(), FullName: r.GetFullName(), Private: r.GetPrivate(), Permission: p})
 	}
 	return out, resp.NextPage, nil
+}
+
+func (c *Client) AllAccessibleRepositories(ctx context.Context, maxPages int) ([]AccessibleRepository, bool, error) {
+	if maxPages <= 0 {
+		maxPages = 1
+	}
+	var all []AccessibleRepository
+	seen := make(map[int64]bool)
+	for page := 1; page <= maxPages; page++ {
+		repos, next, err := c.AccessibleRepositories(ctx, page)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, r := range repos {
+			if seen[r.ID] {
+				continue
+			}
+			seen[r.ID] = true
+			all = append(all, r)
+		}
+		if next == 0 || next <= page {
+			return all, false, nil
+		}
+	}
+	return all, true, nil
 }

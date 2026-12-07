@@ -58,31 +58,61 @@ test("inbox error retries to persisted PRs (simulated failure only)", async ({ a
   await expect(page.getByRole("link").filter({ hasText: pr.title })).toBeVisible(); await expect(alert).toHaveCount(0); await shot(page, "03-inbox-recovered");
 });
 
-test("GitHub picker empty, error/retry, pagination, filter and Add (simulated lists and Add)", async ({ app, page }) => {
-  await app.signIn(page); let state = "empty", added = false, addFails = true; const pages: number[] = [];
+test("GitHub picker empty, error/retry, pagination, server search and Add (simulated lists and Add)", async ({ app, page }) => {
+  await app.signIn(page); let state = "empty", added = false, addFails = true; const pages: number[] = []; const queries: string[] = [];
+  let releaseSearch: (() => void) | null = null;
+  let holdFirstSearch = true;
+  const catalog = [
+    ...Array.from({ length: 7 }, (_, i) => ({ id: 100 + i, fullName: `fixture/edge-1-${i}`, private: true, permission: "write" })),
+    { id: 200, fullName: "fixture/shelfarr", private: true, permission: "write" },
+  ];
   await page.route(`${app.url}/api/github/repos?*`, async (r) => {
-    const p = Number(new URL(r.request().url()).searchParams.get("page")); pages.push(p);
+    const u = new URL(r.request().url());
+    const p = Number(u.searchParams.get("page") || "1");
+    const q = (u.searchParams.get("q") || "").trim();
     if (state === "error") return r.fulfill({ status: 503, json: { error: "Synthetic catalog outage" } });
-    const repositories = state === "empty" ? [] : Array.from({ length: p === 1 ? 7 : 1 }, (_, i) => ({ id: p * 100 + i, fullName: `fixture/edge-${p}-${i}`, private: true, permission: "write", registered: added && p === 2 }));
+    if (q) {
+      queries.push(q);
+      if (holdFirstSearch) {
+        holdFirstSearch = false;
+        await new Promise<void>((resolve) => { releaseSearch = resolve; });
+      }
+      const needle = q.toLowerCase();
+      const repositories = catalog
+        .filter((repo) => repo.fullName.toLowerCase().includes(needle))
+        .map((repo) => ({ ...repo, registered: added && repo.fullName === "fixture/shelfarr" }));
+      return r.fulfill({ json: { repositories, nextPage: 0 } });
+    }
+    pages.push(p);
+    const slice = state === "empty" ? [] : p === 1 ? catalog.slice(0, 7) : catalog.slice(7);
+    const repositories = slice.map((repo) => ({ ...repo, registered: added && repo.fullName === "fixture/shelfarr" }));
     await r.fulfill({ json: { repositories, nextPage: state === "list" && p === 1 ? 2 : 0 } });
   });
   await page.route(`${app.url}/api/repos`, async (r) => {
     if (r.request().method() !== "POST") return r.continue();
-    expect(r.request().postDataJSON()).toMatchObject({ source: "fixture/edge-2-0" });
+    expect(r.request().postDataJSON()).toMatchObject({ source: "fixture/shelfarr" });
     if (addFails) return r.fulfill({ status: 503, json: { error: "Synthetic registration failure" } });
-    added = true; await r.fulfill({ json: { name: "edge-2-0", source: "fixture/edge-2-0" } });
+    added = true; await r.fulfill({ json: { name: "shelfarr", source: "fixture/shelfarr" } });
   });
   const open = () => page.getByRole("button", { name: "Choose from your GitHub repositories…", exact: true }).click();
   await open(); await expect(page.locator(".gh-picker")).toContainText("GitHub didn't return any repositories"); await shot(page, "04-picker-empty");
   state = "error"; await page.reload(); await open(); await expect(page.locator(".gh-picker").getByRole("alert")).toContainText("Synthetic catalog outage"); await shot(page, "04-picker-error");
   state = "list"; await page.locator(".gh-picker").getByRole("button", { name: "Try again", exact: true }).click();
   const list = page.getByRole("list", { name: "Your GitHub repositories", exact: true }); await expect(list.locator("li")).toHaveCount(7);
-  await page.getByRole("button", { name: "Load more", exact: true }).click(); await expect(list.locator("li")).toHaveCount(8); expect(pages).toContain(2);
-  await page.getByRole("searchbox", { name: "Filter your GitHub repositories", exact: true }).fill("edge-2-0");
-  await page.getByRole("button", { name: "Add fixture/edge-2-0", exact: true }).click(); await expect(page.locator(".gh-picker").getByRole("alert")).toContainText("Synthetic registration failure");
-  addFails = false; await page.getByRole("button", { name: "Add fixture/edge-2-0", exact: true }).click();
+  await page.getByRole("searchbox", { name: "Filter your GitHub repositories", exact: true }).fill("SHELFARR");
+  await expect(page.locator(".gh-picker")).toContainText("Searching your GitHub repositories");
+  await expect(page.locator(".gh-picker")).not.toContainText("No loaded repository matches");
+  await expect.poll(() => releaseSearch !== null).toBe(true);
+  releaseSearch!();
+  await expect(list.locator("li")).toHaveCount(1);
+  await expect(list.locator("li")).toContainText("fixture/shelfarr");
+  expect(queries).toContain("SHELFARR");
+  await page.getByRole("button", { name: "Add fixture/shelfarr", exact: true }).click(); await expect(page.locator(".gh-picker").getByRole("alert")).toContainText("Synthetic registration failure");
+  addFails = false; await page.getByRole("button", { name: "Add fixture/shelfarr", exact: true }).click();
   await expect(list.locator("li")).toContainText("Added"); await shot(page, "04-picker-added-simulated");
-  await page.getByRole("searchbox").fill("missing-synthetic-repo"); await expect(page.locator(".gh-picker")).toContainText("No loaded repository matches");
+  await page.getByRole("searchbox").fill("missing-synthetic-repo"); await expect(page.locator(".gh-picker")).toContainText("No GitHub repository matches");
+  await page.getByRole("searchbox").fill(""); await expect(list.locator("li")).toHaveCount(7);
+  await page.getByRole("button", { name: "Load more", exact: true }).click(); await expect(list.locator("li")).toHaveCount(8); expect(pages).toContain(2);
   await page.locator(".gh-picker").getByRole("button", { name: "Close", exact: true }).click(); await expect(page.locator(".gh-picker")).toHaveCount(0);
   expect(await app.api(page, "GET", "/api/repos")).toHaveLength(1);
 });

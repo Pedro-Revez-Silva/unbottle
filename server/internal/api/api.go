@@ -56,9 +56,10 @@ type Server struct {
 	SecretFiles     bool
 	PublicDB        *sql.DB
 
-	mirrors sync.Map // repo name -> *gitx.Mirror
-	checks  checksCache
-	perms   permCache
+	mirrors   sync.Map // repo name -> *gitx.Mirror
+	checks    checksCache
+	perms     permCache
+	ghCatalog ghCatalogCache
 
 	gh          ghHealth
 	syncOnce    sync.Once
@@ -612,6 +613,7 @@ func (s *Server) unlinkGitHub(w http.ResponseWriter, r *http.Request) error {
 		return errf(400, "%v", err)
 	}
 	s.perms.drop(id.User.ID, 0)
+	s.ghCatalog.drop(id.User.ID)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

@@ -95,18 +95,18 @@ func TestGitHubRepositoryDiscoveryPagesAndInstallURL(t *testing.T) {
 		t.Fatal("link GitHub")
 	}
 	var names []string
-	for i := range 51 {
-		names = append(names, fmt.Sprintf("o/repo-%02d", i))
+	for i := range 101 {
+		names = append(names, fmt.Sprintf("o/repo-%03d", i))
 	}
 	e.gh.SetRepositoryCatalog(names...)
 	var out struct {
 		Repositories []struct{ FullName string } `json:"repositories"`
 		NextPage     int                         `json:"nextPage"`
 	}
-	if code := b.do("GET", "/api/github/repos?page=1", nil, &out); code != 200 || len(out.Repositories) != 50 || out.NextPage != 2 {
-		t.Fatalf("first page: %d %+v", code, out)
+	if code := b.do("GET", "/api/github/repos?page=1", nil, &out); code != 200 || len(out.Repositories) != 100 || out.NextPage != 2 {
+		t.Fatalf("first page: %d len=%d next=%d", code, len(out.Repositories), out.NextPage)
 	}
-	if code := b.do("GET", "/api/github/repos?page=2", nil, &out); code != 200 || len(out.Repositories) != 1 || out.NextPage != 0 || out.Repositories[0].FullName != "o/repo-50" {
+	if code := b.do("GET", "/api/github/repos?page=2", nil, &out); code != 200 || len(out.Repositories) != 1 || out.NextPage != 0 || out.Repositories[0].FullName != "o/repo-100" {
 		t.Fatalf("second page: %d %+v", code, out)
 	}
 	e.srv.GitHubAppSlug = "unbottle-staging"
@@ -125,5 +125,101 @@ func TestGitHubRepositoryDiscoveryPagesAndInstallURL(t *testing.T) {
 	e.srv.GitHubAppSlug = "../../bad"
 	if e.srv.githubInstallURL() != "" {
 		t.Fatal("invalid slug accepted")
+	}
+}
+
+func TestGitHubRepositorySearchAcrossPagesAndCallerIsolation(t *testing.T) {
+	e := newWorkOSEnv(t)
+	e.member("alice", orgAcme, "member")
+	e.member("bob", orgAcme, "member")
+	e.member("carol", orgAcme, "member")
+	names := make([]string, 0, 125)
+	for i := range 120 {
+		names = append(names, fmt.Sprintf("a/repo-%03d", i))
+	}
+	names = append(names,
+		"z-owner/bookshelf",
+		"z-owner/my-shelfarr-fork",
+		"z-owner/shelfarr",
+		"z-owner/bob-secret-shelfarr",
+	)
+	e.gh.SetRepositoryCatalog(names...)
+	e.gh.SetPermission("z-owner/bob-secret-shelfarr", "alice", "")
+	e.gh.SetPermission("z-owner/shelfarr", "bob", "")
+	alice, bob, unlinked := e.newBrowser(), e.newBrowser(), e.newBrowser()
+	for user, b := range map[string]*browser{"alice": alice, "bob": bob, "carol": unlinked} {
+		if r := b.signIn(user, ""); r.StatusCode != 302 {
+			t.Fatalf("sign in %s: %d", user, r.StatusCode)
+		}
+	}
+	if alice.linkGitHub("alice") != 302 || bob.linkGitHub("bob") != 302 {
+		t.Fatal("link GitHub")
+	}
+	type result struct {
+		Repositories []struct {
+			FullName   string `json:"fullName"`
+			Registered bool   `json:"registered"`
+		} `json:"repositories"`
+		NextPage int `json:"nextPage"`
+	}
+	var page1 result
+	if code := alice.do("GET", "/api/github/repos?page=1", nil, &page1); code != 200 || len(page1.Repositories) != 100 || page1.NextPage != 2 {
+		t.Fatalf("page 1: %d len=%d next=%d", code, len(page1.Repositories), page1.NextPage)
+	}
+	for _, r := range page1.Repositories {
+		if r.FullName == "z-owner/shelfarr" {
+			t.Fatalf("expected z-owner/shelfarr to live past page 1")
+		}
+	}
+
+	var exact result
+	if code := alice.do("GET", "/api/github/repos?q=SHELFARR", nil, &exact); code != 200 {
+		t.Fatalf("search SHELFARR: %d", code)
+	}
+	if len(exact.Repositories) != 2 || exact.Repositories[0].FullName != "z-owner/shelfarr" || exact.Repositories[1].FullName != "z-owner/my-shelfarr-fork" || exact.NextPage != 0 {
+		t.Fatalf("unexpected search order or isolation: %+v", exact)
+	}
+
+	var ownerRepo result
+	if code := alice.do("GET", "/api/github/repos?q="+url.QueryEscape("Z-Owner/Shelf"), nil, &ownerRepo); code != 200 {
+		t.Fatalf("search owner/repo: %d", code)
+	}
+	if len(ownerRepo.Repositories) != 1 || ownerRepo.Repositories[0].FullName != "z-owner/shelfarr" {
+		t.Fatalf("unexpected owner/repo search: %+v", ownerRepo)
+	}
+
+	var partial result
+	if code := alice.do("GET", "/api/github/repos?q=shelf", nil, &partial); code != 200 {
+		t.Fatalf("search partial: %d", code)
+	}
+	if len(partial.Repositories) != 3 || partial.Repositories[0].FullName != "z-owner/shelfarr" {
+		t.Fatalf("unexpected partial search: %+v", partial)
+	}
+
+	var bobRes result
+	if code := bob.do("GET", "/api/github/repos?q=shelfarr", nil, &bobRes); code != 200 {
+		t.Fatalf("bob search: %d", code)
+	}
+	if len(bobRes.Repositories) != 2 {
+		t.Fatalf("bob caller isolation failed: %+v", bobRes)
+	}
+	for _, r := range bobRes.Repositories {
+		if r.FullName == "z-owner/shelfarr" {
+			t.Fatalf("leaked alice repo to bob: %+v", bobRes)
+		}
+	}
+
+	var empty result
+	if code := alice.do("GET", "/api/github/repos?q=does-not-exist", nil, &empty); code != 200 || len(empty.Repositories) != 0 || empty.NextPage != 0 {
+		t.Fatalf("empty search: %d %+v", code, empty)
+	}
+
+	if code := unlinked.do("GET", "/api/github/repos?q=shelfarr", nil, nil); code != 409 {
+		t.Fatalf("unlinked search: %d", code)
+	}
+	for _, bad := range []string{"q=a&q=b", "q=" + strings.Repeat("x", 201)} {
+		if code := alice.do("GET", "/api/github/repos?"+bad, nil, nil); code != 400 {
+			t.Errorf("invalid search query %s: %d", bad, code)
+		}
 	}
 }

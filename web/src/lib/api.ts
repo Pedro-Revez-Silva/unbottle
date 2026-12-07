@@ -366,7 +366,7 @@ export type Me = {
 };
 // A repository the signed-in person can reach on GitHub, read with their own linked account.
 export type GitHubRepoChoice = { id: number; fullName: string; private: boolean; permission: RepoPermission; registered: boolean };
-export type GitHubRepoPage = { repositories: GitHubRepoChoice[]; nextPage: number };
+export type GitHubRepoPage = { repositories: GitHubRepoChoice[]; nextPage: number; partial?: boolean };
 export type APIToken = { id: number; name: string; prefix: string; createdAt: string; lastUsedAt?: string; expiresAt: string };
 
 // Code browsing and repository management. Every read pins one immutable revision and
@@ -565,7 +565,8 @@ export const api = {
   createToken: (name: string) => req<{ token: string }>("POST", "/api/tokens", { name }),
   revokeToken: (id: number) => req<void>("DELETE", `/api/tokens/${id}`),
   repos: () => req<Repo[]>("GET", "/api/repos"),
-  githubRepos: (page: number) => req<GitHubRepoPage>("GET", `/api/github/repos${q({ page: String(page) })}`),
+  githubRepos: (page: number, query?: string, signal?: AbortSignal) =>
+    req<GitHubRepoPage>("GET", `/api/github/repos${q({ page: String(page), q: query?.trim() || undefined })}`, undefined, signal),
   addRepo: (source: string, name?: string) => req<Repo>("POST", "/api/repos", { source, name }),
   fetchRepo: (name: string) => req<{ refreshed: number }>("POST", `/api/repos/${encodeURIComponent(name)}/fetch`),
   importRepo: (name: string) => req<{ imported: number; open: number }>("POST", `/api/repos/${encodeURIComponent(name)}/import`),

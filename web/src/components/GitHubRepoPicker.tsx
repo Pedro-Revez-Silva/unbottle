@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 
 // Repositories the signed-in person can reach on GitHub, read with their own linked GitHub
@@ -9,11 +9,30 @@ import { api } from "../lib/api";
 export function GitHubRepoPicker({ installUrl, onClose }: { installUrl?: string; onClose: () => void }) {
   const qc = useQueryClient();
   const [filter, setFilter] = useState("");
+  const rawQuery = filter.trim();
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  useEffect(() => {
+    if (!rawQuery) {
+      setDebouncedQuery("");
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedQuery(rawQuery), 200);
+    return () => window.clearTimeout(timer);
+  }, [rawQuery]);
   const list = useInfiniteQuery({
-    queryKey: ["github", "repos"],
-    queryFn: ({ pageParam }) => api.githubRepos(pageParam),
+    queryKey: ["github", "repos", ""],
+    queryFn: ({ pageParam, signal }) => api.githubRepos(pageParam, undefined, signal),
     initialPageParam: 1,
     getNextPageParam: (last) => last.nextPage || undefined,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const search = useInfiniteQuery({
+    queryKey: ["github", "repos", debouncedQuery],
+    queryFn: ({ pageParam, signal }) => api.githubRepos(pageParam, debouncedQuery, signal),
+    initialPageParam: 1,
+    getNextPageParam: (last) => last.nextPage || undefined,
+    enabled: debouncedQuery.length > 0,
     staleTime: 60_000,
     retry: false,
   });
@@ -25,8 +44,12 @@ export function GitHubRepoPicker({ installUrl, onClose }: { installUrl?: string;
     },
   });
   const repos = list.data?.pages.flatMap((p) => p.repositories) ?? [];
-  const f = filter.trim().toLowerCase();
-  const shown = f ? repos.filter((r) => r.fullName.toLowerCase().includes(f)) : repos;
+  const searching = rawQuery.length > 0;
+  const searchPending = searching && (rawQuery !== debouncedQuery || search.isPending);
+  const active = searching ? search : list;
+  const shown = searching ? (search.data?.pages.flatMap((p) => p.repositories) ?? []) : repos;
+  const partial = searching && !!search.data?.pages.some((p) => p.partial);
+  const showInput = repos.length > 6 || list.hasNextPage || filter.length > 0;
   return (
     <div className="gh-picker">
       <div className="row">
@@ -41,7 +64,7 @@ export function GitHubRepoPicker({ installUrl, onClose }: { installUrl?: string;
           <span className="spinner" aria-hidden /> Reading your repositories from GitHub…
         </p>
       )}
-      {list.error && (
+      {!searching && list.error && (
         <div className="field-error" role="alert">
           <span>Couldn't read your repositories from GitHub: {list.error.message}</span>
           <button type="button" className="small" onClick={() => list.refetch()} disabled={list.isFetching}>
@@ -66,8 +89,29 @@ export function GitHubRepoPicker({ installUrl, onClose }: { installUrl?: string;
           </p>
         </div>
       )}
-      {repos.length > 6 && <input type="search" value={filter} aria-label="Filter your GitHub repositories" placeholder="Filter…" onChange={(e) => setFilter(e.target.value)} />}
-      {repos.length > 0 && (
+      {showInput && (
+        <input
+          type="search"
+          value={filter}
+          aria-label="Filter your GitHub repositories"
+          placeholder="Search your GitHub repositories…"
+          onChange={(e) => setFilter(e.target.value)}
+        />
+      )}
+      {searchPending && (
+        <p className="muted small" aria-busy="true">
+          <span className="spinner" aria-hidden /> Searching your GitHub repositories…
+        </p>
+      )}
+      {searching && !searchPending && search.error && (
+        <div className="field-error" role="alert">
+          <span>Couldn't search your repositories on GitHub: {search.error.message}</span>
+          <button type="button" className="small" onClick={() => search.refetch()} disabled={search.isFetching}>
+            {search.isFetching ? "Retrying…" : "Try again"}
+          </button>
+        </div>
+      )}
+      {repos.length > 0 && !searchPending && !(searching && search.error) && (
         <ul className="gh-picker-list" aria-label="Your GitHub repositories">
           {shown.map((r) => {
             const busy = add.isPending && add.variables === r.fullName;
@@ -89,12 +133,18 @@ export function GitHubRepoPicker({ installUrl, onClose }: { installUrl?: string;
               </li>
             );
           })}
-          {shown.length === 0 && <li className="muted small">No loaded repository matches “{filter}”.</li>}
+          {shown.length === 0 && (
+            <li className="muted small">
+              {partial
+                ? `No match for “${debouncedQuery}” in your first 2,000 GitHub repositories. You can still add it by owner/repo below.`
+                : `No GitHub repository matches “${debouncedQuery}”.`}
+            </li>
+          )}
         </ul>
       )}
-      {list.hasNextPage && (
-        <button type="button" className="small" onClick={() => list.fetchNextPage()} disabled={list.isFetchingNextPage}>
-          {list.isFetchingNextPage ? "Loading…" : "Load more"}
+      {!searchPending && !(searching && search.error) && active.hasNextPage && (
+        <button type="button" className="small" onClick={() => active.fetchNextPage()} disabled={active.isFetchingNextPage}>
+          {active.isFetchingNextPage ? "Loading…" : "Load more"}
         </button>
       )}
       {add.error && (
