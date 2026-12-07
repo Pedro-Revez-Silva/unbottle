@@ -116,6 +116,17 @@ func (d *Dir) Stat(ctx context.Context, key string) (Info, error) {
 	return Info{Size: st.Size(), LastModified: st.ModTime()}, nil
 }
 
+func (d *Dir) Delete(ctx context.Context, key string) error {
+	p, err := d.path(key)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // Ping checks the directory still exists and is writable.
 func (d *Dir) Ping(ctx context.Context) error {
 	f, err := os.CreateTemp(d.root, ".upload-ping-*")

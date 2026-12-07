@@ -74,4 +74,10 @@ func TestScrubPrivateKey(t *testing.T) {
 	if strings.Contains(s, "MIIabc") || !strings.HasSuffix(s, " done") {
 		t.Fatal(s)
 	}
+	s2 := Scrub("workos sk_live_0123456789abcdef and sk_test_abcdefgh12345678 and whsec_aBcDeFgHiJkLmNoPqR==")
+	for _, secret := range []string{"sk_live_0123456789abcdef", "sk_test_abcdefgh12345678", "whsec_aBcDeFgHiJkLmNoPqR"} {
+		if strings.Contains(s2, secret) {
+			t.Fatalf("Scrub leaked %q: %s", secret, s2)
+		}
+	}
 }

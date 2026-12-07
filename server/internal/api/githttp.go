@@ -95,11 +95,11 @@ func gitEndpoint(serve func(http.ResponseWriter, *http.Request) error) http.Hand
 	})
 }
 
-// gitCredential extracts an API token: Bearer, or Basic with the token as the password.
+// gitCredential extracts an API token: Bearer (case-insensitive per RFC 7235), or Basic with the token as the password.
 func gitCredential(r *http.Request) string {
 	h := r.Header.Get("Authorization")
-	if tok, ok := strings.CutPrefix(h, "Bearer "); ok {
-		return strings.TrimSpace(tok)
+	if len(h) > 7 && strings.EqualFold(h[:7], "bearer ") {
+		return strings.TrimSpace(h[7:])
 	}
 	if _, pass, ok := r.BasicAuth(); ok {
 		return pass
@@ -236,6 +236,28 @@ func (s *Server) gitStage(ctx context.Context, stage string) {
 	}
 }
 
+type maxBytesReader struct {
+	r     io.Reader
+	limit int64
+	read  int64
+}
+
+func (m *maxBytesReader) Read(p []byte) (int, error) {
+	if m.read > m.limit {
+		return 0, &http.MaxBytesError{Limit: m.limit}
+	}
+	rem := m.limit - m.read + 1
+	if int64(len(p)) > rem {
+		p = p[:rem]
+	}
+	n, err := m.r.Read(p)
+	m.read += int64(n)
+	if m.read > m.limit {
+		return 0, &http.MaxBytesError{Limit: m.limit}
+	}
+	return n, err
+}
+
 func gitRequestBody(w http.ResponseWriter, r *http.Request, limit int64) (io.Reader, func(), error) {
 	body := io.Reader(http.MaxBytesReader(w, r.Body, limit))
 	if r.Header.Get("Content-Encoding") != "gzip" {
@@ -245,7 +267,7 @@ func gitRequestBody(w http.ResponseWriter, r *http.Request, limit int64) (io.Rea
 	if err != nil {
 		return nil, nil, errf(400, "invalid gzip body")
 	}
-	return io.LimitReader(zr, limit), func() { zr.Close() }, nil
+	return &maxBytesReader{r: zr, limit: limit}, func() { zr.Close() }, nil
 }
 
 func (s *Server) serveUploadPack(ctx context.Context, w http.ResponseWriter, r *http.Request, repo Repo, view repoView, m *gitx.Mirror, action string) error {

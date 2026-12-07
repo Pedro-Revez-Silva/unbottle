@@ -33,12 +33,44 @@ type Processor struct {
 	// WAV file, {out} an output path without extension and {dir} its directory. It must
 	// write a .vtt, .srt or whisper .json file next to {out} (or print VTT/SRT to stdout).
 	TranscribeCmd string
-	queue         chan int64
-	wg            sync.WaitGroup
+	// JobTimeout bounds a single media transcode/transcription job (default 10m).
+	JobTimeout time.Duration
+	mu         sync.Mutex
+	pending    []int64
+	queued     map[int64]bool
+	wake       chan struct{}
+	wg         sync.WaitGroup
 }
 
+const defaultJobTimeout = 10 * time.Minute
+
 func NewProcessor(db *sql.DB, st storage.Store, workDir string) *Processor {
-	return &Processor{DB: db, Store: st, WorkDir: workDir, queue: make(chan int64, 256)}
+	return &Processor{
+		DB:      db,
+		Store:   st,
+		WorkDir: workDir,
+		queued:  map[int64]bool{},
+		wake:    make(chan struct{}, 1),
+	}
+}
+
+func (p *Processor) jobTimeout() time.Duration {
+	if p.JobTimeout > 0 {
+		return p.JobTimeout
+	}
+	return defaultJobTimeout
+}
+
+func (p *Processor) pop() (int64, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.pending) == 0 {
+		return 0, false
+	}
+	id := p.pending[0]
+	p.pending = p.pending[1:]
+	delete(p.queued, id)
+	return id, true
 }
 
 // Start runs the workers until ctx is cancelled. A job interrupted by shutdown is left in
@@ -55,24 +87,33 @@ func (p *Processor) Start(ctx context.Context, workers int) {
 		go func() {
 			defer p.wg.Done()
 			for {
-				select {
-				case <-ctx.Done():
-					return
-				case id := <-p.queue:
-					err := p.process(ctx, id)
-					if ctx.Err() != nil {
-						slog.Info("media processing interrupted by shutdown; will resume on start", "media", id)
+				id, ok := p.pop()
+				if !ok {
+					select {
+					case <-ctx.Done():
 						return
+					case <-p.wake:
+						continue
 					}
-					if err != nil {
-						slog.Error("media processing failed", "media", id, "err", err)
-						p.DB.Exec(`UPDATE media SET status='failed', error=? WHERE id=?`, err.Error(), id)
-					}
-					if p.OnDone != nil {
-						var prID int64
-						p.DB.QueryRow(`SELECT pr_id FROM media WHERE id=?`, id).Scan(&prID)
-						p.OnDone(prID, id, err == nil)
-					}
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				jctx, cancel := context.WithTimeout(ctx, p.jobTimeout())
+				err := p.process(jctx, id)
+				cancel()
+				if ctx.Err() != nil {
+					slog.Info("media processing interrupted by shutdown; will resume on start", "media", id)
+					return
+				}
+				if err != nil {
+					slog.Error("media processing failed", "media", id, "err", err)
+					p.DB.Exec(`UPDATE media SET status='failed', error=? WHERE id=?`, err.Error(), id)
+				}
+				if p.OnDone != nil {
+					var prID int64
+					p.DB.QueryRow(`SELECT pr_id FROM media WHERE id=?`, id).Scan(&prID)
+					p.OnDone(prID, id, err == nil)
 				}
 			}
 		}()
@@ -96,9 +137,19 @@ func (p *Processor) Start(ctx context.Context, workers int) {
 // Wait blocks until all workers have returned after the Start context is cancelled.
 func (p *Processor) Wait() { p.wg.Wait() }
 
-// Enqueue never blocks the caller; rows stay "processing" in SQLite, so nothing is lost on restart.
+// Enqueue never blocks the caller and spawns no goroutines; rows stay "processing" in
+// SQLite, so nothing is lost on restart.
 func (p *Processor) Enqueue(id int64) {
-	go func() { p.queue <- id }()
+	p.mu.Lock()
+	if !p.queued[id] {
+		p.queued[id] = true
+		p.pending = append(p.pending, id)
+	}
+	p.mu.Unlock()
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (p *Processor) process(ctx context.Context, id int64) error {
@@ -155,7 +206,10 @@ func (p *Processor) process(ctx context.Context, id int64) error {
 			return fmt.Errorf("upload %s: %w", u[0], err)
 		}
 	}
-	st, _ := os.Stat(web)
+	st, err := os.Stat(web)
+	if err != nil {
+		return fmt.Errorf("stat transcoded video: %w", err)
+	}
 	tstatus := ""
 	if p.TranscribeCmd != "" {
 		tstatus = "processing"

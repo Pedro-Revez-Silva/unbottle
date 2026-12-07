@@ -37,8 +37,8 @@ func ParseLevel(s string) slog.Level {
 
 var sensitiveKey = regexp.MustCompile(`(?i)(token|secret|password|passwd|cookie|authorization|private_?key|pem)$`)
 
-// Tokens Unbottle or GitHub issue, wherever they appear in a value (error messages, URLs).
-var tokenPattern = regexp.MustCompile(`\b(unbottle_[A-Za-z0-9_-]{8,}|gh[opusr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|v1\.[0-9a-f]{40})|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`)
+// Tokens Unbottle, WorkOS or GitHub issue, wherever they appear in a value (error messages, URLs).
+var tokenPattern = regexp.MustCompile(`\b(unbottle_[A-Za-z0-9_-]{8,}|gh[opusr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|sk_(?:live|test)_[A-Za-z0-9_-]{8,}|whsec_[A-Za-z0-9_+/=-]{8,}|v1\.[0-9a-f]{40})|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`)
 
 const redacted = "[REDACTED]"
 

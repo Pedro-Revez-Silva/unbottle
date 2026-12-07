@@ -310,6 +310,9 @@ func (s *Service) applyMembership(ctx context.Context, t Tenant, uid int64, u me
 		  workos_membership_id=COALESCE(excluded.workos_membership_id, tenant_members.workos_membership_id),
 		  source_updated_at=CASE WHEN excluded.source_updated_at<>'' THEN excluded.source_updated_at ELSE tenant_members.source_updated_at END,
 		  verified_at=COALESCE(?, tenant_members.verified_at), version=tenant_members.version+1`, t.ID, uid, u.role, u.status, mid, u.updatedAt, verified, verified)
+	if err == nil && u.status != "active" {
+		err = revokeTenantAccessTx(ctx, tx, t.ID, uid)
+	}
 	if err == nil {
 		err = tx.Commit()
 	}
@@ -317,8 +320,8 @@ func (s *Service) applyMembership(ctx context.Context, t Tenant, uid int64, u me
 		slog.Error("record tenant membership", "tenant", t.Slug, "user", uid, "err", err)
 		return s.memberRow(ctx, s.DB, t.ID, uid)
 	}
-	if u.status != "active" {
-		s.revokeTenantAccess(ctx, t.ID, uid)
+	if u.status != "active" && s.OnRevoked != nil {
+		s.OnRevoked(uid, t.ID)
 	}
 	if cur.status != u.status {
 		s.audit(ctx, audit.Entry{TenantID: t.ID, ActorID: uid, ActorKind: audit.KindWorkOS, Action: "membership." + u.status, Target: fmt.Sprintf("user:%d", uid),
@@ -327,13 +330,17 @@ func (s *Service) applyMembership(ctx context.Context, t Tenant, uid int64, u me
 	return s.memberRow(ctx, s.DB, t.ID, uid)
 }
 
-func (s *Service) revokeTenantAccess(ctx context.Context, tenant, uid int64) {
-	s.DB.ExecContext(ctx, `DELETE FROM sessions WHERE tenant_id=? AND user_id=?`, tenant, uid)
-	s.DB.ExecContext(ctx, `DELETE FROM api_tokens WHERE tenant_id=? AND user_id=?`, tenant, uid)
-	s.DB.ExecContext(ctx, `DELETE FROM repo_grants WHERE tenant_id=? AND user_id=?`, tenant, uid)
-	if s.OnRevoked != nil {
-		s.OnRevoked(uid, tenant)
+func revokeTenantAccessTx(ctx context.Context, tx *sql.Tx, tenant, uid int64) error {
+	for _, q := range []string{
+		`DELETE FROM sessions WHERE tenant_id=? AND user_id=?`,
+		`DELETE FROM api_tokens WHERE tenant_id=? AND user_id=?`,
+		`DELETE FROM repo_grants WHERE tenant_id=? AND user_id=?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, tenant, uid); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // checkSession re-verifies a WorkOS-backed session older than the recheck interval by
@@ -425,22 +432,24 @@ func (s *Service) WorkOSWebhook(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(`{"status":"ok"}`))
 }
 
-// HandleEvent applies one WorkOS event once.
+// HandleEvent applies one WorkOS event once. Destructive events record their dedup row
+// and apply all revocations in a single transaction so transient SQLITE_BUSY rolls back
+// cleanly and allows WorkOS/the reconciler to retry.
 func (s *Service) HandleEvent(ctx context.Context, ev Event, source string) {
 	if ev.ID == "" {
-		return
-	}
-	res, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO workos_events(id, event, created_at, source) VALUES(?,?,?,?)`, ev.ID, ev.Type, ev.CreatedAt, source)
-	if err != nil {
-		slog.Error("record WorkOS event", "err", err)
-		return
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
 		return
 	}
 	str := func(k string) string { v, _ := ev.Data[k].(string); return v }
 	switch ev.Type {
 	case "organization_membership.created", "organization_membership.updated", "organization_membership.deleted":
+		res, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO workos_events(id, event, created_at, source) VALUES(?,?,?,?)`, ev.ID, ev.Type, ev.CreatedAt, source)
+		if err != nil {
+			slog.Error("record WorkOS event", "err", err)
+			return
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return
+		}
 		t, err := s.tenantByOrg(ctx, str("organization_id"))
 		if err != nil {
 			return
@@ -467,41 +476,120 @@ func (s *Service) HandleEvent(ctx context.Context, ev Event, source string) {
 		}
 	case "user.deleted":
 		uid := s.userByWorkOS(ctx, str("id"))
-		if uid == 0 {
+		tx, err := s.DB.BeginTx(ctx, nil)
+		if err != nil {
+			slog.Error("WorkOS user.deleted tx", "event", ev.ID, "err", err)
 			return
 		}
-		s.DB.ExecContext(ctx, `UPDATE users SET status='deleted' WHERE id=?`, uid)
-		s.DB.ExecContext(ctx, `UPDATE tenant_members SET status='removed', version=version+1 WHERE user_id=?`, uid)
-		s.DB.ExecContext(ctx, `DELETE FROM sessions WHERE user_id=?`, uid)
-		s.DB.ExecContext(ctx, `DELETE FROM api_tokens WHERE user_id=?`, uid)
-		s.DB.ExecContext(ctx, `DELETE FROM repo_grants WHERE user_id=?`, uid)
-		if s.OnRevoked != nil {
-			s.OnRevoked(uid, 0)
+		defer tx.Rollback()
+		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO workos_events(id, event, created_at, source) VALUES(?,?,?,?)`, ev.ID, ev.Type, ev.CreatedAt, source)
+		if err != nil {
+			slog.Error("record WorkOS event", "event", ev.ID, "err", err)
+			return
 		}
-		s.audit(ctx, audit.Entry{ActorID: uid, ActorKind: audit.KindWorkOS, Action: "user.deleted", Target: fmt.Sprintf("user:%d", uid), Detail: map[string]any{"event": ev.ID}})
+		if n, _ := res.RowsAffected(); n == 0 {
+			return
+		}
+		if uid != 0 {
+			for _, q := range []string{
+				`UPDATE users SET status='deleted' WHERE id=?`,
+				`UPDATE tenant_members SET status='removed', version=version+1 WHERE user_id=?`,
+				`DELETE FROM sessions WHERE user_id=?`,
+				`DELETE FROM api_tokens WHERE user_id=?`,
+				`DELETE FROM repo_grants WHERE user_id=?`,
+			} {
+				if _, err := tx.ExecContext(ctx, q, uid); err != nil {
+					slog.Error("WorkOS user.deleted revoke", "event", ev.ID, "user", uid, "err", err)
+					return
+				}
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			slog.Error("WorkOS user.deleted commit", "event", ev.ID, "err", err)
+			return
+		}
+		if uid != 0 {
+			if s.OnRevoked != nil {
+				s.OnRevoked(uid, 0)
+			}
+			s.audit(ctx, audit.Entry{ActorID: uid, ActorKind: audit.KindWorkOS, Action: "user.deleted", Target: fmt.Sprintf("user:%d", uid), Detail: map[string]any{"event": ev.ID}})
+		}
 	case "session.revoked":
 		sid := str("id")
-		if sid == "" {
+		tx, err := s.DB.BeginTx(ctx, nil)
+		if err != nil {
+			slog.Error("WorkOS session.revoked tx", "event", ev.ID, "err", err)
 			return
 		}
-		res, _ := s.DB.ExecContext(ctx, `DELETE FROM sessions WHERE workos_session_id=?`, sid)
-		if n, _ := res.RowsAffected(); n > 0 {
+		defer tx.Rollback()
+		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO workos_events(id, event, created_at, source) VALUES(?,?,?,?)`, ev.ID, ev.Type, ev.CreatedAt, source)
+		if err != nil {
+			slog.Error("record WorkOS event", "event", ev.ID, "err", err)
+			return
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return
+		}
+		var revoked int64
+		if sid != "" {
+			dres, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE workos_session_id=?`, sid)
+			if err != nil {
+				slog.Error("WorkOS session.revoked delete", "event", ev.ID, "err", err)
+				return
+			}
+			revoked, _ = dres.RowsAffected()
+		}
+		if err := tx.Commit(); err != nil {
+			slog.Error("WorkOS session.revoked commit", "event", ev.ID, "err", err)
+			return
+		}
+		if revoked > 0 {
 			s.audit(ctx, audit.Entry{ActorKind: audit.KindWorkOS, Action: "session.revoked", Detail: map[string]any{"event": ev.ID, "reason": "revoked in WorkOS"}})
 		}
 	case "organization.deleted":
-		t, err := s.tenantByOrg(ctx, str("id"))
+		t, terr := s.tenantByOrg(ctx, str("id"))
+		tx, err := s.DB.BeginTx(ctx, nil)
 		if err != nil {
+			slog.Error("WorkOS organization.deleted tx", "event", ev.ID, "err", err)
 			return
 		}
-		s.DB.ExecContext(ctx, `UPDATE tenants SET status='disabled' WHERE id=?`, t.ID)
-		s.DB.ExecContext(ctx, `UPDATE tenant_members SET status='removed', version=version+1 WHERE tenant_id=?`, t.ID)
-		s.DB.ExecContext(ctx, `DELETE FROM sessions WHERE tenant_id=?`, t.ID)
-		s.DB.ExecContext(ctx, `DELETE FROM api_tokens WHERE tenant_id=?`, t.ID)
-		s.DB.ExecContext(ctx, `DELETE FROM repo_grants WHERE tenant_id=?`, t.ID)
-		if s.OnRevoked != nil {
-			s.OnRevoked(0, t.ID)
+		defer tx.Rollback()
+		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO workos_events(id, event, created_at, source) VALUES(?,?,?,?)`, ev.ID, ev.Type, ev.CreatedAt, source)
+		if err != nil {
+			slog.Error("record WorkOS event", "event", ev.ID, "err", err)
+			return
 		}
-		s.audit(ctx, audit.Entry{TenantID: t.ID, ActorKind: audit.KindWorkOS, Action: "tenant.disabled", Target: t.Slug, Detail: map[string]any{"reason": "organization deleted in WorkOS", "event": ev.ID}})
+		if n, _ := res.RowsAffected(); n == 0 {
+			return
+		}
+		if terr == nil {
+			for _, q := range []string{
+				`UPDATE tenants SET status='disabled' WHERE id=?`,
+				`UPDATE tenant_members SET status='removed', version=version+1 WHERE tenant_id=?`,
+				`DELETE FROM sessions WHERE tenant_id=?`,
+				`DELETE FROM api_tokens WHERE tenant_id=?`,
+				`DELETE FROM repo_grants WHERE tenant_id=?`,
+			} {
+				if _, err := tx.ExecContext(ctx, q, t.ID); err != nil {
+					slog.Error("WorkOS organization.deleted revoke", "event", ev.ID, "tenant", t.ID, "err", err)
+					return
+				}
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			slog.Error("WorkOS organization.deleted commit", "event", ev.ID, "err", err)
+			return
+		}
+		if terr == nil {
+			if s.OnRevoked != nil {
+				s.OnRevoked(0, t.ID)
+			}
+			s.audit(ctx, audit.Entry{TenantID: t.ID, ActorKind: audit.KindWorkOS, Action: "tenant.disabled", Target: t.Slug, Detail: map[string]any{"reason": "organization deleted in WorkOS", "event": ev.ID}})
+		}
+	default:
+		if _, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO workos_events(id, event, created_at, source) VALUES(?,?,?,?)`, ev.ID, ev.Type, ev.CreatedAt, source); err != nil {
+			slog.Error("record WorkOS event", "err", err)
+		}
 	}
 }
 

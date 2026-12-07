@@ -128,12 +128,16 @@ func run() error {
 	}
 	defer database.Close()
 
+	webhookSecret, err := secretEnv("UNBOTTLE_WEBHOOK_SECRET")
+	if err != nil {
+		return err
+	}
 	srv := &api.Server{
 		DB:            database,
 		MirrorRoot:    filepath.Join(dataDir, "mirrors"),
 		Cache:         diff.NewCache(5_000_000),
 		PublicURL:     env("UNBOTTLE_PUBLIC_URL", "http://"+addr),
-		WebhookSecret: os.Getenv("UNBOTTLE_WEBHOOK_SECRET"),
+		WebhookSecret: webhookSecret,
 		Events:        api.NewHub(),
 	}
 	if srv.AccessGrace, err = accessLease(); err != nil {
@@ -202,10 +206,14 @@ func run() error {
 	var store storage.Store
 	switch ep := os.Getenv("UNBOTTLE_S3_ENDPOINT"); {
 	case ep != "":
+		s3Secret, err := secretEnv("UNBOTTLE_S3_SECRET_KEY")
+		if err != nil {
+			return err
+		}
 		cfg := storage.Config{
 			Endpoint:  ep,
 			AccessKey: os.Getenv("UNBOTTLE_S3_ACCESS_KEY"),
-			SecretKey: os.Getenv("UNBOTTLE_S3_SECRET_KEY"),
+			SecretKey: s3Secret,
 			Bucket:    env("UNBOTTLE_S3_BUCKET", "unbottle"),
 			Region:    env("UNBOTTLE_S3_REGION", "us-east-1"),
 			UseSSL:    env("UNBOTTLE_S3_SSL", "false") == "true",
@@ -251,7 +259,7 @@ func run() error {
 	mux := http.NewServeMux()
 	mux.Handle("/healthz", srv.Health())
 	mux.Handle("/readyz", srv.Health())
-	if !signIn {
+	if setupOnly || (mode == auth.ModeDev && !signIn) {
 		sh := &setup.Handler{
 			PublicURL: srv.PublicURL,
 			WebURL:    os.Getenv("UNBOTTLE_GITHUB_WEB_URL"),
@@ -543,7 +551,11 @@ func configureAuth(ctx context.Context, srv *api.Server, database *sql.DB, mode 
 		return nil
 	}
 
-	a, err := auth.New(database, os.Getenv("UNBOTTLE_SECRET"))
+	secret, err := secretEnv("UNBOTTLE_SECRET")
+	if err != nil {
+		return err
+	}
+	a, err := auth.New(database, secret)
 	if err != nil {
 		return err
 	}
@@ -583,30 +595,32 @@ func configureAuth(ctx context.Context, srv *api.Server, database *sql.DB, mode 
 		slog.Warn("running the GitHub sign-in compatibility mode: one tenant, GitHub as identity; use UNBOTTLE_AUTH_MODE=workos for the secure hosted mode")
 	}
 
+	botToken, err := secretEnv("UNBOTTLE_GITHUB_BOT_TOKEN")
+	if err != nil {
+		return err
+	}
 	switch {
 	case os.Getenv("UNBOTTLE_GITHUB_APP_ID") != "":
 		appID, err := strconv.ParseInt(os.Getenv("UNBOTTLE_GITHUB_APP_ID"), 10, 64)
 		if err != nil {
 			return fmt.Errorf("UNBOTTLE_GITHUB_APP_ID: %w", err)
 		}
-		pemBytes := []byte(os.Getenv("UNBOTTLE_GITHUB_APP_PRIVATE_KEY"))
-		if f := os.Getenv("UNBOTTLE_GITHUB_APP_PRIVATE_KEY_FILE"); f != "" {
-			if pemBytes, err = os.ReadFile(f); err != nil {
-				return err
-			}
+		pemStr, err := secretEnv("UNBOTTLE_GITHUB_APP_PRIVATE_KEY")
+		if err != nil {
+			return err
 		}
-		key, err := gh.ParsePrivateKey(pemBytes)
+		key, err := gh.ParsePrivateKey([]byte(pemStr))
 		if err != nil {
 			return err
 		}
 		srv.Bot = api.BotFromApp(&gh.App{ID: appID, Key: key, APIURL: apiURL}, apiURL)
 		slog.Info("background GitHub work uses the GitHub App", "app", appID)
-	case os.Getenv("UNBOTTLE_GITHUB_BOT_TOKEN") != "":
-		c, err := gh.New(ctx, os.Getenv("UNBOTTLE_GITHUB_BOT_TOKEN"), apiURL)
+	case botToken != "":
+		c, err := gh.New(ctx, botToken, apiURL)
 		if err != nil && gh.Classify(err).Retry {
 			// Don't refuse to start during a GitHub outage; the token is checked on use.
 			slog.Warn("GitHub unreachable at start-up; bot token not verified", "err", err)
-			c, err = gh.NewWithToken(os.Getenv("UNBOTTLE_GITHUB_BOT_TOKEN"), apiURL)
+			c, err = gh.NewWithToken(botToken, apiURL)
 		}
 		if err != nil {
 			return fmt.Errorf("UNBOTTLE_GITHUB_BOT_TOKEN: %w", err)

@@ -407,7 +407,7 @@ func (s *Server) degradedAccess(uid int64) time.Time {
 }
 
 func isNotFound(err error) bool {
-	return err != nil && (gh.IsNotFound(err) || strings.Contains(err.Error(), " 404 ") || strings.Contains(err.Error(), "404 Not Found"))
+	return err != nil && gh.IsNotFound(err)
 }
 
 // canRead hides a repo (as not found) from users who can't read it.

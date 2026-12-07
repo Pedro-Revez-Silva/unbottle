@@ -30,6 +30,11 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
+// Deleter is implemented by stores that can remove objects after failed or deleted uploads.
+type Deleter interface {
+	Delete(ctx context.Context, key string) error
+}
+
 type Info struct {
 	Size         int64
 	LastModified time.Time
@@ -112,4 +117,8 @@ func (s *S3) Ping(ctx context.Context) error {
 		err = fmt.Errorf("bucket %q does not exist", s.bucket)
 	}
 	return err
+}
+
+func (s *S3) Delete(ctx context.Context, key string) error {
+	return s.c.RemoveObject(ctx, s.bucket, key, minio.RemoveObjectOptions{})
 }

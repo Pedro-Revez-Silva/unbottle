@@ -20,6 +20,7 @@ import (
 
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/storage"
 )
 
 type Chapter struct {
@@ -432,6 +433,34 @@ func readField(part *multipart.Part, limit int64) string {
 	return strings.TrimSpace(string(b))
 }
 
+const (
+	defaultMaxUploadBytes int64 = 256 << 20 // 256 MiB total per upload request
+	maxUploadFiles              = 32
+)
+
+func (s *Server) deleteStoredObject(ctx context.Context, key string) {
+	if key == "" || s.Store == nil {
+		return
+	}
+	del, ok := s.Store.(storage.Deleter)
+	if !ok {
+		return
+	}
+	// Only remove the object if no remaining media row still references it (e.g. comparisons share keys).
+	var refs int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM media WHERE object_key=? OR before_key=? OR poster_key=?`, key, key, key).Scan(&refs); err == nil && refs > 0 {
+		return
+	}
+	if err := del.Delete(ctx, key); err != nil {
+		slog.WarnContext(ctx, "delete media object", "key", key, "err", err)
+	}
+}
+
+func isBodyTooLarge(err error) bool {
+	var mbe *http.MaxBytesError
+	return errors.As(err, &mbe)
+}
+
 // receiveUpload stores every file in a multipart body. Fields: title, group (e.g. "playwright
 // run 123", shown collapsed in the UI) and commit (the SHA the media was produced for, which
 // staleness is measured from). group, commit and title may also be passed as query
@@ -440,6 +469,7 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request, p PR, rep
 	if s.Store == nil {
 		return errf(503, "object storage is not configured")
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, defaultMaxUploadBytes)
 	q := r.URL.Query()
 	title, group, head := q.Get("title"), q.Get("group"), p.HeadSHA
 	if c := q.Get("commit"); c != "" {
@@ -454,11 +484,17 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request, p PR, rep
 		return errf(400, "expected multipart/form-data")
 	}
 	var created []int64
+	var storedKeys []string
 	var videos []int64
 	fail := func(err error) error {
-		// Objects are left in storage, as with deleteMedia.
 		if len(created) > 0 {
 			s.DB.Exec(fmt.Sprintf(`DELETE FROM media WHERE id IN (%s)`, placeholders(len(created))), toAny(created)...)
+		}
+		for _, k := range storedKeys {
+			s.deleteStoredObject(context.Background(), k)
+		}
+		if isBodyTooLarge(err) {
+			return errf(413, "upload exceeds the %d MiB limit", defaultMaxUploadBytes>>20)
 		}
 		return err
 	}
@@ -468,6 +504,9 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request, p PR, rep
 			break
 		}
 		if err != nil {
+			if isBodyTooLarge(err) {
+				return fail(err)
+			}
 			return fail(errf(400, "bad upload: %v", err))
 		}
 		if part.FileName() == "" {
@@ -485,10 +524,14 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request, p PR, rep
 			}
 			continue
 		}
+		if len(created) >= maxUploadFiles {
+			return fail(errf(400, "at most %d files may be uploaded per request", maxUploadFiles))
+		}
 		st, err := s.storePart(r.Context(), p.ID, part)
 		if err != nil {
 			return fail(err)
 		}
+		storedKeys = append(storedKeys, st.key)
 		status := "ready"
 		if st.kind == "video" {
 			status = "processing"
@@ -542,26 +585,43 @@ func (s *Server) createCompare(w http.ResponseWriter, r *http.Request) error {
 		if s.Store == nil {
 			return errf(503, "object storage is not configured")
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, defaultMaxUploadBytes)
 		mr, err := r.MultipartReader()
 		if err != nil {
 			return errf(400, "expected multipart/form-data")
 		}
+		var uploadedKeys []string
+		cleanup := func(err error) error {
+			for _, k := range uploadedKeys {
+				s.deleteStoredObject(context.Background(), k)
+			}
+			if isBodyTooLarge(err) {
+				return errf(413, "upload exceeds the %d MiB limit", defaultMaxUploadBytes>>20)
+			}
+			return err
+		}
+		parts := 0
 		for {
 			part, err := mr.NextPart()
 			if err == io.EOF {
 				break
 			}
 			if err != nil {
-				return errf(400, "bad upload: %v", err)
+				return cleanup(errf(400, "bad upload: %v", err))
+			}
+			parts++
+			if parts > maxUploadFiles {
+				return cleanup(errf(400, "too many multipart parts"))
 			}
 			switch name := part.FormName(); {
 			case part.FileName() != "" && (name == "before" || name == "after"):
 				st, err := s.storePart(r.Context(), p.ID, part)
 				if err != nil {
-					return err
+					return cleanup(err)
 				}
+				uploadedKeys = append(uploadedKeys, st.key)
 				if st.kind != "image" {
-					return errf(415, "%s must be an image", name)
+					return cleanup(errf(415, "%s must be an image", name))
 				}
 				if name == "before" {
 					before = st
@@ -574,7 +634,7 @@ func (s *Server) createCompare(w http.ResponseWriter, r *http.Request) error {
 				group = readField(part, 200)
 			case name == "commit":
 				if head, err = s.prCommit(r.Context(), p, repo, readField(part, 100)); err != nil {
-					return err
+					return cleanup(err)
 				}
 			}
 		}
@@ -641,7 +701,8 @@ func (s *Server) OnMediaDone(prID, mediaID int64, ok bool) {
 			return
 		}
 		var p int
-		s.DB.QueryRow(`SELECT perm FROM repo_grants WHERE tenant_id=? AND user_id=? AND repo_id=?`, tenant, uploader, repoID).Scan(&p)
+		s.DB.QueryRow(`SELECT COALESCE(MAX(g.perm), 0) FROM repo_grants g JOIN users u ON u.id=g.user_id
+			WHERE g.tenant_id=? AND g.user_id=? AND g.repo_id=? AND (g.source='local' OR (u.github_id>0 AND g.github_id=u.github_id))`, tenant, uploader, repoID).Scan(&p)
 		dev := s.Auth != nil && s.Auth.CurrentMode() == auth.ModeDev
 		if uploader == author || perm(p) >= permWrite || dev {
 			s.queueBodySync(auth.System(context.Background(), "media processed"), prID, login, uploader)
@@ -791,9 +852,13 @@ func (s *Server) deleteMedia(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	// Objects are kept in storage for now; a retention job can sweep unreferenced keys later.
+	var objKey, beforeKey, posterKey string
+	s.DB.QueryRowContext(r.Context(), `SELECT object_key, before_key, poster_key FROM media WHERE id=?`, mid).Scan(&objKey, &beforeKey, &posterKey)
 	if _, err := s.DB.ExecContext(r.Context(), `DELETE FROM media WHERE id=?`, mid); err != nil {
 		return err
+	}
+	for _, k := range []string{objKey, beforeKey, posterKey} {
+		s.deleteStoredObject(r.Context(), k)
 	}
 	s.Events.Publish(Event{Type: "media", PR: prID})
 	w.WriteHeader(http.StatusNoContent)
