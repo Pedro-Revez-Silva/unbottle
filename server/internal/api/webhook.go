@@ -13,12 +13,12 @@ import (
 // webhook keeps Unbottle in sync with GitHub: pushes refresh PR heads, and PRs/comments
 // opened on github.com flow in. Deliveries are deduplicated by GitHub's delivery ID.
 func (s *Server) webhook(w http.ResponseWriter, r *http.Request) error {
+	if s.WebhookSecret == "" {
+		return errf(503, "webhooks disabled: UNBOTTLE_WEBHOOK_SECRET not set")
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 25<<20))
 	if err != nil {
 		return err
-	}
-	if s.WebhookSecret == "" {
-		return errf(503, "webhooks disabled: UNBOTTLE_WEBHOOK_SECRET not set")
 	}
 	mac := hmac.New(sha256.New, []byte(s.WebhookSecret))
 	mac.Write(body)

@@ -11,8 +11,10 @@ import (
 // Hub fans out server events to browsers over SSE so views refresh when pushes,
 // comments or media processing land.
 type Hub struct {
-	mu   sync.Mutex
-	subs map[chan []byte]*sub
+	mu        sync.Mutex
+	subs      map[chan []byte]*sub
+	done      chan struct{}
+	closeOnce sync.Once
 	// User resolves the subscriber's stable user key, so private events (draft comments)
 	// reach only their author. Tenant resolves the subscriber's tenant.
 	User   func(*http.Request) string
@@ -35,7 +37,16 @@ type sub struct {
 	seeRepo func(int64) bool
 }
 
-func NewHub() *Hub { return &Hub{subs: map[chan []byte]*sub{}} }
+func NewHub() *Hub { return &Hub{subs: map[chan []byte]*sub{}, done: make(chan struct{})} }
+
+// Close terminates all open SSE streams so http.Server.Shutdown does not stall waiting on them.
+func (h *Hub) Close() {
+	h.closeOnce.Do(func() {
+		if h.done != nil {
+			close(h.done)
+		}
+	})
+}
 
 type Event struct {
 	Type   string `json:"type"` // pr | comments | media | walkthrough | repos | sync
@@ -127,6 +138,8 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer recheck.Stop()
 	for {
 		select {
+		case <-h.done:
+			return
 		case <-r.Context().Done():
 			return
 		case b := <-ch:

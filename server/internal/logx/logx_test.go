@@ -81,3 +81,29 @@ func TestScrubPrivateKey(t *testing.T) {
 		}
 	}
 }
+
+func TestMiddlewareRecoversPanicWithRequestID(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(New(&buf, "json", slog.LevelInfo))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		panic("boom with unbottle_secret12345678")
+	}), func(string) bool { return true })
+
+	req := httptest.NewRequest("GET", "/api/boom", nil)
+	req.Header.Set("X-Request-Id", "panic-req-1")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d", rec.Code)
+	}
+	out := buf.String()
+	if strings.Contains(out, "unbottle_secret12345678") {
+		t.Fatalf("panic log leaked secret: %s", out)
+	}
+	if !strings.Contains(out, "panic-req-1") || !strings.Contains(out, "http handler panic") {
+		t.Fatalf("panic log missing correlation: %s", out)
+	}
+}

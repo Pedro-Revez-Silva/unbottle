@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"time"
 )
@@ -103,10 +104,12 @@ type statusWriter struct {
 	http.ResponseWriter
 	code  int
 	bytes int64
+	wrote bool
 }
 
-func (w *statusWriter) WriteHeader(c int) { w.code = c; w.ResponseWriter.WriteHeader(c) }
+func (w *statusWriter) WriteHeader(c int) { w.code = c; w.wrote = true; w.ResponseWriter.WriteHeader(c) }
 func (w *statusWriter) Write(b []byte) (int, error) {
+	w.wrote = true
 	n, err := w.ResponseWriter.Write(b)
 	w.bytes += int64(n)
 	return n, err
@@ -132,7 +135,22 @@ func Middleware(next http.Handler, logPath func(string) bool) http.Handler {
 		ctx := context.WithValue(r.Context(), ctxKey{}, id)
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, code: http.StatusOK}
-		next.ServeHTTP(sw, r.WithContext(ctx))
+		func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					if rec == http.ErrAbortHandler {
+						panic(rec)
+					}
+					slog.ErrorContext(ctx, "http handler panic", "method", r.Method, "path", r.URL.Path, "panic", rec, "stack", Scrub(string(debug.Stack())))
+					if !sw.wrote {
+						sw.Header().Set("Content-Type", "application/json")
+						sw.WriteHeader(http.StatusInternalServerError)
+						sw.Write([]byte(`{"error":"internal server error"}`))
+					}
+				}
+			}()
+			next.ServeHTTP(sw, r.WithContext(ctx))
+		}()
 		if logPath == nil || logPath(r.URL.Path) {
 			level := slog.LevelInfo
 			if sw.code >= 500 {

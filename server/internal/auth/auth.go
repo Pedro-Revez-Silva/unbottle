@@ -145,6 +145,7 @@ type Service struct {
 	useMu         sync.Mutex
 	useClaimed    map[string]time.Time
 	usePruned     time.Time
+	reconcilerWG  sync.WaitGroup
 }
 
 const tokenUseInterval = time.Minute

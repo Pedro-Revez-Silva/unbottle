@@ -153,6 +153,8 @@ func page(w http.ResponseWriter, code int, title, msg string) {
 func renderPage(w http.ResponseWriter, code int, data map[string]any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(code)
@@ -977,6 +979,8 @@ func (s *Service) offerClaim(w http.ResponseWriter, r *http.Request, f flowState
 		(SELECT COUNT(*) FROM sync_jobs WHERE actor_id=? AND state IN ('queued','blocked','held'))`, legacy, legacy, legacy).Scan(&items)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	claimTmpl.Execute(w, map[string]any{"Login": gu.Login, "Items": items, "Flow": next.state})
 }

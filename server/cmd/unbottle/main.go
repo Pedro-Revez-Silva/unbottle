@@ -297,14 +297,27 @@ func run() error {
 		slog.Info("GitHub sync running", "mode", mode, "access_lease", srv.AccessGrace, "identity_lease", srv.Auth.IdentityLease, "pull_interval", srv.PullInterval)
 	}
 
-	hs := &http.Server{Addr: addr, Handler: logx.Middleware(mux, logPath), ReadHeaderTimeout: 10 * time.Second}
+	https := strings.HasPrefix(strings.ToLower(srv.PublicURL), "https://")
+	handler := logx.Middleware(securityHeaders(gzipMiddleware(mux), https), logPath)
+	hs := &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
+	}
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
 		<-ctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// Close long-lived SSE streams first so Shutdown drains cleanly instead of timing out.
+		srv.Events.Close()
+		sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		hs.Shutdown(sctx)
+		if err := hs.Shutdown(sctx); err != nil {
+			slog.Warn("http shutdown did not drain cleanly", "err", err)
+		}
 	}()
 	slog.Info("unbottle listening", "addr", "http://"+addr)
 	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -313,6 +326,10 @@ func run() error {
 	<-drained
 	// In-flight sync jobs are bounded; anything interrupted is resumed on the next start.
 	srv.WaitSync()
+	if srv.Auth != nil {
+		srv.Auth.WaitReconciler()
+	}
+	srv.DisableChanges()
 	if srv.Media != nil {
 		// Interrupted jobs stay "processing" and resume on the next start.
 		srv.Media.Wait()
@@ -727,6 +744,8 @@ func spa(dir string) http.Handler {
 			if st, err := fs.Stat(root, p); err == nil && !st.IsDir() {
 				if strings.HasPrefix(p, "assets/") {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				} else {
+					w.Header().Set("Cache-Control", "public, max-age=3600")
 				}
 				files.ServeHTTP(w, r)
 				return
@@ -737,8 +756,16 @@ func spa(dir string) http.Handler {
 			http.Error(w, "frontend not built: run `bun run build` in web/ (or use the Vite dev server)", http.StatusNotFound)
 			return
 		}
+		etag := weakETag(b)
+		w.Header().Set("Content-Security-Policy", spaCSP)
+		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		w.Write(b)
 	})
 }

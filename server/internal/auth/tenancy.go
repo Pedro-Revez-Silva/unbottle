@@ -609,7 +609,9 @@ func (s *Service) StartReconciler(ctx context.Context) {
 	if s.mode() != ModeWorkOS || s.WorkOS == nil {
 		return
 	}
+	s.reconcilerWG.Add(1)
 	go func() {
+		defer s.reconcilerWG.Done()
 		t := time.NewTicker(s.recheck())
 		defer t.Stop()
 		for {
@@ -622,6 +624,9 @@ func (s *Service) StartReconciler(ctx context.Context) {
 		}
 	}()
 }
+
+// WaitReconciler blocks until the background WorkOS reconciler stops after ctx is cancelled.
+func (s *Service) WaitReconciler() { s.reconcilerWG.Wait() }
 
 func (s *Service) ReconcileOnce(ctx context.Context) {
 	ctx = System(ctx, "workos reconciliation")
