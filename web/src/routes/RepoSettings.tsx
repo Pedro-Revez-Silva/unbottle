@@ -577,7 +577,7 @@ export function RepoSettingsPage() {
   const { name } = useParams({ strict: false }) as { name: string };
   return (
     <RepoShell name={name} tab="settings">
-      {(r) => (r.view === "published" ? <LoadError what="settings" error={notHosted} retry={() => {}} busy={false} /> : <Settings r={r} />)}
+      {(r) => (r.view === "published" ? <LoadError what="settings" error={notHosted} retry={() => {}} busy={false} /> : <Settings key={r.name} r={r} />)}
     </RepoShell>
   );
 }

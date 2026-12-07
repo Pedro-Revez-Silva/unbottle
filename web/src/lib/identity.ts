@@ -33,8 +33,9 @@ export function endView(qc?: Cache) {
   }
 }
 
-// recheck asks the server who this browser is now; a different identity, or none, ends the
-// current view. Network failures say nothing and are ignored.
+// recheck asks the server who this browser is now; a different identity, or an auth
+// termination (401/403/identity_unverified), ends the current view. Network failures and
+// transient 5xx proxy/deploy blips are ignored so unsaved work isn't discarded.
 export async function recheck() {
   if (!current || ended) return;
   let res: Response;
@@ -43,11 +44,21 @@ export async function recheck() {
   } catch {
     return;
   }
-  if (!res.ok) return endView();
+  if (res.status === 401 || res.status === 403) return endView();
+  if (res.status === 503) {
+    try {
+      const body = (await res.json()) as { reason?: string };
+      if (body.reason === "identity_unverified") return endView();
+    } catch {
+      // Transient 503 from a proxy or deploy restart: ignore.
+    }
+    return;
+  }
+  if (!res.ok) return;
   try {
     if (identityKey(await res.json()) !== current) endView();
   } catch {
-    endView();
+    // Malformed non-auth response: ignore instead of wiping drafts.
   }
 }
 

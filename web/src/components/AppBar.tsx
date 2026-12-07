@@ -96,9 +96,13 @@ export function AccountMenu() {
             <button
               className="link"
               onClick={async () => {
-                const r = await api.logout();
-                announce();
-                location.href = r?.logoutUrl || "/";
+                try {
+                  const r = await api.logout();
+                  announce();
+                  location.href = r?.logoutUrl || "/";
+                } catch (e) {
+                  alert(`Couldn't sign out: ${(e as Error).message}`);
+                }
               }}
             >
               Sign out
@@ -113,6 +117,7 @@ export function AccountMenu() {
 async function switchTo(slug: string) {
   try {
     await api.switchTenant(slug);
+    announce();
     location.href = "/";
   } catch (e) {
     alert(`Couldn't switch workspace: ${(e as Error).message}`);

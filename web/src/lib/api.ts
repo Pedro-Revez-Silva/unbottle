@@ -567,9 +567,9 @@ export const api = {
   repos: () => req<Repo[]>("GET", "/api/repos"),
   githubRepos: (page: number) => req<GitHubRepoPage>("GET", `/api/github/repos${q({ page: String(page) })}`),
   addRepo: (source: string, name?: string) => req<Repo>("POST", "/api/repos", { source, name }),
-  fetchRepo: (name: string) => req<{ refreshed: number }>("POST", `/api/repos/${name}/fetch`),
-  importRepo: (name: string) => req<{ imported: number; open: number }>("POST", `/api/repos/${name}/import`),
-  branches: (name: string) => req<string[]>("GET", `/api/repos/${name}/branches`),
+  fetchRepo: (name: string) => req<{ refreshed: number }>("POST", `/api/repos/${encodeURIComponent(name)}/fetch`),
+  importRepo: (name: string) => req<{ imported: number; open: number }>("POST", `/api/repos/${encodeURIComponent(name)}/import`),
+  branches: (name: string) => req<string[]>("GET", `/api/repos/${encodeURIComponent(name)}/branches`),
   repo: (name: string) => req<RepoInfo>("GET", `/api/repos/${encodeURIComponent(name)}`),
   updateRepo: (name: string, body: { description?: string; defaultBranch?: string }) => req<RepoInfo>("PATCH", `/api/repos/${encodeURIComponent(name)}`, body),
   refs: (name: string) => req<Refs>("GET", `/api/repos/${encodeURIComponent(name)}/refs`),
@@ -715,8 +715,18 @@ export function uploadMedia(prId: number, file: Blob, name: string, title: strin
     xhr.setRequestHeader("X-CSRF-Token", getCSRF());
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
     xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) resolve(JSON.parse(xhr.responseText));
-      else {
+      if (xhr.status === 401) {
+        endView();
+        reject(new ApiError(401, "sign in required"));
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText));
+        } catch {
+          reject(new ApiError(xhr.status, "unexpected response from server"));
+        }
+      } else {
         let msg = xhr.statusText;
         try {
           msg = JSON.parse(xhr.responseText).error ?? msg;
@@ -725,6 +735,8 @@ export function uploadMedia(prId: number, file: Blob, name: string, title: strin
       }
     };
     xhr.onerror = () => reject(new ApiError(0, "network error"));
+    xhr.onabort = () => reject(new ApiError(0, "upload cancelled"));
+    xhr.ontimeout = () => reject(new ApiError(0, "upload timed out"));
     xhr.send(fd);
   });
 }

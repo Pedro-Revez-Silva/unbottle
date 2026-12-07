@@ -34,6 +34,11 @@ export function useLineLoader(load: (ids: string[]) => Promise<Record<string, Li
     setAbsent(new Set());
     requested.current = new Set();
     queue.current = new Set();
+    return () => {
+      generation.current++;
+      if (timer.current != null) window.clearTimeout(timer.current);
+      timer.current = null;
+    };
   }, [rangeKey]);
 
   const flush = useCallback(async () => {

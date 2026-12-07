@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Outlet, RouterProvider, createRootRoute, createRoute, createRouter, lazyRouteComponent, useRouterState } from "@tanstack/react-router";
+import { Outlet, RouterProvider, createRootRoute, createRoute, createRouter, lazyRouteComponent, useRouterState, type ErrorComponentProps } from "@tanstack/react-router";
 import { StrictMode, Suspense, lazy, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { announce, identityKey, watchIdentity } from "./lib/identity";
 import { ApiError, api, type AuthMode, type Me } from "./lib/api";
 import { IdentityBanner } from "./components/AppBar";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { PageNotFound, RecoveryPage } from "./components/NotFound";
 import { createRoot } from "react-dom/client";
 import { useLiveUpdates } from "./lib/util";
@@ -277,6 +278,20 @@ const publicHistoryRoute = createRoute({
   validateSearch: (s: Record<string, unknown>): { rev?: string; path?: string } => ({ rev: text(s.rev), path: text(s.path) }),
   component: loadPublic("PublicHistoryPage"),
 });
+function RouteError({ reset }: ErrorComponentProps) {
+  return (
+    <RecoveryPage
+      title="Couldn't display this page"
+      detail="An unexpected error or interrupted download prevented this view from loading. Try again or reload the page."
+    >
+      <button className="primary" onClick={() => reset()}>
+        Try again
+      </button>
+      <button onClick={() => location.reload()}>Reload page</button>
+    </RecoveryPage>
+  );
+}
+
 const router = createRouter({
   routeTree: rootRoute.addChildren([
     homeRoute, newRoute, prRoute, settingsRoute, reposRoute, repoRoute, repoHistoryRoute, repoBranchesRoute, repoSettingsRoute, repoAccessRoute,
@@ -287,6 +302,8 @@ const router = createRouter({
   defaultPreload: "intent",
   // React Query owns data freshness; let every preload reach the loader.
   defaultPreloadStaleTime: 0,
+  defaultErrorComponent: RouteError,
+  defaultPendingComponent: PageFallback,
 });
 
 declare module "@tanstack/react-router" {
@@ -297,8 +314,10 @@ declare module "@tanstack/react-router" {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>
+    <ErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </ErrorBoundary>
   </StrictMode>,
 );

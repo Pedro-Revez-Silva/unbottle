@@ -1,22 +1,74 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { endView } from "./identity";
+import { endView, recheck } from "./identity";
 import { applyLiveEvent, type LiveEvent } from "./live";
 
 // One EventSource for the app; server events refresh exactly the queries they affect (live.ts).
+// Reconnects with bounded exponential backoff if a proxy/deploy closes the stream, checks
+// session validity on error, and catches up stale queries after a reconnect.
 export function useLiveUpdates() {
   const qc = useQueryClient();
   useEffect(() => {
-    const es = new EventSource("/api/events");
-    // The server ends the stream with this event when the session or membership behind it
-    // no longer holds: nothing shown from the old identity may stay on screen.
-    es.addEventListener("signed-out", () => {
-      es.close();
-      endView(qc);
-    });
-    es.onmessage = (e) => void applyLiveEvent(qc, JSON.parse(e.data) as LiveEvent);
-    return () => es.close();
+    let closed = false;
+    let es: EventSource | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let backoffMs = 1000;
+    let connectedOnce = false;
+
+    const connect = () => {
+      if (closed) return;
+      const src = new EventSource("/api/events");
+      es = src;
+      src.onopen = () => {
+        backoffMs = 1000;
+        if (connectedOnce) void qc.invalidateQueries();
+        connectedOnce = true;
+      };
+      // The server ends the stream with this event when the session or membership behind it
+      // no longer holds: nothing shown from the old identity may stay on screen.
+      src.addEventListener("signed-out", () => {
+        closed = true;
+        src.close();
+        endView(qc);
+      });
+      src.onmessage = (e) => {
+        try {
+          void applyLiveEvent(qc, JSON.parse(e.data) as LiveEvent);
+        } catch {
+          // Ignore malformed keepalive/event payloads.
+        }
+      };
+      src.onerror = () => {
+        if (closed) return;
+        void recheck();
+        if (src.readyState === EventSource.CLOSED) {
+          src.close();
+          const wait = backoffMs;
+          backoffMs = Math.min(backoffMs * 2, 30_000);
+          timer = setTimeout(connect, wait);
+        }
+      };
+    };
+
+    connect();
+    return () => {
+      closed = true;
+      if (timer != null) clearTimeout(timer);
+      es?.close();
+    };
   }, [qc]);
+}
+
+// Guards dynamic external hrefs against non-http(s) schemes (e.g. javascript:).
+export function safeHref(url?: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    const u = new URL(url, window.location.origin);
+    if (u.protocol === "http:" || u.protocol === "https:") return u.href;
+  } catch {
+    // Reject malformed URLs.
+  }
+  return undefined;
 }
 
 export function short(sha?: string) {

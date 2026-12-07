@@ -185,7 +185,7 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
             onProblem={setRecordProblem}
             onDone={(blob) => upload(blob, `recording-${new Date().toISOString().replace(/[:.]/g, "-")}.webm`)}
           />
-          <button onClick={() => setMode("new-diagram")}>New diagram</button>
+          {canPlace && <button onClick={() => setMode("new-diagram")}>New diagram</button>}
           {images.length >= 2 && <button onClick={() => setMode("new-compare")}>Compare</button>}
           <input
             ref={fileInput}
@@ -302,9 +302,11 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
             <div className="stale">
               Code changed since this was attached: {current.staleFiles?.slice(0, 3).join(", ")}
               {(current.staleFiles?.length ?? 0) > 3 && ` +${current.staleFiles!.length - 3} more`}
-              <button className="link" disabled={rebase.isPending} onClick={() => rebase.mutate(current.id)}>
-                Still accurate
-              </button>
+              {canPlace && (
+                <button className="link" disabled={rebase.isPending} onClick={() => rebase.mutate(current.id)}>
+                  Still accurate
+                </button>
+              )}
             </div>
           )}
           {current.status === "processing" && (
@@ -377,12 +379,12 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
               {current.headSha && ` · ${current.headSha.slice(0, 7)}`}
             </span>
             <span className="spacer" />
-            {current.kind === "video" && current.status === "ready" && mode !== "chapters" && (
+            {canPlace && current.kind === "video" && current.status === "ready" && mode !== "chapters" && (
               <button className="link" onClick={() => setMode("chapters")}>
                 Edit chapters
               </button>
             )}
-            {current.kind === "diagram" && mode !== "diagram" && (
+            {canPlace && current.kind === "diagram" && mode !== "diagram" && (
               <button className="link" onClick={() => setMode("diagram")}>
                 Edit
               </button>
@@ -401,13 +403,15 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
                 onRemove={(seen) => inSection.isPending || inSection.mutate({ media: current, remove: seen })}
               />
             )}
-            <button
-              className="link danger"
-              disabled={del.isPending}
-              onClick={() => confirm(`Remove "${current.title}"?`) && del.mutate(current.id)}
-            >
-              {del.isPending ? "Removing…" : "Remove"}
-            </button>
+            {canPlace && (
+              <button
+                className="link danger"
+                disabled={del.isPending}
+                onClick={() => confirm(`Remove "${current.title}"?`) && del.mutate(current.id)}
+              >
+                {del.isPending ? "Removing…" : "Remove"}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -590,10 +594,20 @@ function CompareEditor({
   onSave: (before: number, after: number, title: string) => Promise<void>;
   onCancel: () => void;
 }) {
-  const [before, setBefore] = useState(images[0].id);
-  const [after, setAfter] = useState(images[1].id);
+  const [before, setBefore] = useState(images[0]?.id ?? 0);
+  const [after, setAfter] = useState(images[1]?.id ?? images[0]?.id ?? 0);
   const [title, setTitle] = useState("");
   const save = useSave();
+  if (images.length < 2) {
+    return (
+      <div className="compare-editor">
+        <p className="muted small">Need at least two ready images to create a comparison.</p>
+        <div className="row-end">
+          <button onClick={onCancel}>Close</button>
+        </div>
+      </div>
+    );
+  }
   const pick = (value: number, set: (n: number) => void, label: string) => (
     <label className="row">
       <span className="muted small">{label}</span>

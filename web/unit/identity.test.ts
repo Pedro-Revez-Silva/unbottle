@@ -64,6 +64,9 @@ test("losing the session ends the view; a network failure doesn't", async () => 
   };
   await m.recheck();
   expect(actions).toEqual([]);
+  (globalThis as any).fetch = async () => new Response("bad gateway", { status: 502 });
+  await m.recheck();
+  expect(actions).toEqual([]);
   (globalThis as any).fetch = async () => new Response('{"error":"sign in required","reason":"not_member"}', { status: 401 });
   await m.recheck();
   expect(actions).toEqual(["cancel", "clear", "reload"]);

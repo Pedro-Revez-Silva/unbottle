@@ -98,16 +98,21 @@ export type LookupAnswer = { touching?: string[]; pathChanges?: string[]; summar
 export type LandAnswer = { change: Change; commit: string; replayed: boolean };
 export type ReviewAnswer = { change: Change; pr: number; revision: RevisionId; created: boolean; updated: boolean };
 
+let visibleWait: Promise<void> | null = null;
 function whenVisible(): Promise<void> {
   if (typeof document === "undefined" || document.visibilityState !== "hidden") return Promise.resolve();
-  return new Promise((resolve) => {
-    const shown = () => {
-      if (document.visibilityState === "hidden") return;
-      document.removeEventListener("visibilitychange", shown);
-      resolve();
-    };
-    document.addEventListener("visibilitychange", shown);
-  });
+  if (!visibleWait) {
+    visibleWait = new Promise((resolve) => {
+      const shown = () => {
+        if (document.visibilityState === "hidden") return;
+        document.removeEventListener("visibilitychange", shown);
+        visibleWait = null;
+        resolve();
+      };
+      document.addEventListener("visibilitychange", shown);
+    });
+  }
+  return visibleWait;
 }
 
 async function read<T>(path: string) {

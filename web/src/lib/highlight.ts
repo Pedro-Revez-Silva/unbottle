@@ -29,6 +29,21 @@ const cache = new Map<string, Token[][] | null>();
 // Every line row of a hunk asks for the same tokens; share one worker request per hunk.
 const inflight = new Map<string, Promise<Token[][] | null>>();
 
+function resetWorker() {
+  if (worker) {
+    try {
+      worker.terminate();
+    } catch {
+      // Ignore termination errors.
+    }
+    worker = null;
+  }
+  const callbacks = [...pending.values()];
+  pending.clear();
+  inflight.clear();
+  for (const cb of callbacks) cb(null);
+}
+
 function getWorker() {
   if (!worker) {
     worker = new Worker(new URL("./highlight.worker.ts", import.meta.url), { type: "module" });
@@ -36,6 +51,8 @@ function getWorker() {
       pending.get(e.data.id)?.(e.data.tokens);
       pending.delete(e.data.id);
     };
+    worker.onerror = resetWorker;
+    worker.onmessageerror = resetWorker;
   }
   return worker;
 }

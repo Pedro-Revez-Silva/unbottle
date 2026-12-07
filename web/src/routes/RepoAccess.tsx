@@ -5,6 +5,7 @@ import { AppBar } from "../components/AppBar";
 import { CopyField, RepoTabs, useRepo } from "./Repo";
 import { VisibilityBadge, visibilityWords } from "./Publications";
 import { ApiError, api, getCSRF, type RepoAccess, type RepoGrant, type VisibilityPreview, type RepoPermission, type Visibility as VisibilityLevel, type WorkspaceMember } from "../lib/api";
+import { endView } from "../lib/identity";
 import { short, useTitle } from "../lib/util";
 
 // Repository access settings: who decides access (GitHub or Unbottle), Unbottle's grants,
@@ -634,6 +635,10 @@ function BundleUpload({ name }: { name: string }) {
   const upload = useMutation({
     mutationFn: async () => {
       const res = await fetch(`/api/repos/${encodeURIComponent(name)}/bundle`, { method: "POST", headers: { "X-CSRF-Token": getCSRF() }, body: file });
+      if (res.status === 401) {
+        endView();
+        throw new Error("sign in required");
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error ?? res.statusText);
       return data as { branches: string[]; refreshed: number };

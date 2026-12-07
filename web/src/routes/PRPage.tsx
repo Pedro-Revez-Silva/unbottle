@@ -152,8 +152,8 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const drafts = (comments.data?.length ?? 0) - published;
   const tab: SideTab | undefined =
     tabChoice ??
-    (mediaItems && comments.data && pr.data
-      ? mediaItems.length || (!published && owns(me.data?.userId ?? 0, pr.data.authorId))
+    (pr.data && (mediaItems || media.isError) && (comments.data || comments.isError)
+      ? mediaItems?.length || (!published && owns(me.data?.userId ?? 0, pr.data.authorId))
         ? "media"
         : "conversation"
       : undefined);
@@ -818,17 +818,27 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             </div>
           )}
           {sideOpen && tab === "media" && (
-            <MediaPanel
-              prId={id}
-              media={mediaItems ?? []}
-              sections={sections}
-              storage={!!me.data?.storage}
-              onFocus={(f) => setFocus({ ...f })}
-              currentCode={currentCode}
-              codeOnScreen={codeOnScreen}
-              onLinkingCode={setLinkingCode}
-              canPlace={canWrite}
-            />
+            media.error ? (
+              <div className="empty-card" role="alert">
+                <strong>Couldn't load media</strong>
+                <span>{media.error.message}</span>
+                <button onClick={() => media.refetch()} disabled={media.isFetching}>
+                  {media.isFetching ? "Retrying…" : "Try again"}
+                </button>
+              </div>
+            ) : (
+              <MediaPanel
+                prId={id}
+                media={mediaItems ?? []}
+                sections={sections}
+                storage={!!me.data?.storage}
+                onFocus={(f) => setFocus({ ...f })}
+                currentCode={currentCode}
+                codeOnScreen={codeOnScreen}
+                onLinkingCode={setLinkingCode}
+                canPlace={canWrite}
+              />
+            )
           )}
           {sideOpen && tab === "details" && (
             <>
@@ -837,18 +847,36 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
             </>
           )}
           {sideOpen && tab === "conversation" && (
-            <Conversation
-              id={id}
-              comments={comments.data ?? []}
-              manifest={manifest.data}
-              onJump={(f) => setFocus(f)}
-              onResolve={(cid, r) => resolve.mutate({ cid, r })}
-              onReply={async (parentId, body) => {
-                await reply.mutateAsync({ parentId, body });
-              }}
-              github={!!p.githubNumber}
-              drafts={drafts}
-            />
+            <>
+              {comments.error && (
+                <div className="empty-card" role="alert">
+                  <strong>Couldn't load comments</strong>
+                  <span>{comments.error.message}</span>
+                  <button onClick={() => comments.refetch()} disabled={comments.isFetching}>
+                    {comments.isFetching ? "Retrying…" : "Try again"}
+                  </button>
+                </div>
+              )}
+              {(resolve.error || delPending.error) && (
+                <p className="field-error" role="alert">
+                  {resolve.error ? `Couldn't update thread: ${resolve.error.message}` : `Couldn't delete draft comment: ${delPending.error!.message}`}
+                </p>
+              )}
+              {!comments.error && (
+                <Conversation
+                  id={id}
+                  comments={comments.data ?? []}
+                  manifest={manifest.data}
+                  onJump={(f) => setFocus(f)}
+                  onResolve={(cid, r) => resolve.mutate({ cid, r })}
+                  onReply={async (parentId, body) => {
+                    await reply.mutateAsync({ parentId, body });
+                  }}
+                  github={!!p.githubNumber}
+                  drafts={drafts}
+                />
+              )}
+            </>
           )}
           </div>
         </aside>

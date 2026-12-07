@@ -1,3 +1,4 @@
+import DOMPurify from "dompurify";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { DiagramStep } from "../lib/api";
 import type { Focus } from "./DiffView";
@@ -9,10 +10,16 @@ import "./media.css";
 // for ELK with %%{init: {"layout": "elk"}}%% or frontmatter, which loads it on demand.
 let mermaidP: Promise<typeof import("mermaid").default> | null = null;
 function loadMermaid() {
-  mermaidP ??= import("mermaid").then((m) => {
-    m.default.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict", fontFamily: "inherit", layout: "dagre" });
-    return m.default;
-  });
+  mermaidP ??= import("mermaid")
+    .then((m) => {
+      m.default.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict", fontFamily: "inherit", layout: "dagre" });
+      return m.default;
+    })
+    .catch((err) => {
+      // Never cache a failed dynamic import for the lifetime of the tab.
+      mermaidP = null;
+      throw err;
+    });
   return mermaidP;
 }
 
@@ -59,7 +66,12 @@ export function DiagramPlayer({
       .then((mermaid) => mermaid.render(id, step.source))
       .then(({ svg }) => {
         if (!live || !host.current) return;
-        host.current.innerHTML = svg;
+        host.current.innerHTML = DOMPurify.sanitize(svg, {
+          USE_PROFILES: { svg: true, svgFilters: true, html: true },
+          ADD_TAGS: ["foreignObject"],
+          FORBID_TAGS: ["script", "iframe", "object", "embed"],
+          FORBID_ATTR: ["onerror", "onload", "onclick"],
+        });
         setErr(null);
         setRendered(true);
         const el = host.current.querySelector("svg");
