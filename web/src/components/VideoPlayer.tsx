@@ -67,7 +67,7 @@ export function VideoPlayer({
         src={media.url}
         poster={media.posterUrl}
         controls
-        preload="none"
+        preload={inline ? "none" : "metadata"}
         playsInline={inline}
         onPlay={(e) => {
           pauseOtherVideos(e.currentTarget);

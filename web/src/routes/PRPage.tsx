@@ -137,13 +137,13 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const toggleOutline = (open: boolean) => {
     setOutlineOpen(open);
     if (open) requestAnimationFrame(() => outlineRef.current?.querySelector<HTMLElement>("button, a[href]")?.focus());
-    else outlineButton.current?.focus();
+    else requestAnimationFrame(() => outlineButton.current?.focus());
   };
   const toggleSide = (open: boolean) => {
     setSideOpen(open);
     if (!narrow) return;
     if (open) requestAnimationFrame(() => sideRef.current?.querySelector<HTMLElement>('[role="tab"][tabindex="0"]')?.focus());
-    else sideButton.current?.focus();
+    else requestAnimationFrame(() => sideButton.current?.focus());
   };
   // Compact headers (phones, short landscape screens) keep branches and range actions one tap away.
   const [details, setDetails] = useState(false);
