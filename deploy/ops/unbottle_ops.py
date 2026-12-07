@@ -927,14 +927,21 @@ def cmd_preflight(args):
         status = {"encrypted": "ok", "unknown": "warn"}.get(state, "warn" if args.accept_unencrypted_storage else "fail")
         add("storage encryption (Docker volumes)", status, detail + (" — accepted with --accept-unencrypted-storage" if status == "warn" and state == "not encrypted" else ""))
     if args.backup_dir:
-        state, detail = storage_encryption(args.backup_dir)
-        add("storage encryption (backup directory)", "ok" if state == "encrypted" else "warn",
-            detail + ("" if state == "encrypted" else "; backups are age-encrypted, but keep restored/plaintext work off this disk"))
-        st = os.lstat(args.backup_dir)
-        add("backup directory", "ok" if stat.S_ISDIR(st.st_mode) and not st.st_mode & 0o077 else "fail",
-            f"mode {stat.S_IMODE(st.st_mode):o} (want 700, a real directory)")
-        free = shutil.disk_usage(args.backup_dir).free
-        add("backup space", "ok", f"{free // (1 << 30)} GiB free in {args.backup_dir}")
+        try:
+            st = os.lstat(args.backup_dir)
+        except OSError as e:
+            add("backup directory", "fail", f"{args.backup_dir}: {e}")
+        else:
+            state, detail = storage_encryption(args.backup_dir)
+            add("storage encryption (backup directory)", "ok" if state == "encrypted" else "warn",
+                detail + ("" if state == "encrypted" else "; backups are age-encrypted, but keep restored/plaintext work off this disk"))
+            add("backup directory", "ok" if stat.S_ISDIR(st.st_mode) and not st.st_mode & 0o077 else "fail",
+                f"mode {stat.S_IMODE(st.st_mode):o} (want 700, a real directory)")
+            if stat.S_ISDIR(st.st_mode):
+                free = shutil.disk_usage(args.backup_dir).free
+                free_gib = free / (1 << 30)
+                space_status = "fail" if free < (1 << 30) else ("warn" if free < 5 * (1 << 30) else "ok")
+                add("backup space", space_status, f"{free_gib:.1f} GiB free in {args.backup_dir}")
 
     vols = project_volumes(args.project)
     for key in DEFAULT_VOLUMES:
@@ -963,49 +970,63 @@ def cmd_preflight(args):
         except OpsError as e:
             add("env file permissions", "fail", str(e))
         envv = parse_env(args.env_file) if os.path.isfile(args.env_file) else {}
-        url = envv.get("UNBOTTLE_PUBLIC_URL", "")
+        url = envv.get("UNBOTTLE_PUBLIC_URL") or ""
         add("public URL", "ok" if url.startswith("https://") else "fail", "https" if url.startswith("https://") else f"not https: {url or 'unset'}")
-        sec = envv.get("UNBOTTLE_SECRET", "")
-        add("UNBOTTLE_SECRET", "ok" if len(sec) >= 32 else "fail", "set (32+ characters; keep it with the encrypted backups)" if len(sec) >= 32 else "missing or shorter than 32 characters")
-        mode = envv.get("UNBOTTLE_AUTH_MODE", "workos")
+        sec = envv.get("UNBOTTLE_SECRET") or ""
+        sec_file = envv.get("UNBOTTLE_SECRET_FILE") or ""
+        add("UNBOTTLE_SECRET", "ok" if len(sec) >= 32 or sec_file else "fail",
+            "configured via _FILE" if sec_file else ("set (32+ characters; keep it with the encrypted backups)" if len(sec) >= 32 else "missing or shorter than 32 characters"))
+        mode = envv.get("UNBOTTLE_AUTH_MODE") or "workos"
         workos = [k for k in ("UNBOTTLE_WORKOS_CLIENT_ID", "UNBOTTLE_WORKOS_TENANTS") if not envv.get(k)]
         if not (envv.get("UNBOTTLE_WORKOS_API_KEY") or envv.get("UNBOTTLE_WORKOS_API_KEY_FILE")):
             workos.append("UNBOTTLE_WORKOS_API_KEY(_FILE)")
         if mode == "workos":
             add("WorkOS configuration", "ok" if not workos else "fail",
                 "complete" if not workos else f"missing {', '.join(workos)}: the server refuses to start (live WorkOS setup is an external gate)")
+            if not (envv.get("UNBOTTLE_WORKOS_WEBHOOK_SECRET") or envv.get("UNBOTTLE_WORKOS_WEBHOOK_SECRET_FILE")):
+                add("WorkOS webhooks", "warn", "UNBOTTLE_WORKOS_WEBHOOK_SECRET(_FILE) is unset: revocations rely on polling interval")
+            if (envv.get("UNBOTTLE_WORKOS_ALLOW_IMPERSONATION") or "").lower() in ("1", "true", "on"):
+                add("WorkOS impersonation", "warn", "UNBOTTLE_WORKOS_ALLOW_IMPERSONATION is enabled; leave unset in production")
         else:
             add("sign-in mode", "warn", f"UNBOTTLE_AUTH_MODE={mode}: not the secure hosted mode")
-        bind = envv.get("UNBOTTLE_HTTP_BIND", "127.0.0.1:7420")
+        if envv.get("UNBOTTLE_SETUP_TOKEN"):
+            add("setup token", "warn", "UNBOTTLE_SETUP_TOKEN is still set; remove it once setup is complete")
+        bind = envv.get("UNBOTTLE_HTTP_BIND") or "127.0.0.1:7420"
         add("Unbottle bind", "ok" if is_loopback_bind(bind.rsplit(":", 1)[0].strip("[]")) else "fail", bind)
-        ep = envv.get("UNBOTTLE_S3_ENDPOINT", "minio:9000")
+        ep = envv.get("UNBOTTLE_S3_ENDPOINT") or "minio:9000"
+        if not (envv.get("UNBOTTLE_S3_SECRET_KEY") or envv.get("UNBOTTLE_S3_SECRET_KEY_FILE")) and not envv.get("UNBOTTLE_STORAGE_DIR"):
+            add("media storage secret", "fail", "UNBOTTLE_S3_SECRET_KEY(_FILE) is unset while S3 endpoint is configured")
         if ep.split(":")[0] == "minio":
             add("media storage", "ok", "bundled MinIO: media is in the minio-data volume and included in full backups")
         elif ep:
             add("media storage", "warn" if envv.get("UNBOTTLE_S3_SSL") == "true" else "fail",
                 f"external S3 ({'TLS' if envv.get('UNBOTTLE_S3_SSL') == 'true' else 'NO TLS'}): not in volume backups; enable bucket versioning, "
                 "server-side encryption and its own backups (use backup --no-media-volume)")
-        lite = envv.get("LITESTREAM_ENDPOINT", "http://minio:9000")
+        lite = envv.get("LITESTREAM_ENDPOINT") or "http://minio:9000"
         add("Litestream replica", "warn" if "minio:9000" in lite else "ok",
             "replicates into the bundled MinIO on the same host: not disaster recovery; point it off-host with encryption at rest"
             if "minio:9000" in lite else f"off-host endpoint configured; ensure the bucket is encrypted at rest (Litestream 0.5 has no client-side encryption)")
     if args.secrets_dir:
-        st = os.lstat(args.secrets_dir)
-        add("secrets directory (host)", "ok" if stat.S_ISDIR(st.st_mode) and host_protected(args.secrets_dir) else "fail",
-            "other host users cannot reach it" if host_protected(args.secrets_dir) else "reachable by other host users: chmod 700 it or deploy/")
-        unreadable = [] if container_readable(st, 0o5) else [args.secrets_dir + "/"]
         try:
-            names = sorted(os.listdir(args.secrets_dir))
-        except PermissionError:
-            names = []  # owned by 10001 and private, as recommended; the operator can't list it
-        for n in names:
-            fst = os.lstat(os.path.join(args.secrets_dir, n))
-            if n != ".gitignore" and stat.S_ISREG(fst.st_mode) and not container_readable(fst, 0o4):
-                unreadable.append(n)
-        add("secrets directory (container)", "ok" if not unreadable else "warn",
-            "readable by the container user 10001" if not unreadable else
-            f"uid 10001 cannot read {', '.join(unreadable)}: *_FILE settings pointing there will fail at start-up. "
-            "Recommended: sudo chown -R 10001:10001 the directory, mode 0700, files 0400 (deploy/ itself stays private to the operator)")
+            st = os.lstat(args.secrets_dir)
+        except OSError as e:
+            add("secrets directory (host)", "fail", f"{args.secrets_dir}: {e}")
+        else:
+            add("secrets directory (host)", "ok" if stat.S_ISDIR(st.st_mode) and host_protected(args.secrets_dir) else "fail",
+                "other host users cannot reach it" if host_protected(args.secrets_dir) else "reachable by other host users: chmod 700 it or deploy/")
+            unreadable = [] if container_readable(st, 0o5) else [args.secrets_dir + "/"]
+            try:
+                names = sorted(os.listdir(args.secrets_dir))
+            except PermissionError:
+                names = []  # owned by 10001 and private, as recommended; the operator can't list it
+            for n in names:
+                fst = os.lstat(os.path.join(args.secrets_dir, n))
+                if n != ".gitignore" and stat.S_ISREG(fst.st_mode) and not container_readable(fst, 0o4):
+                    unreadable.append(n)
+            add("secrets directory (container)", "ok" if not unreadable else "warn",
+                "readable by the container user 10001" if not unreadable else
+                f"uid 10001 cannot read {', '.join(unreadable)}: *_FILE settings pointing there will fail at start-up. "
+                "Recommended: sudo chown -R 10001:10001 the directory, mode 0700, files 0400 (deploy/ itself stays private to the operator)")
     if args.recipients:
         try:
             r = read_recipients(args.recipients)

@@ -451,9 +451,10 @@ In the walkthrough panel, each proposal shows as a banner ("@bot proposed a walk
   worker coordination currently assume one process.
 - Hosted repositories support Git smart HTTP, branch administration and native
   protected merges. GitHub mirrors still use GitHub for code writes and merges.
-  SSH Git hosting, Git LFS, native CI/required checks, native auto-merge, code-owner
+  SSH Git hosting, Git LFS, built-in CI runners, native auto-merge, code-owner
   and signed-commit policies, external code publication and social integration
-  remain phase-two work. Ordinary repositories use Git. The opt-in Continuous Lab
+  remain phase-two work (required checks can be reported by external CI via the
+  checks API). Ordinary repositories use Git. The opt-in Continuous Lab
   is an experimental independent backend with bounded snapshots and no claim of
   production scale or arbitrary CI validation. See [hosting limits](docs/repository-hosting.md)
   and [Continuous Lab](docs/continuous-lab.md).

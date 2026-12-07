@@ -497,5 +497,56 @@ class OpsSafety(unittest.TestCase):
         self.assertEqual(r["archives"]["unbottle-data.tar.age"]["hardlinks"], 1)
 
 
+class PreflightUnitTests(unittest.TestCase):
+    def test_preflight_handles_empty_values_missing_dirs_and_security_warnings(self):
+        tmp = tempfile.mkdtemp(prefix="unbottle-preflight-test-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        env_path = os.path.join(tmp, ".env")
+        with open(env_path, "w", encoding="utf-8") as f:
+            f.write(
+                "UNBOTTLE_PUBLIC_URL=https://unbottle.example.com\n"
+                "UNBOTTLE_SECRET_FILE=/run/secrets/unbottle/secret\n"
+                "UNBOTTLE_AUTH_MODE=\n"
+                "UNBOTTLE_WORKOS_CLIENT_ID=client_123\n"
+                "UNBOTTLE_WORKOS_TENANTS=acme=org_123\n"
+                "UNBOTTLE_WORKOS_API_KEY_FILE=/run/secrets/unbottle/workos\n"
+                "UNBOTTLE_WORKOS_ALLOW_IMPERSONATION=true\n"
+                "UNBOTTLE_SETUP_TOKEN=stale-token\n"
+                "UNBOTTLE_HTTP_BIND=\n"
+                "UNBOTTLE_S3_ENDPOINT=\n"
+                "UNBOTTLE_S3_SECRET_KEY=secret123\n"
+                "LITESTREAM_ENDPOINT=\n"
+            )
+        os.chmod(env_path, 0o600)
+
+        def fake_docker(*args, **_):
+            if args[:1] == ("version",):
+                return subprocess.CompletedProcess(args, 0, stdout="27.0.0\n", stderr="")
+            if args[:1] == ("info",):
+                return subprocess.CompletedProcess(args, 0, stdout=tmp + "\n", stderr="")
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        out = io.StringIO()
+        with mock.patch.object(ops, "docker", fake_docker), \
+                mock.patch.object(ops, "project_volumes", return_value={"unbottle-data": "p_unbottle-data", "minio-data": "p_minio-data"}), \
+                mock.patch.object(ops, "storage_encryption", return_value=("encrypted", "dm-crypt")), \
+                contextlib.redirect_stdout(out):
+            ops.main([
+                "preflight", "--json", "--project", "p",
+                "--env-file", env_path,
+                "--backup-dir", os.path.join(tmp, "does-not-exist"),
+                "--secrets-dir", os.path.join(tmp, "no-secrets"),
+            ])
+        checks = {c["check"]: c for c in json.loads(out.getvalue())["checks"]}
+        self.assertEqual(checks["UNBOTTLE_SECRET"]["status"], "ok")
+        self.assertEqual(checks["WorkOS configuration"]["status"], "ok")
+        self.assertEqual(checks["Litestream replica"]["status"], "warn")
+        self.assertEqual(checks["setup token"]["status"], "warn")
+        self.assertEqual(checks["WorkOS impersonation"]["status"], "warn")
+        self.assertEqual(checks["WorkOS webhooks"]["status"], "warn")
+        self.assertEqual(checks["backup directory"]["status"], "fail")
+        self.assertEqual(checks["secrets directory (host)"]["status"], "fail")
+
+
 if __name__ == "__main__":
     unittest.main()

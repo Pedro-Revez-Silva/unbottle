@@ -100,6 +100,7 @@ this shell helper after reviewing the recovered configuration:
 
 ```sh
 ubrc() {
+  UNBOTTLE_SECRETS_DIR=/secure/unbottle-recovery/deploy/secrets \
   docker compose -p unbottle-recovery -f deploy/compose.yml \
     --env-file /secure/unbottle-recovery/deploy/.env "$@"
 }

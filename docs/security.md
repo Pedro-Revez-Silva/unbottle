@@ -308,10 +308,11 @@ Access to a repository requires all of:
 Changing an existing GitHub repository to native authority requires its current
 administrator and a typed repository-name confirmation. Grant changes, transport
 changes and orphan recovery are audited. Last-admin protection prevents accidental
-loss of management access. New hosted repositories use generated server storage
-paths and accept branch content only through verified Git bundles, not client-named
-server paths. Full Git hosting and protected branches are separate work. See
-[repository permissions](repository-permissions.md) for the exact policies and routes.
+loss of management access. New hosted repositories use generated server storage paths and accept branch
+content through authenticated Git smart HTTP and verified Git bundles, with
+native branch protections and required checks enforced on pushes and merges. See
+[repository permissions](repository-permissions.md) and
+[hosting and protection](repository-hosting.md) for the exact policies and routes.
 
 No bot token, GitHub App installation or other user's credentials ever confer access.
 Requests without an identity get nothing (they are not treated as administrators);
@@ -640,8 +641,9 @@ revocations or other native policy changes.
   bundle imports, branch APIs and native merges share permission and protection
   checks. Repository reads and transport grant access to that repository's source
   objects; hidden Git refs are not a private-workspace boundary. See
-  [hosting and protection](repository-hosting.md). SSH, native CI/required checks,
-  signed-commit requirements and directory-level source permissions are not implemented.
+  [hosting and protection](repository-hosting.md). SSH, built-in CI runners,
+  signed-commit requirements and directory-level source permissions are not implemented
+  (external CI and agents can report required checks through the checks API).
 - Reading state uses stable local user IDs. Pre-upgrade viewed rows have no
   timestamp or historical login record; migration can drop ambiguous rows but
   cannot detect every rename/reuse that happened before the upgrade.
