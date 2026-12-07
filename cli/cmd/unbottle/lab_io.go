@@ -64,7 +64,7 @@ func labDo(method, path string, in any) (*http.Response, error) {
 	if t := envOr("UNBOTTLE_TOKEN", cfg.tokenFor(base)); t != "" {
 		req.Header.Set("Authorization", "Bearer "+t)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := cliHTTP.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("can't reach Unbottle at %s (set UNBOTTLE_URL): %w", base, err)
 	}

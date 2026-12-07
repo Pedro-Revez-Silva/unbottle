@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 )
 
 const usage = `unbottle — PR reviews with walkthroughs, video and diagrams
@@ -30,9 +31,9 @@ Usage:
   unbottle pr view <id>                         open in the browser
   unbottle pr context <id> [-since SHA] [-json] agent-ready context (markdown by default)
   unbottle pr comment <id> -body B [-file F -line N] [-reply-to C] [-pending]
-  unbottle pr review <id> -approve | -request-changes | -comment [-body B]
+  unbottle pr review <id> -approve | -request-changes | -comment [-body B] [-head SHA]
   unbottle pr status <id>                       reviews, checks and merge blockers
-  unbottle pr merge <id> [-method squash|merge|rebase|fast-forward] [-auto | -disable-auto]
+  unbottle pr merge <id> [-method squash|merge|rebase|fast-forward] [-head SHA] [-auto | -disable-auto]
                                                 (merges exactly the head shown by pr status)
   unbottle pr propose-walkthrough <id> <file.json>  propose a reading order ({"rationale":..., "sections":[{"title","body","hunks":[ids]}]})
   unbottle media add <id> <file>... [-title T] [-group G] [-commit SHA]   upload videos, images or HTML
@@ -168,9 +169,9 @@ func main() {
 	case "auth git-credential":
 		err = gitCredential(args)
 	case "auth logout":
-		err = authLogout()
+		err = authLogout(args)
 	case "auth status":
-		err = authStatus()
+		err = authStatus(args)
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
@@ -218,20 +219,20 @@ func prCreate(args []string) error {
 	if err != nil || branch == "HEAD" {
 		return errors.New("not on a branch")
 	}
-	r, err := findRepo()
+	r, remoteName, err := findRepo()
 	if err != nil {
 		return err
 	}
 	// The server reads the branch from GitHub, or from its own copy for a hosted
 	// repository, so it must be pushed and up to date.
 	local, _ := git("rev-parse", "HEAD")
-	remote, err := git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch)
+	remote, err := git("rev-parse", "--verify", "--quiet", "refs/remotes/"+remoteName+"/"+branch)
 	if (r.GitHubOwner != "" || r.Native) && (err != nil || remote != local) {
-		return fmt.Errorf("branch %s isn't pushed (or is behind); run: git push -u origin %s", branch, branch)
+		return fmt.Errorf("branch %s isn't pushed (or is behind); run: git push -u %s %s", branch, remoteName, branch)
 	}
 	if *baseRef == "" {
-		if b, err := git("symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil {
-			*baseRef = strings.TrimPrefix(b, "origin/")
+		if b, err := git("symbolic-ref", "--short", "refs/remotes/"+remoteName+"/HEAD"); err == nil {
+			*baseRef = strings.TrimPrefix(b, remoteName+"/")
 		} else {
 			*baseRef = "main"
 		}
@@ -261,37 +262,49 @@ func prCreate(args []string) error {
 	return nil
 }
 
-// findRepo matches the working copy to a registered repo by GitHub remote, then by path.
-func findRepo() (repo, error) {
+// findRepo matches the working copy to a registered repo by remote (preferring "unbottle"
+// for hosted repos, then "origin"), then by local path. Returns the matched remote name.
+func findRepo() (repo, string, error) {
 	var repos []repo
 	if err := call("GET", "/api/repos", nil, &repos); err != nil {
-		return repo{}, err
+		return repo{}, "", err
 	}
-	remote, _ := git("remote", "get-url", "origin")
-	owner, name := parseRemote(remote)
 	top, _ := git("rev-parse", "--show-toplevel")
-	if id, ok := nativeRemoteID(remote, base); ok {
-		// A clone of a repository hosted by this server (unbottle repo clone): its stable ID.
-		for _, r := range repos {
-			if r.ID == id && r.Native {
-				return r, nil
+	var lastOwner, lastName string
+	for _, rname := range []string{"unbottle", "origin"} {
+		remote, err := git("remote", "get-url", rname)
+		if err != nil || remote == "" {
+			continue
+		}
+		if id, ok := nativeRemoteID(remote, base); ok {
+			// A clone of a repository hosted by this server (unbottle repo clone): its stable ID.
+			for _, r := range repos {
+				if r.ID == id && r.Native {
+					return r, rname, nil
+				}
+			}
+			return repo{}, "", fmt.Errorf("%s is repository %d on %s, which you can't see in this workspace", rname, id, base)
+		}
+		owner, name := parseRemote(remote)
+		if owner != "" {
+			lastOwner, lastName = owner, name
+			for _, r := range repos {
+				if strings.EqualFold(r.GitHubOwner, owner) && strings.EqualFold(r.GitHubRepo, name) {
+					return r, rname, nil
+				}
 			}
 		}
-		return repo{}, fmt.Errorf("origin is repository %d on %s, which you can't see in this workspace", id, base)
 	}
 	for _, r := range repos {
-		if owner != "" && strings.EqualFold(r.GitHubOwner, owner) && strings.EqualFold(r.GitHubRepo, name) {
-			return r, nil
-		}
 		if top != "" && r.Source == top {
-			return r, nil
+			return r, "origin", nil
 		}
 	}
 	hint := top
-	if owner != "" {
-		hint = owner + "/" + name
+	if lastOwner != "" {
+		hint = lastOwner + "/" + lastName
 	}
-	return repo{}, fmt.Errorf("this repository isn't registered in Unbottle; run: unbottle repo add %s", hint)
+	return repo{}, "", fmt.Errorf("this repository isn't registered in Unbottle; run: unbottle repo add %s", hint)
 }
 
 // nativeRemoteID recognises this server's Git URL for a hosted repository,
@@ -320,12 +333,17 @@ func nativeRemoteID(remote, server string) (int64, bool) {
 }
 
 func parseRemote(u string) (string, string) {
-	u = strings.TrimSuffix(strings.TrimSpace(u), ".git")
-	for _, p := range []string{"git@github.com:", "ssh://git@github.com/", "https://github.com/"} {
+	u = strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(u), "/"), ".git")
+	for _, p := range []string{"git@github.com:", "ssh://git@github.com/"} {
 		if strings.HasPrefix(u, p) {
-			if parts := strings.Split(strings.TrimPrefix(u, p), "/"); len(parts) == 2 {
+			if parts := strings.Split(strings.TrimPrefix(u, p), "/"); len(parts) == 2 && parts[0] != "" && parts[1] != "" {
 				return parts[0], parts[1]
 			}
+		}
+	}
+	if parsed, err := url.Parse(u); err == nil && (strings.EqualFold(parsed.Scheme, "https") || strings.EqualFold(parsed.Scheme, "http")) && strings.EqualFold(parsed.Host, "github.com") {
+		if parts := strings.Split(strings.Trim(parsed.Path, "/"), "/"); len(parts) == 2 && parts[0] != "" && parts[1] != "" {
+			return parts[0], parts[1]
 		}
 	}
 	return "", ""
@@ -352,16 +370,13 @@ func prList(args []string) error {
 }
 
 func prView(args []string) error {
-	if len(args) < 1 {
-		return errors.New("usage: unbottle pr view <id>")
+	id, _, err := idArg(args, "pr view")
+	if err != nil {
+		return err
 	}
-	u := base + "/prs/" + args[0]
+	u := base + "/prs/" + id
 	fmt.Println(u)
-	for _, opener := range []string{"xdg-open", "open"} {
-		if _, err := exec.LookPath(opener); err == nil {
-			return exec.Command(opener, u).Start()
-		}
-	}
+	openBrowser(u)
 	return nil
 }
 
@@ -496,6 +511,7 @@ func prReview(args []string) error {
 	changes := fs.Bool("request-changes", false, "request changes")
 	fs.Bool("comment", false, "comment without a verdict (default)")
 	body := fs.String("body", "", "review summary (use - to read stdin)")
+	head := fs.String("head", "", "commit SHA reviewed (defaults to current PR head)")
 	fs.Parse(rest)
 	if *body == "-" {
 		b, _ := io.ReadAll(os.Stdin)
@@ -508,12 +524,26 @@ func prReview(args []string) error {
 	if *changes {
 		event = "REQUEST_CHANGES"
 	}
+	headSHA := strings.TrimSpace(*head)
+	if headSHA == "" {
+		var cur struct {
+			HeadSHA string `json:"headSha"`
+		}
+		if err := call("GET", "/api/prs/"+id, nil, &cur); err != nil {
+			return err
+		}
+		headSHA = cur.HeadSHA
+	}
+	payload := map[string]string{"event": event, "body": *body}
+	if headSHA != "" {
+		payload["headSha"] = headSHA
+	}
 	var out struct {
 		State     string     `json:"state"`
 		GitHubURL string     `json:"githubUrl"`
 		Sync      *syncState `json:"sync"`
 	}
-	if err := call("POST", "/api/prs/"+id+"/reviews", map[string]string{"event": event, "body": *body}, &out); err != nil {
+	if err := call("POST", "/api/prs/"+id+"/reviews", payload, &out); err != nil {
 		return err
 	}
 	fmt.Printf("Review submitted: %s%s\n", out.State, out.Sync.describe(out.GitHubURL))
@@ -560,12 +590,16 @@ func prStatus(args []string) error {
 		Blockers   []string `json:"blockers"`
 		CanMerge   bool     `json:"canMerge"`
 		Unresolved int      `json:"unresolved"`
+		HeadSHA    string   `json:"headSha"`
 		Native     *struct {
 			RequiredChecks []requiredCheckIn `json:"requiredChecks"`
 		} `json:"native"`
 	}
 	if err := call("GET", "/api/prs/"+id+"/status", nil, &st); err != nil {
 		return err
+	}
+	if st.HeadSHA != "" {
+		fmt.Printf("Head: %s\n", st.HeadSHA)
 	}
 	fmt.Println("Reviews:")
 	if len(st.Reviewers) == 0 {
@@ -611,16 +645,34 @@ func prMerge(args []string) error {
 	}
 	fs := flag.NewFlagSet("pr merge", flag.ExitOnError)
 	method := fs.String("method", "squash", "squash | merge | rebase (GitHub) | fast-forward (hosted by Unbottle)")
+	head := fs.String("head", "", "expected head SHA to merge (from pr status)")
 	auto := fs.Bool("auto", false, "let GitHub merge once requirements pass")
 	noAuto := fs.Bool("disable-auto", false, "turn auto-merge off")
 	fs.Parse(rest)
+	if *auto && *noAuto {
+		return errors.New("pass either -auto or -disable-auto, not both")
+	}
+	headSHA := strings.TrimSpace(*head)
+	if (*auto || !*noAuto) && headSHA == "" {
+		var cur struct {
+			HeadSHA string `json:"headSha"`
+		}
+		if err := call("GET", "/api/prs/"+id, nil, &cur); err != nil {
+			return err
+		}
+		headSHA = cur.HeadSHA
+	}
 	if *auto || *noAuto {
 		var am struct {
 			Enabled   bool   `json:"enabled"`
 			Method    string `json:"method"`
 			EnabledBy string `json:"enabledBy"`
 		}
-		if err := call("PUT", "/api/prs/"+id+"/auto-merge", map[string]any{"enabled": *auto, "method": *method}, &am); err != nil {
+		payload := map[string]any{"enabled": *auto, "method": *method}
+		if *auto && headSHA != "" {
+			payload["expectedHeadSha"] = headSHA
+		}
+		if err := call("PUT", "/api/prs/"+id+"/auto-merge", payload, &am); err != nil {
 			return err
 		}
 		if am.Enabled {
@@ -630,18 +682,10 @@ func prMerge(args []string) error {
 		}
 		return nil
 	}
-	// Merge exactly the head this command saw: if someone pushes meanwhile, the server
-	// refuses instead of merging unreviewed commits.
-	var cur struct {
-		HeadSHA string `json:"headSha"`
-	}
-	if err := call("GET", "/api/prs/"+id, nil, &cur); err != nil {
-		return err
-	}
 	var out struct {
 		SHA string `json:"sha"`
 	}
-	if err := call("POST", "/api/prs/"+id+"/merge", map[string]string{"method": *method, "expectedHeadSha": cur.HeadSHA}, &out); err != nil {
+	if err := call("POST", "/api/prs/"+id+"/merge", map[string]string{"method": *method, "expectedHeadSha": headSHA}, &out); err != nil {
 		return err
 	}
 	fmt.Printf("Merged as %s\n", out.SHA)
@@ -814,7 +858,9 @@ func upload(path, file, title, group string) error {
 		Kind   string `json:"kind"`
 		Status string `json:"status"`
 	}
-	json.NewDecoder(resp.Body).Decode(&out)
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return fmt.Errorf("decode upload response: %w", err)
+	}
 	for _, m := range out {
 		fmt.Printf("Uploaded %s as %s %d (%s)\n", filepath.Base(file), m.Kind, m.ID, m.Status)
 	}
@@ -949,6 +995,8 @@ func call(method, path string, in, out any) error {
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
+var cliHTTP = &http.Client{Timeout: 2 * time.Minute}
+
 func do(method, path string, body io.Reader, ct string) (*http.Response, error) {
 	req, err := http.NewRequest(method, base+path, body)
 	if err != nil {
@@ -960,7 +1008,7 @@ func do(method, path string, body io.Reader, ct string) (*http.Response, error) 
 	if t := envOr("UNBOTTLE_TOKEN", cfg.tokenFor(base)); t != "" {
 		req.Header.Set("Authorization", "Bearer "+t)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := cliHTTP.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("can't reach Unbottle at %s (set UNBOTTLE_URL): %w", base, err)
 	}
@@ -973,7 +1021,7 @@ func do(method, path string, body io.Reader, ct string) (*http.Response, error) 
 		var e struct {
 			Error string `json:"error"`
 		}
-		b, _ := io.ReadAll(resp.Body)
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		if json.Unmarshal(b, &e) == nil && e.Error != "" {
 			return nil, errors.New(e.Error)
 		}

@@ -183,7 +183,10 @@ func secretsHistory(ctx context.Context, api *chAPI, repo string, rest []string)
 }
 
 func secretsPush(ctx context.Context, api *chAPI, repo string, rest []string) error {
-	flags, paths := splitFlags(rest, "dir")
+	flags, paths, err := splitFlags(rest, "dir")
+	if err != nil {
+		return err
+	}
 	dir := flags["dir"]
 	if dir == "" {
 		dir = "."

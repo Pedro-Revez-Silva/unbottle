@@ -47,9 +47,29 @@ func TestGitCredentialHelper(t *testing.T) {
 }
 
 func TestSplitFlags(t *testing.T) {
-	f, pos := splitFlags([]string{"notes", "-rev", "main", "src", "-n=5"}, "rev", "n")
-	if f["rev"] != "main" || f["n"] != "5" || strings.Join(pos, ",") != "notes,src" {
-		t.Fatalf("%v %v", f, pos)
+	f, pos, err := splitFlags([]string{"notes", "-rev", "main", "src", "-n=5"}, "rev", "n")
+	if err != nil || f["rev"] != "main" || f["n"] != "5" || strings.Join(pos, ",") != "notes,src" {
+		t.Fatalf("%v %v %v", f, pos, err)
+	}
+	if _, _, err := splitFlags([]string{"notes", "-unknown"}, "rev"); err == nil {
+		t.Fatal("expected error for unknown flag")
+	}
+	if _, _, err := splitFlags([]string{"notes", "-rev"}, "rev"); err == nil {
+		t.Fatal("expected error for missing flag value")
+	}
+}
+
+func TestParseRemoteHTTPSCredentialsAndSlashes(t *testing.T) {
+	for _, u := range []string{
+		"https://github.com/acme/unbottle.git",
+		"https://user:tok@github.com/acme/unbottle.git/",
+		"https://github.com/acme/unbottle/",
+		"git@github.com:acme/unbottle.git",
+	} {
+		o, r := parseRemote(u)
+		if o != "acme" || r != "unbottle" {
+			t.Fatalf("parseRemote(%q) = %q, %q", u, o, r)
+		}
 	}
 }
 

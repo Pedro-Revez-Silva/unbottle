@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -35,16 +36,31 @@ func configPath() string {
 	return filepath.Join(dir, "unbottle", "config.json")
 }
 
-func loadConfig() config {
+func loadConfigStrict() (config, error) {
 	var c config
-	if b, err := os.ReadFile(configPath()); err == nil {
-		json.Unmarshal(b, &c)
+	b, err := os.ReadFile(configPath())
+	if err != nil && !os.IsNotExist(err) {
+		return config{}, err
+	}
+	if len(b) > 0 {
+		if err := json.Unmarshal(b, &c); err != nil {
+			return config{}, fmt.Errorf("parse %s: %w", configPath(), err)
+		}
 	}
 	if c.Tokens == nil {
 		c.Tokens = map[string]string{}
 	}
 	if c.Logins == nil {
 		c.Logins = map[string]string{}
+	}
+	return c, nil
+}
+
+func loadConfig() config {
+	c, err := loadConfigStrict()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "unbottle: warning: %v\n", err)
+		return config{Tokens: map[string]string{}, Logins: map[string]string{}}
 	}
 	return c
 }
@@ -99,13 +115,16 @@ func authLogin(args []string) error {
 			return
 		}
 		q := r.URL.Query()
-		if q.Get("nonce") != nonce || q.Get("token") == "" {
+		gotNonce := q.Get("nonce")
+		if len(gotNonce) != len(nonce) || subtle.ConstantTimeCompare([]byte(gotNonce), []byte(nonce)) != 1 || q.Get("token") == "" {
 			http.Error(w, "unexpected sign-in response", http.StatusBadRequest)
-			done <- result{err: errors.New("sign-in response didn't match this login attempt")}
 			return
 		}
 		fmt.Fprint(w, "<!doctype html><title>Unbottle</title><body style='font:16px system-ui;text-align:center;padding:60px'>Signed in to Unbottle. You can close this tab.</body>")
-		done <- result{token: q.Get("token"), login: q.Get("login")}
+		select {
+		case done <- result{token: q.Get("token"), login: q.Get("login")}:
+		default:
+		}
 	})}
 	go srv.Serve(ln)
 	defer srv.Shutdown(context.Background())
@@ -119,7 +138,10 @@ func authLogin(args []string) error {
 		if res.err != nil {
 			return res.err
 		}
-		c := loadConfig()
+		c, err := loadConfigStrict()
+		if err != nil {
+			return err
+		}
 		c.URL = base
 		c.Tokens[base] = res.token
 		c.Logins[base] = res.login
@@ -137,18 +159,55 @@ func authLogin(args []string) error {
 	}
 }
 
-func authLogout() error {
-	c := loadConfig()
+func authLogout(args []string) error {
+	fs := flag.NewFlagSet("auth logout", flag.ExitOnError)
+	server := fs.String("server", "", "Unbottle URL (default: current)")
+	fs.Parse(args)
+	if *server != "" {
+		base = trimSlash(*server)
+	}
+	c, err := loadConfigStrict()
+	if err != nil {
+		return err
+	}
+	tok := c.Tokens[base]
+	revoked := false
+	if tok != "" {
+		var tokens []struct {
+			ID     int64  `json:"id"`
+			Prefix string `json:"prefix"`
+		}
+		if call("GET", "/api/tokens", nil, &tokens) == nil {
+			for _, t := range tokens {
+				if t.Prefix != "" && strings.HasPrefix(tok, t.Prefix) {
+					if call("DELETE", fmt.Sprintf("/api/tokens/%d", t.ID), nil, nil) == nil {
+						revoked = true
+					}
+					break
+				}
+			}
+		}
+	}
 	delete(c.Tokens, base)
 	delete(c.Logins, base)
 	if err := c.save(); err != nil {
 		return err
 	}
-	fmt.Printf("Signed out of %s (the token remains listed in Settings until revoked)\n", base)
+	if revoked {
+		fmt.Printf("Signed out of %s and revoked its API token\n", base)
+	} else {
+		fmt.Printf("Signed out of %s (the token remains listed in Settings until revoked)\n", base)
+	}
 	return nil
 }
 
-func authStatus() error {
+func authStatus(args []string) error {
+	fs := flag.NewFlagSet("auth status", flag.ExitOnError)
+	server := fs.String("server", "", "Unbottle URL (default: current)")
+	fs.Parse(args)
+	if *server != "" {
+		base = trimSlash(*server)
+	}
 	var me struct {
 		User   string `json:"user"`
 		Auth   bool   `json:"auth"`

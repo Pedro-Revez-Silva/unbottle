@@ -41,27 +41,48 @@ type repoDetail struct {
 }
 
 // splitFlags separates "-rev R" (or -rev=R) from positional arguments in any order.
-func splitFlags(args []string, valued ...string) (map[string]string, []string) {
+// Unknown flags and missing values return an error instead of being treated as positional args.
+func splitFlags(args []string, valued ...string) (map[string]string, []string, error) {
 	flags := map[string]string{}
 	var pos []string
+	afterDashDash := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
+		if afterDashDash {
+			pos = append(pos, a)
+			continue
+		}
+		if a == "--" {
+			afterDashDash = true
+			continue
+		}
 		matched := false
 		for _, f := range valued {
 			for _, p := range []string{"-" + f, "--" + f} {
-				if a == p && i+1 < len(args) {
+				if a == p {
+					if i+1 >= len(args) {
+						return nil, nil, fmt.Errorf("flag %s requires a value", a)
+					}
 					flags[f], matched = args[i+1], true
 					i++
+					break
 				} else if v, ok := strings.CutPrefix(a, p+"="); ok {
 					flags[f], matched = v, true
+					break
 				}
+			}
+			if matched {
+				break
 			}
 		}
 		if !matched {
+			if strings.HasPrefix(a, "-") && a != "-" {
+				return nil, nil, fmt.Errorf("unknown flag %s", a)
+			}
 			pos = append(pos, a)
 		}
 	}
-	return flags, pos
+	return flags, pos, nil
 }
 
 func repoPath(name, rest string) string { return "/api/repos/" + url.PathEscape(name) + rest }
@@ -185,7 +206,10 @@ type treeOut struct {
 }
 
 func repoLs(args []string) error {
-	flags, pos := splitFlags(args, "rev")
+	flags, pos, err := splitFlags(args, "rev")
+	if err != nil {
+		return err
+	}
 	if len(pos) < 1 || len(pos) > 2 {
 		return errors.New("usage: unbottle repo ls <name> [path] [-rev R]")
 	}
@@ -219,7 +243,10 @@ func repoLs(args []string) error {
 }
 
 func repoCat(args []string) error {
-	flags, pos := splitFlags(args, "rev")
+	flags, pos, err := splitFlags(args, "rev")
+	if err != nil {
+		return err
+	}
 	if len(pos) != 2 {
 		return errors.New("usage: unbottle repo cat <name> <path> [-rev R]")
 	}
@@ -236,7 +263,10 @@ func repoCat(args []string) error {
 }
 
 func repoLog(args []string) error {
-	flags, pos := splitFlags(args, "rev", "n")
+	flags, pos, err := splitFlags(args, "rev", "n")
+	if err != nil {
+		return err
+	}
 	if len(pos) < 1 || len(pos) > 2 {
 		return errors.New("usage: unbottle repo log <name> [path] [-rev R] [-n N]")
 	}
