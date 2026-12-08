@@ -1102,4 +1102,44 @@ func TestDirectLandCachesValidatedOpenReviewAndRecoveryIgnoresClosedReview(t *te
 	if st, merged := f.prState(rev2.PR); st != "closed" || merged != "" {
 		t.Fatalf("closed PR was unexpectedly merged: state=%s merged_sha=%q", st, merged)
 	}
+
+	ch3 := f.create(f.dan, "Recovery keeps open review after reverted save")
+	ch3 = f.mustSave(f.dan, ch3.ID, ch3.Head, put("reverted.txt", "orig\n"))
+	rev3 := f.mustReview(f.dan, ch3.ID, ch3.Head, 201)
+	sha3 := f.pr(f.erin, rev3.PR).HeadSHA
+	ch3 = f.mustSave(f.dan, ch3.ID, ch3.Head, put("reverted.txt", "temp\n"))
+	ch3 = f.mustSave(f.dan, ch3.ID, ch3.Head, put("reverted.txt", "orig\n"))
+	unblock3 := sync.OnceFunc(f.blockLandedRecord())
+	defer unblock3()
+	var ackOnce3 sync.Once
+	f.hook(func(_ context.Context, stage string) error {
+		if stage == "land-ack" {
+			var err error
+			ackOnce3.Do(func() { err = errInjected })
+			return err
+		}
+		return nil
+	})
+	unk3 := f.carol.answerOf("POST", fmt.Sprintf("/api/prs/%d/merge", rev3.PR), map[string]any{"method": "land", "expectedHeadSha": sha3})
+	if unk3.code != http.StatusServiceUnavailable {
+		t.Fatalf("unknown ack reverted-save merge = %d %v", unk3.code, unk3.body)
+	}
+	f.e.srv.changeHook.Store(nil)
+	moved3 := f.tip()
+	f.e.srv.nudgeLands(eng, mustRepo(t, f.e, "notes"), "main")
+	eventually(t, "recovery cached reverted-save move", func() bool {
+		_, ok := eng.knownMove(ch3.ID)
+		return ok
+	})
+	retry3 := f.carol.answerOf("POST", fmt.Sprintf("/api/prs/%d/merge", rev3.PR), map[string]any{"method": "land", "expectedHeadSha": sha3})
+	wantMoved(t, "pinned retry after reverted-save recovery", retry3, "sha", moved3)
+	unblock3()
+	eventually(t, "reverted-save review settled", func() bool {
+		st, _ := f.prState(rev3.PR)
+		return st == "merged"
+	})
+	replay3 := f.carol.answerOf("POST", fmt.Sprintf("/api/prs/%d/merge", rev3.PR), map[string]any{"method": "land", "expectedHeadSha": sha3})
+	if replay3.code != http.StatusOK || replay3.body["sha"] != moved3 {
+		t.Fatalf("replayed merge after reverted-save settlement = %d %v", replay3.code, replay3.body)
+	}
 }
