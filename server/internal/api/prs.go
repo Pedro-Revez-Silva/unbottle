@@ -531,7 +531,7 @@ func (s *Server) refreshPR(w http.ResponseWriter, r *http.Request) error {
 // refresh re-resolves the PR's refs, records a new revision when the head moved, and
 // pins it so earlier revisions stay diffable after force-pushes.
 func (s *Server) refresh(ctx context.Context, id int64, doFetch bool) (bool, error) {
-	p, repo, err := s.loadPR(ctx, id)
+	_, repo, err := s.loadPR(ctx, id)
 	if err != nil {
 		return false, err
 	}
@@ -540,56 +540,122 @@ func (s *Server) refresh(ctx context.Context, id int64, doFetch bool) (bool, err
 			return false, err
 		}
 	}
+	unlock := s.refLock.lock(repo.ID)
+	defer unlock()
+	return s.refreshLocked(ctx, id)
+}
+
+const refreshAttempts = 3
+
+func (s *Server) refreshLocked(ctx context.Context, id int64) (bool, error) {
+	for attempt := 1; ; attempt++ {
+		changed, settled, err := s.refreshOnce(ctx, id)
+		if err != nil || settled {
+			return changed, err
+		}
+		if attempt == refreshAttempts {
+			return false, fmt.Errorf("PR %d kept changing during refresh", id)
+		}
+	}
+}
+
+func (s *Server) refreshOnce(ctx context.Context, id int64) (changed, settled bool, err error) {
+	p, repo, err := s.loadPR(ctx, id)
+	if err != nil {
+		return false, true, err
+	}
 	m, err := s.mirror(repo)
 	if err != nil {
-		return false, err
+		return false, true, err
 	}
 	if _, backed, err := reviewOfPR(ctx, s.DB, id); err != nil {
-		return false, err
+		return false, true, err
 	} else if backed {
-		return s.refreshReviewTarget(ctx, m, p)
+		changed, err := s.refreshReviewTarget(ctx, m, p)
+		return changed, true, err
 	}
 	head, err := m.ResolveRef(ctx, p.HeadRef)
 	if err != nil {
 		if p.HeadSHA != "" && m.HasCommit(ctx, p.HeadSHA) {
-			// Branch deleted (e.g. after merge): keep reviewing the last known head.
-			return false, nil
+			return false, true, nil
 		}
-		return false, err
+		return false, true, err
 	}
 	base, err := m.ResolveRef(ctx, p.BaseRef)
 	if err != nil {
-		return false, err
+		return false, true, err
 	}
 	mb, err := m.MergeBase(ctx, base, head)
 	if err != nil {
-		return false, fmt.Errorf("no common history between %s and %s: %w", p.BaseRef, p.HeadRef, err)
+		return false, true, fmt.Errorf("no common history between %s and %s: %w", p.BaseRef, p.HeadRef, err)
+	}
+	if err := s.changeStage(ctx, "pr-refresh-read"); err != nil {
+		return false, true, err
 	}
 	if head == p.HeadSHA && base == p.BaseSHA && mb == p.MergeBase {
-		return false, nil
+		return s.repairRevision(ctx, m, p)
 	}
 	if err := m.Pin(ctx, id, head); err != nil {
-		return false, err
+		return false, true, err
 	}
 	if err := m.Pin(ctx, id, mb); err != nil {
-		return false, err
+		return false, true, err
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return false, true, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE prs SET head_sha=?, base_sha=?, merge_base=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, head, base, mb, id); err != nil {
-		return false, err
+	res, err := tx.ExecContext(ctx, `UPDATE prs SET head_sha=?, base_sha=?, merge_base=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND head_sha=? AND base_sha=? AND merge_base=?`,
+		head, base, mb, id, p.HeadSHA, p.BaseSHA, p.MergeBase)
+	if err != nil {
+		return false, true, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return false, false, nil
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO revisions(pr_id, head_sha, base_sha) VALUES(?,?,?)`, id, head, mb); err != nil {
-		return false, err
+		return false, true, err
 	}
 	if err := tx.Commit(); err != nil {
-		return false, err
+		return false, true, err
 	}
 	s.Events.Publish(Event{Type: "pr", PR: id})
-	return true, nil
+	return true, true, nil
+}
+
+func (s *Server) repairRevision(ctx context.Context, m *gitx.Mirror, p PR) (changed, settled bool, err error) {
+	if p.HeadSHA == "" {
+		return false, true, nil
+	}
+	var present int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM revisions WHERE pr_id=? AND head_sha=?`, p.ID, p.HeadSHA).Scan(&present); err != nil {
+		return false, true, err
+	}
+	if present > 0 {
+		return false, true, nil
+	}
+	if err := m.Pin(ctx, p.ID, p.HeadSHA); err != nil {
+		return false, true, err
+	}
+	if err := m.Pin(ctx, p.ID, p.MergeBase); err != nil {
+		return false, true, err
+	}
+	res, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO revisions(pr_id, head_sha, base_sha) SELECT id, head_sha, merge_base FROM prs WHERE id=? AND head_sha=? AND base_sha=? AND merge_base=?`,
+		p.ID, p.HeadSHA, p.BaseSHA, p.MergeBase)
+	if err != nil {
+		return false, true, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		var moved int
+		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM prs WHERE id=? AND head_sha=? AND base_sha=? AND merge_base=?`, p.ID, p.HeadSHA, p.BaseSHA, p.MergeBase).Scan(&moved); err != nil {
+			return false, true, err
+		}
+		return false, moved == 1, nil
+	}
+	s.Events.Publish(Event{Type: "pr", PR: p.ID})
+	return true, true, nil
 }
 
 func (s *Server) publishPR(w http.ResponseWriter, r *http.Request) error {

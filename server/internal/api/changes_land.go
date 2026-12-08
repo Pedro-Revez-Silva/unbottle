@@ -624,7 +624,7 @@ func (s *Server) refreshBranchPRs(ctx context.Context, repo Repo, branch string)
 		unlock := s.refLock.lock(repo.ID)
 		err := s.changeStage(ctx, "pr-refresh")
 		if err == nil {
-			_, err = s.refresh(ctx, id, false)
+			_, err = s.refreshLocked(ctx, id)
 		}
 		unlock()
 		if err != nil {
