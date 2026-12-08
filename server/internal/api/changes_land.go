@@ -8,85 +8,25 @@ import (
 	"log/slog"
 	"net/http"
 	"os/exec"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/audit"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/changes"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/db"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gitx"
 )
-
-type landJob struct {
-	ctx      context.Context
-	c        changeCtx
-	store    *changes.Store
-	changeID string
-	expected string
-	review   *reviewExpectation
-	done     chan landResult
-}
-
-type landResult struct {
-	out changeOut
-	err error
-}
-
-type landQueue struct {
-	jobs    []*landJob
-	running bool
-}
 
 type branchRefresh struct {
 	dirty bool
 }
 
-func landKey(repo Repo, target string) string {
-	return strconv.FormatInt(repo.ID, 10) + "\x00" + target
-}
-
-func (s *Server) enqueueLand(eng *changeEngine, key string, job *landJob) error {
-	eng.qmu.Lock()
-	defer eng.qmu.Unlock()
-	q := eng.queues[key]
-	if q == nil {
-		q = &landQueue{}
-		eng.queues[key] = q
-	}
-	if len(q.jobs) >= changeMaxQueued {
-		return errReason(503, "busy", nil, "too many lands are waiting for this branch; try again shortly")
-	}
-	q.jobs = append(q.jobs, job)
-	if !q.running {
-		q.running = true
-		go s.drainLands(eng, key, q)
-	}
-	return nil
-}
-
-func (s *Server) drainLands(eng *changeEngine, key string, q *landQueue) {
-	for {
-		eng.qmu.Lock()
-		if len(q.jobs) == 0 {
-			q.running = false
-			delete(eng.queues, key)
-			eng.qmu.Unlock()
-			return
-		}
-		job := q.jobs[0]
-		q.jobs = q.jobs[1:]
-		eng.qmu.Unlock()
-		if err := job.ctx.Err(); err != nil {
-			job.done <- landResult{err: err}
-			continue
-		}
-		out, err := s.landOne(context.WithoutCancel(job.ctx), job)
-		job.done <- landResult{out: out, err: err}
-	}
-}
-
 func (s *Server) landChange(w http.ResponseWriter, r *http.Request) error {
+	return landBusy(s.landChangeAt(w, r))
+}
+
+func (s *Server) landChangeAt(w http.ResponseWriter, r *http.Request) error {
 	c, st, ch, err := s.openChange(r, permWrite)
 	if err != nil {
 		return err
@@ -106,28 +46,14 @@ func (s *Server) landChange(w http.ResponseWriter, r *http.Request) error {
 	case ch.Head != in.ExpectedHead:
 		return errStaleHead(ch, in.ExpectedHead)
 	}
-	out, err := s.runLand(ctx, c, st, ch.ID, in.ExpectedHead, nil)
-	if err != nil {
-		return err
+	res := s.runLand(ctx, c, st, ch, in.ExpectedHead, nil)
+	switch {
+	case res.err != nil:
+		return res.err
+	case res.moved != "":
+		return writeLandMoved(w, "commit", res.moved)
 	}
-	return ok(w, map[string]any{"change": out, "commit": out.LandedCommit, "replayed": false})
-}
-
-func (s *Server) runLand(ctx context.Context, c changeCtx, st *changes.Store, changeID, expected string, review *reviewExpectation) (changeOut, error) {
-	var target string
-	if err := s.DB.QueryRowContext(ctx, `SELECT target FROM changes WHERE id=?`, changeID).Scan(&target); err != nil {
-		return changeOut{}, err
-	}
-	job := &landJob{ctx: ctx, c: c, store: st, changeID: changeID, expected: expected, review: review, done: make(chan landResult, 1)}
-	if err := s.enqueueLand(c.eng, landKey(c.repo, target), job); err != nil {
-		return changeOut{}, err
-	}
-	select {
-	case res := <-job.done:
-		return res.out, res.err
-	case <-ctx.Done():
-		return changeOut{}, ctx.Err()
-	}
+	return ok(w, map[string]any{"change": res.out, "commit": res.out.LandedCommit, "replayed": res.replayed})
 }
 
 func landMessage(ch changeRow) string {
@@ -152,102 +78,115 @@ const (
 	landUnknown
 )
 
-func (s *Server) landCaller(ctx context.Context, repo Repo) (context.Context, error) {
+type landFinish struct {
+	outcome landOutcome
+	out     changeOut
+	err     error
+}
+
+func (s *Server) reverifyForLand(ctx context.Context) (context.Context, error) {
 	ctx, err := s.reverifyWriter(ctx)
+	if err != nil && s.dbBusy(ctx) {
+		return ctx, errLandBusy()
+	}
+	return ctx, landBusy(err)
+}
+
+func (s *Server) landCaller(ctx context.Context, repo Repo) (context.Context, error) {
+	ctx, err := s.reverifyForLand(ctx)
 	if err != nil {
 		return ctx, err
 	}
 	p, err := s.permission(ctx, repo)
 	switch {
 	case errors.Is(err, errNoAccess) || err == nil && p < permRead:
-		return ctx, errReason(404, "repo_not_found", nil, "repo not found")
+		err = errReason(404, "repo_not_found", nil, "repo not found")
 	case err != nil:
-		return ctx, err
 	case p < permWrite:
-		return ctx, errReason(403, "forbidden", nil, "you need write access to %s", repo.Name)
+		err = errReason(403, "forbidden", nil, "you need write access to %s", repo.Name)
+	default:
+		return ctx, nil
 	}
-	return ctx, nil
+	if s.dbBusy(ctx) {
+		return ctx, errLandBusy()
+	}
+	return ctx, landBusy(err)
 }
 
-func (s *Server) landOne(ctx context.Context, job *landJob) (changeOut, error) {
+func (s *Server) landOne(ctx context.Context, job *landJob) landResult {
 	c, st := job.c, job.store
-	ctx, err := s.landCaller(ctx, c.repo)
-	if err != nil {
-		return changeOut{}, err
-	}
-	settled, err := s.resolveLanding(ctx, st, c.repo, job.changeID)
-	if err != nil {
-		return changeOut{}, err
-	}
-	if settled {
-		s.afterLand(c.eng, c.repo, job.changeID)
-	}
 	for attempt := 0; attempt < changeLandAttempts; attempt++ {
 		ctx, err := s.landCaller(ctx, c.repo)
 		if err != nil {
-			return changeOut{}, err
+			return landResult{err: err}
 		}
 		ch, err := loadChange(ctx, s.DB, c.repo, job.changeID)
 		if err != nil {
-			return changeOut{}, err
+			return landResult{err: landBusy(err)}
 		}
 		switch {
 		case ch.State == "landed" && ch.Head == job.expected:
-			return changeView(ctx, s.DB, c.repo, c.uid, ch), nil
+			return landResult{out: changeView(ctx, s.DB, c.repo, c.uid, ch), replayed: true}
 		case ch.State != "open":
-			return changeOut{}, errChangeClosed(ch)
+			return landResult{err: errChangeClosed(ch)}
 		case ch.Head != job.expected:
-			return changeOut{}, errStaleHead(ch, job.expected)
+			return landResult{err: errStaleHead(ch, job.expected)}
+		case ch.Landing != "":
+			return landResult{err: errLandSettling(ch.ID), settle: true}
 		}
 		rules, err := loadProtections(ctx, s.DB, c.repo)
 		if err != nil {
-			return changeOut{}, err
+			return landResult{err: landBusy(err)}
 		}
 		review, err := s.landGate(ctx, s.DB, st, c.repo, ch, rules, job.review)
 		if err != nil {
-			return changeOut{}, err
+			return landResult{err: landBusy(err)}
 		}
 		commit, tip, err := s.prepareLand(ctx, st, c, ch)
 		if err != nil {
-			return changeOut{}, err
+			return landResult{err: landBusy(err)}
 		}
 		if err := s.changeStage(ctx, "land-copied"); err != nil {
-			return changeOut{}, err
+			return landResult{err: err}
 		}
 		res, err := s.DB.ExecContext(ctx, `UPDATE changes SET landing=?, landing_by=? WHERE id=? AND state='open' AND head=? AND landing=''`, commit, c.uid, ch.ID, job.expected)
 		if err != nil {
-			return changeOut{}, err
+			return landResult{err: landBusy(err)}
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
 			continue
 		}
-		outcome, err := s.finishLand(ctx, st, c, ch, review, job.review, commit, tip)
-		switch outcome {
+		fin := s.finishLand(ctx, st, c, ch, review, job.review, commit, tip)
+		switch fin.outcome {
 		case landMoved:
-			if err == nil {
-				s.publishChanges(c.repo)
-				if review != nil {
-					s.Events.Publish(Event{Type: "pr", PR: review.PR})
-				}
+			if fin.err != nil {
+				return s.recordOwnMove(ctx, job, ch, commit, fin.err)
 			}
-			s.scheduleBranchRefresh(c.eng, c.repo, ch.Target)
-			landed, lerr := loadChange(ctx, s.DB, c.repo, ch.ID)
-			if lerr != nil {
-				return changeOut{}, lerr
+			pr := int64(0)
+			if review != nil {
+				pr = review.PR
 			}
-			return changeView(ctx, s.DB, c.repo, c.uid, landed), err
+			s.afterLand(c.eng, c.repo, ch.Target, pr)
+			return landResult{out: fin.out}
 		case landStale:
-			s.clearLanding(ctx, ch.ID, commit)
+			if err := s.clearLanding(ctx, ch.ID, commit); err != nil {
+				return landResult{err: landBusy(err), settle: true}
+			}
 			continue
 		case landRefused:
-			s.clearLanding(ctx, ch.ID, commit)
-			return changeOut{}, err
+			if hasReason(fin.err, "busy") {
+				return landResult{err: fin.err, settle: true}
+			}
+			if err := s.clearLanding(ctx, ch.ID, commit); err != nil {
+				return landResult{err: fin.err, settle: true}
+			}
+			return landResult{err: fin.err}
 		default:
-			slog.ErrorContext(ctx, "change land outcome unknown; left for recovery", "change", ch.ID, "commit", commit, "err", err)
-			return changeOut{}, err
+			slog.ErrorContext(ctx, "change land outcome unknown; the land queue settles it from the branch", "change", ch.ID, "commit", commit, "err", fin.err)
+			return landResult{err: errLandUnknown(ch.ID), settle: true}
 		}
 	}
-	return changeOut{}, errReason(409, "target_moving", nil, "the target branch kept moving during %d attempts; try again", changeLandAttempts)
+	return landResult{err: errReason(409, "target_moving", nil, "the target branch kept moving during %d attempts; try again", changeLandAttempts)}
 }
 
 func errNothingToLand(ch changeRow) error {
@@ -298,57 +237,87 @@ func (s *Server) prepareLand(ctx context.Context, st *changes.Store, c changeCtx
 	return commit, tip, nil
 }
 
-func (s *Server) finishLand(ctx context.Context, st *changes.Store, c changeCtx, ch changeRow, review *changeReview, expect *reviewExpectation, commit, tip string) (landOutcome, error) {
-	ctx, err := s.reverifyWriter(ctx)
+
+func (s *Server) recordOwnMove(ctx context.Context, job *landJob, ch changeRow, commit string, cause error) landResult {
+	eng := job.c.eng
+	eng.rememberMove(ch.ID, commit, ch.Head)
+	slog.ErrorContext(ctx, "recording a landed change failed", "change", ch.ID, "commit", commit, "err", cause)
+	if db.IsBusy(cause) {
+		s.scheduleBranchRefresh(eng, job.c.repo, ch.Target)
+		return landResult{moved: commit, settle: true}
+	}
+	uid := job.c.uid
+	r, err := s.settleLandIntent(ctx, eng, job.store, job.c.repo, ch.ID, &uid)
+	if err != nil || r.out == nil {
+		if err != nil {
+			slog.WarnContext(ctx, "recording a landed change again failed; the land queue records it", "change", ch.ID, "err", err)
+		}
+		s.scheduleBranchRefresh(eng, job.c.repo, ch.Target)
+		return landResult{moved: commit, settle: true}
+	}
+	s.afterLand(eng, job.c.repo, ch.Target, r.pr)
+	return landResult{out: *r.out}
+}
+
+func (s *Server) finishLand(ctx context.Context, st *changes.Store, c changeCtx, ch changeRow, review *changeReview, expect *reviewExpectation, commit, tip string) landFinish {
+	refused := func(err error) landFinish { return landFinish{outcome: landRefused, err: landBusy(err)} }
+	ctx, err := s.reverifyForLand(ctx)
 	if err != nil {
-		return landRefused, err
+		return refused(err)
 	}
 	unlock := s.refLock.lock(c.repo.ID)
 	defer unlock()
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return landRefused, err
+		return refused(err)
 	}
 	defer tx.Rollback()
 	if _, err := s.stillWriter(ctx, tx, c.repo, permWrite); err != nil {
-		return landRefused, withReason(err)
+		return refused(withReason(err))
 	}
 	rules, err := loadProtections(ctx, tx, c.repo)
 	if err != nil {
-		return landRefused, err
+		return refused(err)
 	}
 	now, err := s.landGate(ctx, tx, st, c.repo, ch, rules, expect)
 	if err != nil {
-		return landRefused, err
+		return refused(err)
 	}
 	if (now == nil) != (review == nil) || now != nil && now.HeadSHA != review.HeadSHA {
-		return landRefused, errReason(409, "review_changed", nil, "the review of %s changed while it was being landed; check it and land again", ch.ID)
+		return refused(errReason(409, "review_changed", nil, "the review of %s changed while it was being landed; check it and land again", ch.ID))
 	}
 	cur, err := loadChange(ctx, tx, c.repo, ch.ID)
 	if err != nil {
-		return landRefused, err
+		return refused(err)
 	}
 	switch {
 	case cur.State != "open":
-		return landRefused, errChangeClosed(cur)
+		return refused(errChangeClosed(cur))
 	case cur.Head != ch.Head || cur.Landing != commit:
-		return landRefused, errStaleHead(cur, ch.Head)
+		return refused(errStaleHead(cur, ch.Head))
 	}
 	if err := s.changeStage(ctx, "before-move"); err != nil {
-		return landRefused, err
+		return refused(err)
 	}
-	if err := st.MoveBranch(ctx, ch.Target, commit, tip); err != nil {
+	if c.eng.stopped() {
+		return refused(errLandStoppedBeforeMove())
+	}
+	err = st.MoveBranch(ctx, ch.Target, commit, tip)
+	if err == nil {
+		err = s.changeStage(ctx, "land-ack")
+	}
+	if err != nil {
 		if errors.Is(err, changes.ErrStale) {
-			return landStale, err
+			return landFinish{outcome: landStale, err: err}
 		}
-		return landUnknown, err
+		return landFinish{outcome: landUnknown, err: err}
 	}
-	afterMove := func(cause error) (landOutcome, error) {
+	afterMove := func(cause error) landFinish {
 		tx.Rollback()
-		return landMoved, s.recoverAfterMove(ctx, st, c.repo, ch.ID, cause)
+		return landFinish{outcome: landMoved, err: cause}
 	}
 	at := labNow()
-	if _, err := tx.ExecContext(ctx, `UPDATE changes SET state='landed', landed_commit=?, landing='', closed_at=?, updated_at=? WHERE id=?`, commit, at, at, ch.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE changes SET state='landed', landed_commit=?, landing='', landing_by=0, closed_at=?, updated_at=? WHERE id=?`, commit, at, at, ch.ID); err != nil {
 		return afterMove(err)
 	}
 	if _, err := s.endReview(ctx, tx, ch.ID, "merged", commit); err != nil {
@@ -360,37 +329,22 @@ func (s *Server) finishLand(ctx context.Context, st *changes.Store, c changeCtx,
 	ref := "refs/heads/" + ch.Target
 	s.auditTx(ctx, tx, "change.landed", changeAuditTarget(c.repo), map[string]any{"change": ch.ID, "target": ch.Target, "commit": commit, "parent": tip, "owner": ch.Owner})
 	s.auditTx(ctx, tx, "repo.refs_updated", changeAuditTarget(c.repo), map[string]any{"source": "change", "refs": []map[string]string{{"ref": ref, "old": tip, "new": commit}}})
+	landed := cur
+	landed.State, landed.LandedCommit, landed.Landing, landed.ClosedAt, landed.UpdatedAt = "landed", commit, "", at, at
+	out := changeView(ctx, tx, c.repo, c.uid, landed)
 	if err := s.changeStage(ctx, "land-commit"); err != nil {
 		return afterMove(err)
 	}
 	if err := tx.Commit(); err != nil {
 		return afterMove(err)
 	}
+	if err := s.changeStage(ctx, "land-committed"); err != nil {
+		slog.WarnContext(ctx, "land committed hook", "err", err)
+	}
 	if review != nil {
 		s.dropReviewRef(ctx, c.repo, ch.ID)
 	}
-	return landMoved, nil
-}
-
-func (s *Server) recoverAfterMove(ctx context.Context, st *changes.Store, repo Repo, id string, cause error) error {
-	slog.ErrorContext(ctx, "recording a landed change failed; recovering", "change", id, "err", cause)
-	if _, err := s.resolveLanding(ctx, st, repo, id); err != nil {
-		return fmt.Errorf("the branch moved but recording the land failed (%v); it is completed on the next land or restart: %w", cause, err)
-	}
-	return nil
-}
-
-func (s *Server) afterLand(eng *changeEngine, repo Repo, id string) {
-	var target string
-	if err := s.DB.QueryRow(`SELECT target FROM changes WHERE id=?`, id).Scan(&target); err != nil {
-		slog.Warn("finding a recovered change's target", "change", id, "err", err)
-		return
-	}
-	s.publishChanges(repo)
-	if r, found, err := loadChangeReview(context.Background(), s.DB, id); err == nil && found && r.State == "merged" {
-		s.Events.Publish(Event{Type: "pr", PR: r.PR})
-	}
-	s.scheduleBranchRefresh(eng, repo, target)
+	return landFinish{outcome: landMoved, out: out}
 }
 
 func landedOn(ctx context.Context, m *gitx.Mirror, commit, tip string) (bool, error) {
@@ -411,120 +365,49 @@ func landedOn(ctx context.Context, m *gitx.Mirror, commit, tip string) (bool, er
 	return false, fmt.Errorf("checking whether %s is on the branch: %w", commit, err)
 }
 
-func (s *Server) clearLanding(ctx context.Context, id, commit string) {
-	if _, err := s.DB.ExecContext(ctx, `UPDATE changes SET landing='', landing_by=0 WHERE id=? AND landing=?`, id, commit); err != nil {
-		slog.WarnContext(ctx, "clearing a change's landing intent", "change", id, "err", err)
+func (s *Server) clearLanding(ctx context.Context, id, commit string) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE changes SET landing='', landing_by=0 WHERE id=? AND landing=?`, id, commit)
+	if err != nil {
+		slog.WarnContext(ctx, "clearing a change's landing intent; the land queue settles it", "change", id, "err", err)
 	}
+	return err
 }
 
 func (s *Server) systemAudit(ctx context.Context, tx *sql.Tx, repo Repo, action string, detail map[string]any) {
 	audit.Record(ctx, tx, audit.Entry{TenantID: repo.TenantID, ActorKind: audit.KindSystem, Action: action, Target: changeAuditTarget(repo), Detail: detail})
 }
 
-func (s *Server) resolveLanding(ctx context.Context, st *changes.Store, repo Repo, id string) (bool, error) {
-	var target, landing, state string
-	var by int64
-	err := s.DB.QueryRowContext(ctx, `SELECT target, landing, landing_by, state FROM changes WHERE id=? AND repo_id=?`, id, repo.ID).Scan(&target, &landing, &by, &state)
-	if err != nil || landing == "" || state != "open" {
-		return false, err
-	}
-	m, err := s.mirror(repo)
-	if err != nil {
-		return false, err
-	}
-	tip, err := st.Tip(ctx, target)
-	if err != nil && !errors.Is(err, changes.ErrNotFound) {
-		return false, err
-	}
-	present, err := st.MainHas(ctx, landing)
-	if err != nil {
-		return false, err
-	}
-	landed := false
-	if present {
-		if landed, err = landedOn(ctx, m, landing, tip); err != nil {
-			return false, err
-		}
-	}
-	parent := ""
-	if landed {
-		if parent, err = st.FirstParent(ctx, landing); err != nil {
-			return false, err
-		}
-	}
-	sys := auth.System(ctx, "recover a change land")
-	tx, err := s.DB.BeginTx(sys, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-	moved := false
-	var reviewPR int64
-	if landed {
-		now := labNow()
-		res, err := tx.ExecContext(sys, `UPDATE changes SET state='landed', landed_commit=?, landing='', landing_by=0, closed_at=?, updated_at=? WHERE id=? AND landing=? AND state='open'`,
-			landing, now, now, id, landing)
-		if err != nil {
-			return false, err
-		}
-		if n, _ := res.RowsAffected(); n == 1 {
-			moved = true
-			if _, err := tx.ExecContext(sys, `DELETE FROM change_paths WHERE change_id=?`, id); err != nil {
-				return false, err
-			}
-			s.systemAudit(sys, tx, repo, "change.landed", map[string]any{"change": id, "target": target, "commit": landing, "parent": parent, "by": by, "recovered": true})
-			s.systemAudit(sys, tx, repo, "repo.refs_updated", map[string]any{"source": "change", "recovered": true,
-				"refs": []map[string]string{{"ref": "refs/heads/" + target, "old": parent, "new": landing}}})
-			if reviewPR, err = s.endReview(sys, tx, id, "merged", landing); err != nil {
-				return false, err
-			}
-		}
-	} else if _, err := tx.ExecContext(sys, `UPDATE changes SET landing='', landing_by=0 WHERE id=? AND landing=?`, id, landing); err != nil {
-		return false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	if reviewPR != 0 {
-		s.dropReviewRef(sys, repo, id)
-	}
-	return moved, nil
-}
-
 func (s *Server) recoverLandings(ctx context.Context, eng *changeEngine) error {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, repo_id FROM changes WHERE landing<>'' AND state='open'`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT repo_id, target FROM changes WHERE landing<>'' AND state='open' ORDER BY repo_id, target`)
 	if err != nil {
 		return err
 	}
-	type pending struct {
-		id   string
-		repo int64
+	type branch struct {
+		repo   int64
+		target string
 	}
-	var list []pending
+	var list []branch
 	for rows.Next() {
-		var p pending
-		if err := rows.Scan(&p.id, &p.repo); err != nil {
+		var b branch
+		if err := rows.Scan(&b.repo, &b.target); err != nil {
 			rows.Close()
 			return err
 		}
-		list = append(list, p)
+		list = append(list, b)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, p := range list {
-		repo, err := s.loadRepo(ctx, "id=?", p.repo)
+	for _, b := range list {
+		repo, err := s.loadRepo(ctx, "id=?", b.repo)
 		if err != nil {
 			return err
 		}
-		st, err := s.changeStore(ctx, eng, repo, false)
-		if err != nil || st == nil {
-			return fmt.Errorf("recovering change %s: %v", p.id, err)
-		}
-		if _, err := s.resolveLanding(ctx, st, repo, p.id); err != nil {
-			return fmt.Errorf("recovering change %s: %w", p.id, err)
-		}
+		s.settleNow(eng, repo, b.target)
+	}
+	if eng.stopped() {
+		return nil
 	}
 	s.settleReviewRefs(ctx)
 	return s.refreshAfterStart(ctx, eng)
@@ -569,7 +452,7 @@ func (s *Server) refreshAfterStart(ctx context.Context, eng *changeEngine) error
 }
 
 func (s *Server) scheduleBranchRefresh(eng *changeEngine, repo Repo, branch string) {
-	if eng == nil {
+	if eng == nil || eng.stopped() {
 		return
 	}
 	key := landKey(repo, branch)

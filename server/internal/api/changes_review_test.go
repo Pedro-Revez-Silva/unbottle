@@ -59,8 +59,8 @@ func TestChangeUnrecordedLandBlocksSavesUntilSettled(t *testing.T) {
 	ch := f.create(f.dan, "Recorded later")
 	ch = f.mustSave(f.dan, ch.ID, ch.Head, put("late.txt", "late\n"))
 	unblock := f.blockLandedRecord()
-	if code, _ := f.land(f.dan, ch.ID, ch.Head); code != 500 {
-		t.Fatalf("land with the record refused: %d", code)
+	if code, body := f.land(f.dan, ch.ID, ch.Head); code != 202 || body["recorded"] != false || body["commit"] != f.tip() {
+		t.Fatalf("land with the record refused: %d %v", code, body)
 	}
 	moved := f.tip()
 	if code, body := f.save(f.dan, ch.ID, ch.Head, put("after.txt", "x\n")); code != 409 || body["reason"] != "landing" {
@@ -95,12 +95,16 @@ func TestChangeLandSettlesInterruptedLandOfSameChange(t *testing.T) {
 	ch := f.create(f.dan, "Settle by landing")
 	ch = f.mustSave(f.dan, ch.ID, ch.Head, put("s.txt", "s\n"))
 	unblock := f.blockLandedRecord()
-	if code, _ := f.land(f.dan, ch.ID, ch.Head); code != 500 {
-		t.Fatalf("land with the record refused: %d", code)
+	if code, body := f.land(f.dan, ch.ID, ch.Head); code != 202 || body["commit"] != f.tip() {
+		t.Fatalf("land with the record refused: %d %v", code, body)
+	}
+	if code, body := f.land(f.dan, ch.ID, ch.Head); code != 202 || body["commit"] != f.tip() {
+		t.Fatalf("the same land while its record is refused: %d %v", code, body)
 	}
 	unblock()
-	if code, body := f.land(f.dan, ch.ID, ch.Head); code != 200 || body["commit"] != f.tip() {
-		t.Fatalf("landing again settles it: %d %v", code, body)
+	eventually(t, "the land queue to record the land", func() bool { return f.get(f.dan, ch.ID).State == "landed" })
+	if code, body := f.land(f.dan, ch.ID, ch.Head); code != 200 || body["commit"] != f.tip() || body["replayed"] != true {
+		t.Fatalf("landing again once recorded: %d %v", code, body)
 	}
 	if n := gitIn(t, f.mainDir(), "rev-list", "--count", ch.Base+"..main"); n != "1" {
 		t.Fatalf("%s commits landed", n)
@@ -311,8 +315,14 @@ func TestChangeQueuedLandRechecksAccess(t *testing.T) {
 	}
 	close(release2)
 	<-done
-	if a := <-queued; a.code != 404 || changeCount(t, f.e, `SELECT COUNT(*) FROM changes WHERE id=? AND landing<>''`, pending.ID) != 1 {
-		t.Fatalf("a revoked writer's queued land reached recovery: %d %s", a.code, a.body)
+	if a := <-queued; a.code != 404 || strings.Contains(string(a.body), "landedCommit") {
+		t.Fatalf("a revoked writer's queued land: %d %s", a.code, a.body)
+	}
+	eventually(t, "the land queue to settle the stale intent", func() bool {
+		return changeCount(t, f.e, `SELECT COUNT(*) FROM changes WHERE id=? AND landing<>''`, pending.ID) == 0
+	})
+	if got := f.get(f.dan, pending.ID); got.State != "open" || got.Head != pending.Head {
+		t.Fatalf("settling a stale intent changed the change: %+v", got)
 	}
 }
 
@@ -616,8 +626,9 @@ func TestChangeRecoveryKeepsIntentWhenAncestryIsUnknown(t *testing.T) {
 	ch := f.create(f.dan, "Unknown")
 	ch = f.mustSave(f.dan, ch.ID, ch.Head, put("u.txt", "u\n"))
 	f.e.srv.DB.Exec(`UPDATE changes SET landing=? WHERE id=?`, tree, ch.ID)
-	if code, _ := f.land(f.dan, ch.ID, ch.Head); code != 500 {
-		t.Fatalf("land with an unknown intent: %d", code)
+	before := f.tip()
+	if a := f.landAnswer(ch.ID, ch.Head); a.code != 503 || a.retryAfter != "1" || f.tip() != before {
+		t.Fatalf("land with an unknown intent: %d %v", a.code, a.body)
 	}
 	if changeCount(t, f.e, `SELECT COUNT(*) FROM changes WHERE id=? AND landing<>''`, ch.ID) != 1 {
 		t.Fatal("an intent whose outcome is unknown was cleared")

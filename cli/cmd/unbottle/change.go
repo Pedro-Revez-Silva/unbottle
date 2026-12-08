@@ -998,10 +998,17 @@ func chLandCmd(ctx context.Context, args []string) error {
 			}
 			return err
 		}
+		recording := ans.Recorded != nil && !*ans.Recorded
 		d.St.State = ans.Change.State
+		if recording {
+			d.St.State = "landed"
+		}
 		d.saveState()
 		return emit(ans, func(w io.Writer) {
 			fmt.Fprintf(w, "landed %s on %s as %s\n", d.St.Change, d.St.Target, short(ans.Commit))
+			if recording {
+				fmt.Fprintln(w, "the server is still recording the land; it has happened and will not be undone")
+			}
 		})
 	})
 }

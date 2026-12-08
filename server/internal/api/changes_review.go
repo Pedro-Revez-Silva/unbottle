@@ -106,7 +106,7 @@ func (s *Server) requestReviewFor(ctx context.Context, c changeCtx, st *changes.
 	case ch.State != "open":
 		return reviewRequestOut{}, 0, errChangeClosed(ch)
 	case ch.Landing != "":
-		return reviewRequestOut{}, 0, errLanding(ch)
+		return reviewRequestOut{}, 0, s.errLanding(c, ch)
 	case expected == "":
 		return reviewRequestOut{}, 0, errReason(400, "expected_head_required", nil, "give expectedHead: the head of %s you mean to put up for review", ch.ID)
 	case ch.Head != expected:
@@ -214,7 +214,7 @@ func (s *Server) recordReview(ctx context.Context, c changeCtx, st *changes.Stor
 	case cur.State != "open":
 		return captureResult{}, errChangeClosed(cur)
 	case cur.Landing != "":
-		return captureResult{}, errLanding(cur)
+		return captureResult{}, s.errLanding(c, cur)
 	case cur.Owner != c.uid:
 		return captureResult{}, errNotOwner(cur)
 	case cur.Head != ch.Head:
@@ -301,6 +301,23 @@ func (s *Server) endReview(ctx context.Context, tx *sql.Tx, changeID, state, mer
 		return 0, err
 	}
 	return pr, nil
+}
+
+func (s *Server) refuseCloseWhileLanding(ctx context.Context, tx *sql.Tx, repo Repo, r changeReview) error {
+	var landing, target string
+	err := tx.QueryRowContext(ctx, `SELECT landing, target FROM changes WHERE id=? AND state='open'`, r.ChangeID).Scan(&landing, &target)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && landing == "" {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	eng := s.changes.Load()
+	if !eng.landingNow(repo, target, r.ChangeID) {
+		s.nudgeLands(eng, repo, target)
+	}
+	return errReason(409, "landing", map[string]any{"retryAfter": landRetryAfterSeconds},
+		"change %s of PR %d is being landed; its review can't be closed until the land is settled", r.ChangeID, r.PR)
 }
 
 func errReviewOutdated(r changeReview, ch changeRow) error {
@@ -483,8 +500,37 @@ func (s *Server) prChange(ctx context.Context, p PR, repo Repo) (*prChangeOut, e
 }
 
 func (s *Server) landReviewedPR(w http.ResponseWriter, r *http.Request, p PR, repo Repo, rev changeReview, in mergeIn) error {
+	return landBusy(s.landReviewedPRAt(w, r, p, repo, rev, in))
+}
+
+func (s *Server) replayReviewedLand(w http.ResponseWriter, r *http.Request, p PR, repo Repo, rev changeReview, in mergeIn) (bool, error) {
+	if p.State != "merged" || in.ExpectedHeadSHA == "" || in.ExpectedHeadSHA != p.HeadSHA {
+		return false, nil
+	}
+	ctx := r.Context()
+	var merged string
+	if err := s.DB.QueryRowContext(ctx, `SELECT merged_sha FROM prs WHERE id=? AND state='merged' AND head_sha=?`, p.ID, p.HeadSHA).Scan(&merged); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	ch, err := loadChange(ctx, s.DB, repo, rev.ChangeID)
+	if err != nil {
+		return false, err
+	}
+	if ch.State != "landed" || merged == "" || ch.LandedCommit != merged {
+		return false, nil
+	}
+	return true, ok(w, map[string]any{"sha": merged, "change": changeView(ctx, s.DB, repo, userIDOf(ctx), ch), "replayed": true})
+}
+
+func (s *Server) landReviewedPRAt(w http.ResponseWriter, r *http.Request, p PR, repo Repo, rev changeReview, in mergeIn) error {
 	ctx := r.Context()
 	if p.State != "open" {
+		if done, err := s.replayReviewedLand(w, r, p, repo, rev, in); done || err != nil {
+			return err
+		}
 		return errReason(409, "review_changed", map[string]any{"pr": p.ID, "state": p.State}, "PR %d is %s", p.ID, p.State)
 	}
 	if in.ExpectedHeadSHA != "" && in.ExpectedHeadSHA != p.HeadSHA {
@@ -516,11 +562,14 @@ func (s *Server) landReviewedPR(w http.ResponseWriter, r *http.Request, p PR, re
 	if err != nil {
 		return err
 	}
-	out, err := s.runLand(ctx, c, st, ch.ID, ch.Head, &reviewExpectation{PR: p.ID, Head: p.HeadSHA})
-	if err != nil {
-		return err
+	res := s.runLand(ctx, c, st, ch, ch.Head, &reviewExpectation{PR: p.ID, Head: p.HeadSHA})
+	switch {
+	case res.err != nil:
+		return res.err
+	case res.moved != "":
+		return writeLandMoved(w, "sha", res.moved)
 	}
-	return ok(w, map[string]any{"sha": out.LandedCommit, "change": out})
+	return ok(w, map[string]any{"sha": res.out.LandedCommit, "change": res.out})
 }
 
 func (s *Server) applyReviewBlockers(ctx context.Context, st *changes.Store, repo Repo, ch changeRow, rules []protection, out *changeStatus) error {

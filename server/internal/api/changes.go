@@ -50,6 +50,10 @@ type changeEngine struct {
 
 	diffs changeDiffs
 
+	moved     map[string]landMove
+	work      sync.WaitGroup
+	afterFunc func(time.Duration, func()) landTimer
+
 	stop chan struct{}
 }
 
@@ -57,25 +61,26 @@ func (s *Server) EnableChanges(ctx context.Context) error {
 	if err := changes.CheckGit(ctx, filepath.Join(s.MirrorRoot, changeStoreDir, "check")); err != nil {
 		return err
 	}
-	eng := &changeEngine{stores: map[int64]*changes.Store{}, queues: map[string]*landQueue{}, refreshing: map[string]*branchRefresh{}, stop: make(chan struct{})}
+	eng := newChangeEngine()
 	s.changes.Store(eng)
 	if err := s.recoverLandings(ctx, eng); err != nil {
-		s.changes.Store(nil)
+		if s.changes.CompareAndSwap(eng, nil) {
+			s.stopEngine(eng)
+		}
 		return err
 	}
 	go eng.reapIdle()
 	return nil
 }
 
+func newChangeEngine() *changeEngine {
+	return &changeEngine{stores: map[int64]*changes.Store{}, queues: map[string]*landQueue{}, refreshing: map[string]*branchRefresh{},
+		moved: map[string]landMove{}, stop: make(chan struct{})}
+}
+
 func (s *Server) DisableChanges() {
 	if eng := s.changes.Swap(nil); eng != nil {
-		close(eng.stop)
-		eng.mu.Lock()
-		for _, st := range eng.stores {
-			st.Close()
-		}
-		eng.stores = map[int64]*changes.Store{}
-		eng.mu.Unlock()
+		s.stopEngine(eng)
 	}
 }
 

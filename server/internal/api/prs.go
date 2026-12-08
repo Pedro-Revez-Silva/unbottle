@@ -422,6 +422,11 @@ func (s *Server) updatePR(w http.ResponseWriter, r *http.Request) error {
 	if err := tx.QueryRowContext(ctx, `SELECT text_revision FROM prs WHERE id=?`, p.ID).Scan(&after.TextRevision); err != nil {
 		return err
 	}
+	if closing {
+		if err := s.refuseCloseWhileLanding(ctx, tx, repo, review); err != nil {
+			return err
+		}
+	}
 	if p.State != seen.State {
 		res, err := tx.ExecContext(ctx, `UPDATE prs SET state=? WHERE id=? AND state=? AND head_sha=?`, p.State, p.ID, seen.State, seen.HeadSHA)
 		if err != nil {

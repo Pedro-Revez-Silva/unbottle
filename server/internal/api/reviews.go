@@ -519,7 +519,7 @@ func (s *Server) mergePR(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if review, backed, err := reviewOfPR(r.Context(), s.DB, p.ID); err != nil {
-		return err
+		return landBusy(err)
 	} else if backed {
 		return withReason(s.landReviewedPR(w, r, p, repo, review, in))
 	}

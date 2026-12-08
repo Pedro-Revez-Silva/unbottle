@@ -124,12 +124,16 @@ SQLite at `synchronous=FULL`, measured about 160 small transactions per second
 on the development machine against 4,000 to 7,000 with the normal settings (and
 fsync of every object file would add to that), so it is not offered. The changes
 store lives under the data directory and must be backed up with the database,
-like the repositories it borrows from.
+like the repositories it borrows from. The one exception is a land answered
+`202`: its branch has moved but its record is not written yet (see
+[what landing guarantees](#what-landing-guarantees)).
 
 ## What landing guarantees
 
-Lands are processed by one serial queue per repository and target branch; a
-client never retries. For each queued land the server:
+Lands are processed by one serial queue per repository and target branch. A
+client sends a land again only when it was answered with `retryAfter` (`503
+busy` or `503 unavailable`) or `202` (to learn that the record was written). For
+each queued land the server:
 
 1. authenticates the caller again and checks they still have write access
    (a caller who lost it while waiting gets the usual `404`/`403` and no detail),
@@ -167,12 +171,80 @@ client never retries. For each queued land the server:
 A push or merge that moves the branch meanwhile makes the queue redo that one
 land against the new tip, at most 5 times (`409 target_moving` after). While an
 intent is recorded the change's head can't move: saves and syncs answer
-`409 landing`. If the process stops, or recording fails, after the branch moved,
-the intent is settled on the next start or the next land of that change: landed
-when the branch contains the commit (audited as `change.landed` and
-`repo.refs_updated` with `"recovered": true`, in the repository's workspace),
-cleared when the commit isn't on the branch or never reached the repository's
-store, and kept (the land answers an error) when Git can't tell.
+`409 landing`.
+
+**The states of a land.** A land of one change is always in one of four states,
+and moves only forward, except that an intent whose commit is not on the branch
+goes back to the first:
+
+| state | database | branch |
+|---|---|---|
+| not started | `landing` empty, change `open` | without the land's commit |
+| intent set | `landing` = the commit, change `open` | not moved, or moved but not yet known to be |
+| moved | `landing` = the commit, change `open` | contains the commit, and this process saw it there |
+| recorded | change `landed` with `landedCommit`, `landing` empty | contains the commit |
+
+What each actor may do in each state:
+
+| state | the land request | the same land sent again | a settle pass of the branch's queue | shutdown | start-up |
+|---|---|---|---|---|---|
+| not started | sets the intent (a busy database: `503 busy`, nothing changes) | as a first land | nothing | a queued land answers `503 unavailable` | nothing |
+| intent set | moves the branch; a refusal or a busy database before the move answers and leaves the intent to the queue, never repairing it | `503 busy` while the queue settles it; never runs a second land | reads the branch: clears the intent when the commit isn't there, records the land when it is, keeps it when Git can't tell | answers `503 unavailable`, never "nothing landed"; no pass starts | settles it in the queue, as a pass does |
+| moved | writes the record once (`200`), or answers `202` at once | `202` from memory without reading Git or waiting for the queue; a land of another head `409 stale_head` | records the land, never clears it | a queued same-head land answers `202` from memory | (memory is lost) settles from the branch, as for intent set |
+| recorded | `200` | `200` with `"replayed": true`; another head `409 change_closed` with `head` | nothing | nothing | nothing |
+
+Once this process has seen an intent's commit on its branch (Git acknowledged
+the move, or a pass found it there), it remembers that, with the head it
+landed, for as long as it runs: the intent is then only ever recorded, and a
+same-head land is answered from memory before anything else is read. After a
+restart the branch decides again.
+
+**The queue settles every intent.** The serial queue of a repository and branch
+owns the `landing` intents of that branch and settles them, level-triggered: a
+pass lists every intent on the branch and settles each one no land is working
+on. A pass is requested by a land that leaves its intent unsettled, by a save,
+sync, review request, abandon or review close that meets an intent no land is
+working on, by a retry timer and at start. One pass runs at a time per branch,
+beside the lands, never in front of them, so a land never waits for a pass. While
+an intent stays unsettled (the database is still busy, or Git can't tell), the
+queue tries again after 1 second, doubling to 30 seconds; at most one retry is
+pending per branch, and a request for a pass replaces it. Each retry carries a
+generation, so a retry that fired late does nothing once another has replaced
+it. Once changes stop, no pass, retry or queued land starts and none moves a
+branch, and stopping waits for those already running, start-up's included.
+
+A save, sync, review request, abandon or review close that meets an intent no
+land is working on answers `409 landing` with `retryAfter` (and `Retry-After`)
+and requests a pass. While a land is working on that change, each answers `409
+landing` without `retryAfter`.
+
+**A land that meets a busy database or an unknown outcome** answers what is
+true from where it happened:
+- before the branch moved (the caller's re-check, the gate, reading the change,
+  the target or the review, recording the intent, or the transaction that would
+  move the branch): `503 busy` with `retryAfter`; this land moved nothing and the
+  queue settles any intent it left. Send the same land again;
+- after Git acknowledged the move but the record could not be written: one more
+  attempt to write it when the failure was not a busy database, then `200` if
+  that worked, otherwise `202` at once with `commit` (`sha` for a reviewed PR's
+  merge), `"recorded": false` and `retryAfter`. The queue writes the record
+  exactly once. `202` means the branch has moved: the land has happened and will
+  not be undone;
+- once its record committed, `200` from what that transaction wrote, without
+  reading the database again;
+- when the branch update itself failed and Git did not say whether it moved:
+  `503 unavailable` with `retryAfter`, never "nothing landed"; the queue settles
+  it from the branch, and the same land sent again answers from what it found.
+
+A land answered `503 busy` or `unavailable`, sent again after another head of
+the change landed, answers `409 change_closed` with `head`, the head that
+landed: compare it with your `expectedHead`.
+
+If the process stops after the branch moved, start-up settles the intent from
+the branch in the branch's queue (audited as `change.landed` and
+`repo.refs_updated` with `"recovered": true`, in the repository's workspace).
+A Git or database failure during start-up's settlement leaves changes enabled
+and the queue retrying.
 
 Landing does not refresh open pull requests while holding the land's lock. A
 background worker refreshes the pull requests whose base or head is the branch
@@ -314,7 +386,14 @@ request shows when the request arrives is used, and a different one answers
 the queue with the land: if the review is closed, or shows another revision, by
 the time the land runs, or in the transaction that moves the branch, it answers
 `409 review_changed` and nothing moves. It answers `{"sha": "<landed commit>", "change": {…}}` or the
-land's refusal (`conflict`, `nothing_to_land`, `review_outdated`, …).
+land's refusal (`conflict`, `nothing_to_land`, `review_outdated`, …), and a
+busy database or a pending record as a land does: `503 busy` before the move,
+`202` `{"sha": "<landed commit>", "recorded": false, "retryAfter": 1}` after it.
+The identical merge sent again (the same `expectedHeadSha`) answers `202` while
+the record is pending and, once the pull request is recorded merged at that
+revision, `200` with the same `sha` and `"replayed": true`. A merge without
+`expectedHeadSha`, or with another revision, of a merged, closed or superseded
+pull request answers `409 review_changed`.
 `GET /api/prs/{id}/status` offers only the method `land` and adds a blocker
 while the change has moved since the revision shown or isn't open.
 
@@ -326,7 +405,9 @@ neither its own nor another pull request's). Media uploaded by branch name
 never attaches to a change's review; attach it by pull request.
 
 **Ending.** Landing marks the review merged. Abandoning the change closes its
-review. Closing the review from the review page leaves the change open; it
+review. Closing the review while its change is being landed answers `409
+landing` with `retryAfter`, so a merge whose record is pending is never lost
+by a close. Closing the review from the review page leaves the change open; it
 can't be reopened there (`409 change_review`): asking for review again reopens
 the same pull request with a new revision. Each end removes the review ref; if
 that fails, the ref is removed when changes next start.
@@ -391,12 +472,15 @@ builds and tests there, and the server hears about each edit and answers at
 once whether the change still merges and whom it overlaps. No clone and no Git
 on the agent's side. Every command takes `-json` for machine-readable output:
 one JSON object, or one per line for `watch`; failures print
-`{"error", "reason", …}` on stdout and exit 1. A save, sync or create the server
-answers `busy` with a `retryAfter` is sent again by the command itself after
+`{"error", "reason", …}` on stdout and exit 1. A save, sync, create or land the
+server answers `busy` with a `retryAfter` is sent again by the command itself after
 that many seconds, in up to 5 attempts in all. If the server is still busy, the
 command prints the busy answer with `"retryable": true` and exits 75. A save or
 sync it was sending stays in the directory's journal. `unbottle change status
 <dir>` (or any later command on the directory) sends it with the same key. A
+land answered `202` (its branch moved, its record pending) is reported as landed,
+with its commit and a line saying the server is still recording it, and exits 0;
+`-json` carries `"recorded": false`. A
 `sync`, with or without `-take`, whose own start-up sends a waiting sync that
 leaves no conflict, applies nothing of its own (any `-take` it was given is
 ignored) and fails with `replayed_instead`, `"replayed": true`, `"takeIgnored"`
@@ -764,11 +848,15 @@ A create that fails after it committed (reading back the new change) answers
 `500`, as it always has, and never `busy`. A create has no idempotency key, so
 sending it again would make a second change; see the [backlog](backlog.md).
 
-No other route answers a busy database with `busy` yet; the
-[backlog](backlog.md) lists them. The land queue's own `busy`, when too many
-lands wait for one branch, predates this change and carries no `retryAfter`;
-clients don't resend it. The server does not retry internally beyond the
-5-second wait (see [load measurements](#load-measurements)).
+A land and a reviewed PR's merge answer a busy database as
+[what landing guarantees](#what-landing-guarantees) says: `busy` when this land
+moved nothing, and `202` with `"recorded": false` once the branch has moved. No
+other route answers a busy database with `busy` yet; the [backlog](backlog.md)
+lists them. The land queue's own `busy`, when too many lands wait for one
+branch, predates these and carries no `retryAfter`; clients don't resend it.
+Requests are not retried inside the server beyond the 5-second wait (see
+[load measurements](#load-measurements)); the land queue's settle passes and
+their retries run in the background, and a land never waits for them.
 
 **Create** `POST /api/repos/notes/changes`
 
@@ -806,8 +894,9 @@ clients don't resend it. The server does not retry internally beyond the
 ```
 
 A head other than `expectedHead` answers `409 stale_head` with `currentHead`;
-a change being landed answers `409 landing`; a closed one `409 change_closed`
-with `state`; someone else's `403 not_owner`.
+a change being landed answers `409 landing` (with `retryAfter` when no land is
+working on it); a closed one `409 change_closed` with `state`, `landedCommit`
+and `head`; someone else's `403 not_owner`.
 The same `idempotencyKey` (per repository and caller) with the same body returns
 the first answer with `"replayed": true`; with a different body it answers
 `409 idempotency_mismatch`. A refused batch changes nothing. Edit errors:
@@ -853,9 +942,15 @@ tip is, as before.
 
 `200` `{"change": {"state": "landed", "landedCommit": "c7d2…", "…": "…"}, "commit": "c7d2…", "replayed": false}`.
 Landing a change that already landed at that head returns the same with
-`"replayed": true`. Refusals: `stale_head`, `change_closed`, `conflict`,
-`nothing_to_land`, `protected_branch`, `review_outdated`, `review_not_ready`,
-`checks_required`, `review_changed`, `target_not_found`, `target_moving`, `busy`.
+`"replayed": true`. A land whose branch moved while its record is pending
+answers `202` `{"commit": "c7d2…", "recorded": false, "retryAfter": 1}` (see
+[what landing guarantees](#what-landing-guarantees)). Refusals: `stale_head`,
+`change_closed` (with the `head` that landed), `conflict`, `nothing_to_land`,
+`protected_branch`, `review_outdated`, `review_not_ready`, `checks_required`,
+`review_changed`, `target_not_found`, `target_moving`, `busy` (a full land queue
+without `retryAfter`, or a busy database before the move with it), and
+`unavailable` with `retryAfter` (changes stopping, or an outcome Git could not
+tell).
 
 **Request a review** `POST /api/repos/notes/changes/{id}/review`
 `{"expectedHead": "4b0e…"}`: see [review of a change](#review-of-a-change).
@@ -1098,7 +1193,9 @@ as REST does. `create_change`, `save_change` and `sync_change` answer a busy
 database as REST does, with the error result
 `{"error": "…", "reason": "busy", "status": 503, "retryAfter": 1}`: call the
 tool again with the same arguments. A retry with the same idempotency key
-replays across REST and MCP.
+replays across REST and MCP. `land_change` answers as REST does: a busy error
+result before the move, and a successful result with `"recorded": false` once
+the branch has moved.
 `save_change` and `sync_change` hand the caller's argument bytes to the REST
 handler unchanged, so the 32 MiB limit counts the same bytes on both surfaces;
 the REST body may therefore also name `repo` and `change`, which must match the

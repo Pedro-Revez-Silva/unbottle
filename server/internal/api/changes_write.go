@@ -36,7 +36,7 @@ func errStaleHead(ch changeRow, expected string) error {
 }
 
 func errChangeClosed(ch changeRow) error {
-	return errReason(409, "change_closed", map[string]any{"state": ch.State, "landedCommit": ch.LandedCommit}, "change %s is %s", ch.ID, ch.State)
+	return errReason(409, "change_closed", map[string]any{"state": ch.State, "landedCommit": ch.LandedCommit, "head": ch.Head}, "change %s is %s", ch.ID, ch.State)
 }
 
 func errNotOwner(ch changeRow) error {
@@ -270,8 +270,13 @@ func bodyNamesURL(r *http.Request, repo, change *string) error {
 	return nil
 }
 
-func errLanding(ch changeRow) error {
-	return errReason(409, "landing", nil, "change %s is being landed; land it again to settle an interrupted land, or wait", ch.ID)
+func (s *Server) errLanding(c changeCtx, ch changeRow) error {
+	msg := fmt.Sprintf("change %s is being landed; wait for the land to finish", ch.ID)
+	if c.eng.landingNow(c.repo, ch.Target, ch.ID) {
+		return errReason(409, "landing", nil, "%s", msg)
+	}
+	s.nudgeLands(c.eng, c.repo, ch.Target)
+	return errReason(409, "landing", map[string]any{"retryAfter": landRetryAfterSeconds}, "%s; send the same request again after %d second(s)", msg, landRetryAfterSeconds)
 }
 
 func (s *Server) beginOwnerWrite(w http.ResponseWriter, r *http.Request, decode func() (ownerWrite, error)) (changeCtx, *changes.Store, changeRow, string, bool, error) {
@@ -320,7 +325,7 @@ func (s *Server) ownerWriteRefused(ctx context.Context, w http.ResponseWriter, c
 	case ch.Head != expected:
 		return errStaleHead(ch, expected)
 	case ch.Landing != "":
-		return errLanding(ch)
+		return s.errLanding(c, ch)
 	}
 	return errStaleHead(ch, expected)
 }
@@ -602,6 +607,9 @@ func (s *Server) abandonChange(w http.ResponseWriter, r *http.Request) error {
 	case "landed":
 		return errChangeClosed(ch)
 	}
+	if ch.Landing != "" && !c.eng.landingNow(c.repo, ch.Target, ch.ID) {
+		return s.errLanding(c, ch)
+	}
 	ctx, err := s.reverifyWriter(r.Context())
 	if err != nil {
 		return err
@@ -625,7 +633,7 @@ func (s *Server) abandonChange(w http.ResponseWriter, r *http.Request) error {
 	case cur.State != "open":
 		return errChangeClosed(cur)
 	case cur.Landing != "":
-		return errReason(409, "landing", nil, "%s is being landed", ch.ID)
+		return s.errLanding(c, cur)
 	}
 	now := labNow()
 	if _, err := tx.ExecContext(ctx, `UPDATE changes SET state='abandoned', closed_at=?, updated_at=? WHERE id=? AND state='open'`, now, now, cur.ID); err != nil {

@@ -385,8 +385,11 @@ func TestReviewPageMergeLandsThroughTheQueue(t *testing.T) {
 	if state, merged := f.prState(rr.PR); state != "merged" || merged != sha || f.reviewRef(ch.ID) != "" {
 		t.Fatalf("PR after the merge: %s %s ref %q", state, merged, f.reviewRef(ch.ID))
 	}
-	if code, body := merge(f.carol, rr.PR, map[string]any{"expectedHeadSha": rr.Revision.ID}); code != 409 {
-		t.Fatalf("merging the merged review again: %d %v", code, body)
+	if code, body := merge(f.carol, rr.PR, map[string]any{"expectedHeadSha": rr.Revision.ID}); code != 200 || body["sha"] != sha || body["replayed"] != true {
+		t.Fatalf("the same pinned merge of the merged review again: %d %v", code, body)
+	}
+	if code, body := merge(f.carol, rr.PR, map[string]any{}); code != 409 || body["reason"] != "review_changed" {
+		t.Fatalf("an unpinned merge of the merged review: %d %v", code, body)
 	}
 
 	clash := f.create(f.dan, "Clash")
