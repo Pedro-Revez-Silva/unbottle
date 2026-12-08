@@ -512,7 +512,7 @@ func (s *Server) getStatus(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) mergePR(w http.ResponseWriter, r *http.Request) error {
 	p, repo, err := s.prFromPath(r)
 	if err != nil {
-		return err
+		return landBusy(err)
 	}
 	var in mergeIn // method: merge | squash | rebase (GitHub); merge | squash | fast-forward (native)
 	if err := decode(r, &in); err != nil {

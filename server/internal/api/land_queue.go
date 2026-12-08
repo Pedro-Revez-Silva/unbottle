@@ -23,8 +23,10 @@ const (
 type landTimer interface{ Stop() bool }
 
 type landMove struct {
-	commit string
-	head   string
+	commit     string
+	head       string
+	reviewPR   int64
+	reviewHead string
 }
 
 type landJob struct {
@@ -137,10 +139,15 @@ func (eng *changeEngine) knownMove(id string) (landMove, bool) {
 	return mv, ok
 }
 
-func (eng *changeEngine) rememberMove(id, commit, head string) {
+func (eng *changeEngine) rememberMove(id, commit, head string, review *reviewExpectation) {
+	mv := landMove{commit: commit, head: head}
+	if review != nil {
+		mv.reviewPR = review.PR
+		mv.reviewHead = review.Head
+	}
 	eng.qmu.Lock()
 	defer eng.qmu.Unlock()
-	eng.moved[id] = landMove{commit: commit, head: head}
+	eng.moved[id] = mv
 }
 
 func (eng *changeEngine) forgetMove(id, commit string) {
@@ -353,7 +360,11 @@ func (s *Server) settleLandIntent(ctx context.Context, eng *changeEngine, st *ch
 			return settledLand{}, err
 		}
 		if landed {
-			eng.rememberMove(id, landing, head)
+			var rev *reviewExpectation
+			if r, found, rerr := loadChangeReview(ctx, s.DB, id); rerr == nil && found {
+				rev = &reviewExpectation{PR: r.PR, Head: r.HeadSHA}
+			}
+			eng.rememberMove(id, landing, head, rev)
 		}
 	}
 	parent := ""
@@ -511,6 +522,12 @@ func (s *Server) drainLands(eng *changeEngine, q *landQueue) {
 }
 
 func answerFromMove(job *landJob, mv landMove) landResult {
+	if job.review != nil {
+		if mv.head == job.expected && mv.reviewPR == job.review.PR && mv.reviewHead == job.review.Head {
+			return landResult{moved: mv.commit, settle: true}
+		}
+		return landResult{err: errReason(409, "review_changed", map[string]any{"pr": job.review.PR}, "PR %d no longer matches the landed revision", job.review.PR)}
+	}
 	if mv.head == job.expected {
 		return landResult{moved: mv.commit, settle: true}
 	}
@@ -525,8 +542,18 @@ func (s *Server) stoppedAnswer(eng *changeEngine, job *landJob) landResult {
 	}
 	ctx := context.WithoutCancel(job.ctx)
 	ch, err := loadChange(ctx, s.DB, job.c.repo, job.changeID)
-	if err == nil && ch.State == "landed" && ch.Head == job.expected {
-		return landResult{out: changeView(ctx, s.DB, job.c.repo, job.c.uid, ch), replayed: true}
+	if err == nil && ch.State == "landed" {
+		if job.review != nil {
+			matched, merr := s.matchesReviewedMerge(ctx, ch, job.review)
+			if merr == nil && matched {
+				return landResult{out: changeView(ctx, s.DB, job.c.repo, job.c.uid, ch), replayed: true}
+			}
+			if merr == nil {
+				return landResult{err: errReason(409, "review_changed", map[string]any{"pr": job.review.PR}, "PR %d no longer matches the landed revision", job.review.PR)}
+			}
+		} else if ch.Head == job.expected {
+			return landResult{out: changeView(ctx, s.DB, job.c.repo, job.c.uid, ch), replayed: true}
+		}
 	}
 	return landResult{err: errLandStopping()}
 }
@@ -550,6 +577,13 @@ func (s *Server) runLandJob(eng *changeEngine, q *landQueue, job *landJob) landR
 
 func (s *Server) runLand(ctx context.Context, c changeCtx, st *changes.Store, ch changeRow, expected string, review *reviewExpectation) landResult {
 	job := &landJob{ctx: ctx, c: c, store: st, changeID: ch.ID, target: ch.Target, expected: expected, review: review, done: make(chan landResult, 1)}
+	if mv, ok := c.eng.knownMove(job.changeID); ok {
+		res := answerFromMove(job, mv)
+		if res.settle {
+			s.nudgeLands(c.eng, c.repo, ch.Target)
+		}
+		return res
+	}
 	if err := s.enqueueLand(c.eng, job); err != nil {
 		if c.eng.stopped() {
 			return s.stoppedAnswer(c.eng, job)

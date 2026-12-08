@@ -117,8 +117,10 @@ services:
     profiles: [backup]
     user: "10001:10001" # same as Unbottle, so files under /data keep one owner
     restart: unless-stopped
+    read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:mode=1777"]
     pids_limit: 128
     logging:
       driver: json-file
@@ -144,17 +146,7 @@ services:
 
 configs:
   litestream:
-    # Restore: see docs/self-hosting.md#backups-and-restore.
-    content: |
-      dbs:
-        - path: /data/unbottle.db
-          replica:
-            url: $${LITESTREAM_REPLICA_URL}
-            endpoint: $${LITESTREAM_ENDPOINT}
-            region: $${LITESTREAM_REGION}
-      snapshot:
-        interval: 6h
-        retention: 168h
+    file: ./litestream.yml
 
 volumes:
   unbottle-data:

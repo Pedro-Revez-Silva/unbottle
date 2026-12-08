@@ -218,3 +218,41 @@ func TestRefreshRestoresAMissingRevisionRow(t *testing.T) {
 		t.Fatalf("a second refresh with nothing to repair: %d %+v", code, out)
 	}
 }
+
+func TestRefreshRacingBaseRetargetDoesNotFreezeOldMergeBase(t *testing.T) {
+	r := newRefreshRace(t)
+	mustGit(t, r.h.clone, r.carol.token, "checkout", "-q", "-b", "release", "feat~1")
+	mustGit(t, r.h.clone, r.carol.token, "push", "-q", "origin", "release")
+	mustGit(t, r.h.clone, r.carol.token, "checkout", "-q", "feat")
+	newBase := gitIn(t, r.mirror, "rev-parse", "refs/heads/release")
+	oldBase := gitIn(t, r.mirror, "rev-parse", "refs/heads/main")
+	if newBase == oldBase {
+		t.Fatalf("setup: release base %s equals main %s", newBase, oldBase)
+	}
+	wantMB := gitIn(t, r.mirror, "merge-base", newBase, r.second)
+	if wantMB == oldBase {
+		t.Fatalf("setup: merge base %s did not change", wantMB)
+	}
+	paused, release := r.pauseAfterRead(t)
+	refreshed := r.startRefresh()
+	waitFor(t, paused, "the refresh to read the old base")
+	retargeted := make(chan int, 1)
+	go func() {
+		retargeted <- r.carol.do("PATCH", fmt.Sprintf("/api/prs/%d/meta", r.pr.ID), map[string]any{"baseRef": "release"}, nil)
+	}()
+	eventually(t, "retarget base_ref committed", func() bool {
+		var b string
+		return r.e.srv.DB.QueryRow(`SELECT base_ref FROM prs WHERE id=?`, r.pr.ID).Scan(&b) == nil && b == "release"
+	})
+	release()
+	if err := waitFor(t, refreshed, "the paused refresh"); err != nil {
+		t.Fatal(err)
+	}
+	if code := waitFor(t, retargeted, "the retarget request"); code != 200 {
+		t.Fatalf("retarget: %d", code)
+	}
+	gotMB, ok := r.revision(t, r.second)
+	if !ok || gotMB != wantMB {
+		t.Fatalf("revision for %s has base %q (present=%v), want new merge base %s", r.second, gotMB, ok, wantMB)
+	}
+}

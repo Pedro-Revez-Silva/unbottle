@@ -611,8 +611,8 @@ func (s *Server) refreshOnce(ctx context.Context, id int64) (changed, settled bo
 		return false, true, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE prs SET head_sha=?, base_sha=?, merge_base=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND head_sha=? AND base_sha=? AND merge_base=?`,
-		head, base, mb, id, p.HeadSHA, p.BaseSHA, p.MergeBase)
+	res, err := tx.ExecContext(ctx, `UPDATE prs SET head_sha=?, base_sha=?, merge_base=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND base_ref=? AND head_ref=? AND head_sha=? AND base_sha=? AND merge_base=?`,
+		head, base, mb, id, p.BaseRef, p.HeadRef, p.HeadSHA, p.BaseSHA, p.MergeBase)
 	if err != nil {
 		return false, true, err
 	}
@@ -646,15 +646,15 @@ func (s *Server) repairRevision(ctx context.Context, m *gitx.Mirror, p PR) (chan
 	if err := m.Pin(ctx, p.ID, p.MergeBase); err != nil {
 		return false, true, err
 	}
-	res, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO revisions(pr_id, head_sha, base_sha) SELECT id, head_sha, merge_base FROM prs WHERE id=? AND head_sha=? AND base_sha=? AND merge_base=?`,
-		p.ID, p.HeadSHA, p.BaseSHA, p.MergeBase)
+	res, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO revisions(pr_id, head_sha, base_sha) SELECT id, head_sha, merge_base FROM prs WHERE id=? AND base_ref=? AND head_ref=? AND head_sha=? AND base_sha=? AND merge_base=?`,
+		p.ID, p.BaseRef, p.HeadRef, p.HeadSHA, p.BaseSHA, p.MergeBase)
 	if err != nil {
 		return false, true, err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		var moved int
-		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM prs WHERE id=? AND head_sha=? AND base_sha=? AND merge_base=?`, p.ID, p.HeadSHA, p.BaseSHA, p.MergeBase).Scan(&moved); err != nil {
+		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM prs WHERE id=? AND base_ref=? AND head_ref=? AND head_sha=? AND base_sha=? AND merge_base=?`, p.ID, p.BaseRef, p.HeadRef, p.HeadSHA, p.BaseSHA, p.MergeBase).Scan(&moved); err != nil {
 			return false, true, err
 		}
 		return false, moved == 1, nil

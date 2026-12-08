@@ -125,6 +125,15 @@ func (s *Server) landOne(ctx context.Context, job *landJob) landResult {
 			return landResult{err: landBusy(err)}
 		}
 		switch {
+		case ch.State == "landed" && job.review != nil:
+			matched, merr := s.matchesReviewedMerge(ctx, ch, job.review)
+			if merr != nil {
+				return landResult{err: landBusy(merr)}
+			}
+			if matched {
+				return landResult{out: changeView(ctx, s.DB, c.repo, c.uid, ch), replayed: true}
+			}
+			return landResult{err: errReason(409, "review_changed", map[string]any{"pr": job.review.PR}, "PR %d no longer matches the landed revision", job.review.PR)}
 		case ch.State == "landed" && ch.Head == job.expected:
 			return landResult{out: changeView(ctx, s.DB, c.repo, c.uid, ch), replayed: true}
 		case ch.State != "open":
@@ -240,7 +249,7 @@ func (s *Server) prepareLand(ctx context.Context, st *changes.Store, c changeCtx
 
 func (s *Server) recordOwnMove(ctx context.Context, job *landJob, ch changeRow, commit string, cause error) landResult {
 	eng := job.c.eng
-	eng.rememberMove(ch.ID, commit, ch.Head)
+	eng.rememberMove(ch.ID, commit, ch.Head, job.review)
 	slog.ErrorContext(ctx, "recording a landed change failed", "change", ch.ID, "commit", commit, "err", cause)
 	if db.IsBusy(cause) {
 		s.scheduleBranchRefresh(eng, job.c.repo, ch.Target)

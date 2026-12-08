@@ -1,0 +1,9 @@
+dbs:
+  - path: /data/unbottle.db
+    replica:
+      url: ${LITESTREAM_REPLICA_URL}
+      endpoint: ${LITESTREAM_ENDPOINT}
+      region: ${LITESTREAM_REGION}
+snapshot:
+  interval: 6h
+  retention: 168h

@@ -503,6 +503,21 @@ func (s *Server) landReviewedPR(w http.ResponseWriter, r *http.Request, p PR, re
 	return landBusy(s.landReviewedPRAt(w, r, p, repo, rev, in))
 }
 
+func (s *Server) matchesReviewedMerge(ctx context.Context, ch changeRow, review *reviewExpectation) (bool, error) {
+	if review == nil || ch.State != "landed" || ch.LandedCommit == "" {
+		return false, nil
+	}
+	var merged string
+	err := s.DB.QueryRowContext(ctx, `SELECT merged_sha FROM prs WHERE id=? AND state='merged' AND head_sha=?`, review.PR, review.Head).Scan(&merged)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return merged == ch.LandedCommit, nil
+}
+
 func (s *Server) replayReviewedLand(w http.ResponseWriter, r *http.Request, p PR, repo Repo, rev changeReview, in mergeIn) (bool, error) {
 	if p.State != "merged" || in.ExpectedHeadSHA == "" || in.ExpectedHeadSHA != p.HeadSHA {
 		return false, nil
@@ -547,12 +562,24 @@ func (s *Server) landReviewedPRAt(w http.ResponseWriter, r *http.Request, p PR, 
 	if err != nil {
 		return withReason(err)
 	}
+	if level < permWrite {
+		return errReason(403, "forbidden", nil, "you need write access to %s", repo.Name)
+	}
 	c := changeCtx{repo: repo, perm: level, uid: userIDOf(ctx), eng: eng}
 	ch, err := loadChange(ctx, s.DB, repo, rev.ChangeID)
 	if err != nil {
 		return err
 	}
 	if ch.State != "open" {
+		if ch.State == "landed" && in.ExpectedHeadSHA != "" {
+			matched, merr := s.matchesReviewedMerge(ctx, ch, &reviewExpectation{PR: p.ID, Head: in.ExpectedHeadSHA})
+			if merr != nil {
+				return merr
+			}
+			if matched {
+				return ok(w, map[string]any{"sha": ch.LandedCommit, "change": changeView(ctx, s.DB, repo, userIDOf(ctx), ch), "replayed": true})
+			}
+		}
 		return errChangeClosed(ch)
 	}
 	st, err := s.changeStore(ctx, eng, repo, false)
@@ -569,7 +596,11 @@ func (s *Server) landReviewedPRAt(w http.ResponseWriter, r *http.Request, p PR, 
 	case res.moved != "":
 		return writeLandMoved(w, "sha", res.moved)
 	}
-	return ok(w, map[string]any{"sha": res.out.LandedCommit, "change": res.out})
+	body := map[string]any{"sha": res.out.LandedCommit, "change": res.out}
+	if res.replayed {
+		body["replayed"] = true
+	}
+	return ok(w, body)
 }
 
 func (s *Server) applyReviewBlockers(ctx context.Context, st *changes.Store, repo Repo, ch changeRow, rules []protection, out *changeStatus) error {

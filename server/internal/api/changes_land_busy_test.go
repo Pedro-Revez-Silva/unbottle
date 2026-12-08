@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/auth"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gitx"
 )
 
@@ -870,4 +871,156 @@ func notesMirror(t *testing.T, f *changeFixture) *gitx.Mirror {
 		t.Fatal(err)
 	}
 	return m
+}
+
+func TestReviewedMergeBindsPendingAndRecordedOutcomesToReviewRevision(t *testing.T) {
+	f := newChangeFixture(t)
+	ch1 := f.create(f.dan, "Stale pin vs newer review")
+	ch1 = f.mustSave(f.dan, ch1.ID, ch1.Head, put("pin1.txt", "one\n"))
+	rev1 := f.mustReview(f.dan, ch1.ID, ch1.Head, 201)
+	shaA := f.pr(f.erin, rev1.PR).HeadSHA
+	prPath1 := fmt.Sprintf("/api/prs/%d", rev1.PR)
+	body1 := &heldBody{Reader: strings.NewReader(`{"method":"land","expectedHeadSha":"` + shaA + `"}`), started: make(chan struct{}), resume: make(chan struct{})}
+	resume1 := sync.OnceFunc(func() { close(body1.resume) })
+	defer resume1()
+	req1 := httptest.NewRequest("POST", prPath1+"/merge", body1)
+	req1.Header.Set("Authorization", "Bearer "+f.carol.token)
+	rec1 := httptest.NewRecorder()
+	done1 := make(chan struct{})
+	go func() {
+		f.e.srv.Routes().ServeHTTP(rec1, req1)
+		close(done1)
+	}()
+	<-body1.started
+	if c := f.carol.answerOf("PATCH", prPath1, map[string]any{"state": "closed"}); c.code != 200 {
+		t.Fatalf("close review: %d %v", c.code, c.body)
+	}
+	f.mustReview(f.dan, ch1.ID, ch1.Head, 200)
+	shaB := f.pr(f.erin, rev1.PR).HeadSHA
+	if shaB == shaA {
+		if _, err := f.e.srv.DB.Exec(`UPDATE prs SET head_sha=? WHERE id=?`, strings.Repeat("b", 40), rev1.PR); err != nil {
+			t.Fatal(err)
+		}
+		shaB = strings.Repeat("b", 40)
+	}
+	unblock1 := sync.OnceFunc(f.blockLandedRecord())
+	defer unblock1()
+	mB := f.carol.answerOf("POST", prPath1+"/merge", map[string]any{"method": "land", "expectedHeadSha": shaB})
+	if mB.code != http.StatusAccepted {
+		t.Fatalf("merge B = %d %v", mB.code, mB.body)
+	}
+	resume1()
+	<-done1
+	if rec1.Code != http.StatusConflict {
+		t.Fatalf("stale review pin A answered %d %s while B was pending, want 409", rec1.Code, rec1.Body.String())
+	}
+	unblock1()
+	eventually(t, "review 1 settlement", func() bool { return f.get(f.dan, ch1.ID).State == "landed" })
+
+	ch2 := f.create(f.dan, "Paused retry replays after commit")
+	ch2 = f.mustSave(f.dan, ch2.ID, ch2.Head, put("pin2.txt", "two\n"))
+	rev2 := f.mustReview(f.dan, ch2.ID, ch2.Head, 201)
+	sha2 := f.pr(f.erin, rev2.PR).HeadSHA
+	prPath2 := fmt.Sprintf("/api/prs/%d", rev2.PR)
+	body2 := &heldBody{Reader: strings.NewReader(`{"method":"land","expectedHeadSha":"` + sha2 + `"}`), started: make(chan struct{}), resume: make(chan struct{})}
+	resume2 := sync.OnceFunc(func() { close(body2.resume) })
+	defer resume2()
+	req2 := httptest.NewRequest("POST", prPath2+"/merge", body2)
+	req2.Header.Set("Authorization", "Bearer "+f.carol.token)
+	rec2 := httptest.NewRecorder()
+	done2 := make(chan struct{})
+	go func() {
+		f.e.srv.Routes().ServeHTTP(rec2, req2)
+		close(done2)
+	}()
+	<-body2.started
+	first := f.carol.answerOf("POST", prPath2+"/merge", map[string]any{"method": "land", "expectedHeadSha": sha2})
+	if first.code != http.StatusOK {
+		t.Fatalf("first merge = %d %v", first.code, first.body)
+	}
+	resume2()
+	<-done2
+	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), `"replayed":true`) {
+		t.Fatalf("paused valid retry after commit = %d %s, want 200 replayed", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestKnownMoveRetryBypassesUnrelatedActiveLand(t *testing.T) {
+	f := newChangeFixture(t)
+	ch1 := f.create(f.dan, "First moved")
+	ch1 = f.mustSave(f.dan, ch1.ID, ch1.Head, put("first.txt", "one\n"))
+	ch2 := f.create(f.dan, "Second blocks queue")
+	ch2 = f.mustSave(f.dan, ch2.ID, ch2.Head, put("second.txt", "two\n"))
+	unblock := sync.OnceFunc(f.blockLandedRecord())
+	defer unblock()
+	initial := f.landAnswer(ch1.ID, ch1.Head)
+	moved := f.tip()
+	wantMoved(t, "initial land", initial, "commit", moved)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	doneRelease := sync.OnceFunc(func() { close(release) })
+	defer doneRelease()
+	var once sync.Once
+	f.hook(func(_ context.Context, stage string) error {
+		if stage == "land-copied" {
+			once.Do(func() {
+				close(entered)
+				<-release
+			})
+		}
+		return nil
+	})
+	secondDone := make(chan busyAnswer, 1)
+	go func() { secondDone <- f.landAnswer(ch2.ID, ch2.Head) }()
+	<-entered
+	retryDone := make(chan busyAnswer, 1)
+	go func() { retryDone <- f.landAnswer(ch1.ID, ch1.Head) }()
+	select {
+	case retry := <-retryDone:
+		wantMoved(t, "fast-path retry", retry, "commit", moved)
+	case <-time.After(300 * time.Millisecond):
+		doneRelease()
+		t.Fatal("confirmed-move retry waited behind an unrelated active land")
+	}
+	doneRelease()
+	<-secondDone
+	unblock()
+	eventually(t, "both lands to settle", func() bool {
+		return f.get(f.dan, ch1.ID).State == "landed"
+	})
+}
+
+func TestReviewedMergeBusyPRLookupReturns503WithRetryAfter(t *testing.T) {
+	f := newChangeFixture(t)
+	ch := f.create(f.dan, "Busy PR lookup")
+	ch = f.mustSave(f.dan, ch.ID, ch.Head, put("busypr.txt", "one\n"))
+	rev := f.mustReview(f.dan, ch.ID, ch.Head, 201)
+	sha := f.pr(f.erin, rev.PR).HeadSHA
+	before := f.tip()
+	f.e.srv.DB.SetMaxIdleConns(0)
+	t.Cleanup(func() { f.e.srv.DB.SetMaxIdleConns(2) })
+	req := httptest.NewRequest("POST", fmt.Sprintf("/api/prs/%d/merge", rev.PR), strings.NewReader(`{"method":"land","expectedHeadSha":"`+sha+`"}`))
+	req.Header.Set("Authorization", "Bearer "+f.carol.token)
+	id, err := f.e.srv.Auth.Authenticate(req)
+	if err != nil {
+		t.Fatalf("authenticate: %v", err)
+	}
+	req = req.WithContext(auth.WithIdentity(req.Context(), id))
+	req.SetPathValue("id", strconv.FormatInt(rev.PR, 10))
+	release, err := holdExclusiveLock(t, f.e.srv.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	rec := httptest.NewRecorder()
+	if err := f.e.srv.mergePR(rec, req); err != nil {
+		writeErr(rec, req, err)
+	}
+	release()
+	if f.tip() != before {
+		t.Fatal("branch moved despite busy PR lookup")
+	}
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("busy PR lookup = %d %s (Retry-After %q), want 503 with Retry-After", rec.Code, rec.Body.String(), rec.Header().Get("Retry-After"))
+	}
 }

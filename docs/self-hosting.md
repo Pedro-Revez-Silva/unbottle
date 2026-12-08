@@ -215,7 +215,7 @@ Run it from cron for nightly snapshots and keep copies off the host.
 ubc --profile backup up -d
 ```
 
-Litestream replicates every change within about a second, by default to `s3://unbottle/litestream/unbottle.db` in the bundled MinIO. That protects against a corrupted or deleted database, but not against losing the host. For disaster recovery, point `LITESTREAM_REPLICA_URL`, `LITESTREAM_ENDPOINT` and the `LITESTREAM_*` credentials at storage elsewhere (another provider, region or machine). The config is inline in `compose.yml`: snapshots every 6 hours, kept for 7 days, allowing point-in-time restores within that window.
+Litestream replicates every change within about a second, by default to `s3://unbottle/litestream/unbottle.db` in the bundled MinIO. That protects against a corrupted or deleted database, but not against losing the host. For disaster recovery, point `LITESTREAM_REPLICA_URL`, `LITESTREAM_ENDPOINT` and the `LITESTREAM_*` credentials at storage elsewhere (another provider, region or machine). The config lives in `deploy/litestream.yml`: snapshots every 6 hours, kept for 7 days, allowing point-in-time restores within that window.
 
 ### Restoring
 
