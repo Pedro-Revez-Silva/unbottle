@@ -361,7 +361,7 @@ func (s *Server) settleLandIntent(ctx context.Context, eng *changeEngine, st *ch
 		}
 		if landed {
 			var rev *reviewExpectation
-			if r, found, rerr := loadChangeReview(ctx, s.DB, id); rerr == nil && found {
+			if r, found, rerr := loadChangeReview(ctx, s.DB, id); rerr == nil && found && r.State == "open" && r.ChangeHead == head {
 				rev = &reviewExpectation{PR: r.PR, Head: r.HeadSHA}
 			}
 			eng.rememberMove(id, landing, head, rev)

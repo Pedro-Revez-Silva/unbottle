@@ -21,6 +21,7 @@ func FuzzWorkOSWebhookVerification(f *testing.F) {
 	f.Add("", []byte(`not json`), int64(0), true)
 	f.Add("", []byte(`{"id":7}`), int64(0), true)
 	f.Add("", []byte(`{"ID":"event_4"}`), int64(0), true)
+	f.Add("", []byte(`{"id":"event_numeric","extra":1e400}`), int64(0), true)
 	f.Fuzz(func(t *testing.T, header string, body []byte, skewMillis int64, sign bool) {
 		w := &sdkWorkOS{verifier: workos.NewWebhookVerifier(secret)}
 		ts := strconv.FormatInt(time.Now().UnixMilli()+skewMillis%1_000_000, 10)
@@ -46,7 +47,7 @@ func FuzzWorkOSWebhookVerification(f *testing.F) {
 		if perr != nil || time.Since(time.UnixMilli(ms)).Abs() > 181*time.Second {
 			t.Fatalf("accepted header %q outside the replay window", header)
 		}
-		var raw map[string]any
+		var raw map[string]json.RawMessage
 		if json.Unmarshal(body, &raw) != nil {
 			t.Fatalf("accepted a body that isn't a JSON object: %q", body)
 		}

@@ -169,7 +169,7 @@ func (s *Server) landOne(ctx context.Context, job *landJob) landResult {
 		switch fin.outcome {
 		case landMoved:
 			if fin.err != nil {
-				return s.recordOwnMove(ctx, job, ch, commit, fin.err)
+				return s.recordOwnMove(ctx, job, ch, review, commit, fin.err)
 			}
 			pr := int64(0)
 			if review != nil {
@@ -247,9 +247,13 @@ func (s *Server) prepareLand(ctx context.Context, st *changes.Store, c changeCtx
 }
 
 
-func (s *Server) recordOwnMove(ctx context.Context, job *landJob, ch changeRow, commit string, cause error) landResult {
+func (s *Server) recordOwnMove(ctx context.Context, job *landJob, ch changeRow, review *changeReview, commit string, cause error) landResult {
 	eng := job.c.eng
-	eng.rememberMove(ch.ID, commit, ch.Head, job.review)
+	rev := job.review
+	if rev == nil && review != nil {
+		rev = &reviewExpectation{PR: review.PR, Head: review.HeadSHA}
+	}
+	eng.rememberMove(ch.ID, commit, ch.Head, rev)
 	slog.ErrorContext(ctx, "recording a landed change failed", "change", ch.ID, "commit", commit, "err", cause)
 	if db.IsBusy(cause) {
 		s.scheduleBranchRefresh(eng, job.c.repo, ch.Target)

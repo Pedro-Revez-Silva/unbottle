@@ -261,7 +261,7 @@ func TestReview4ShutdownTellsAQueuedRetryItsHeadMoved(t *testing.T) {
 	defer release()
 	var once sync.Once
 	f.hook(func(_ context.Context, stage string) error {
-		if stage == "land-record" {
+		if stage == "land-ack" {
 			once.Do(func() {
 				close(record)
 				<-resume
@@ -1022,5 +1022,84 @@ func TestReviewedMergeBusyPRLookupReturns503WithRetryAfter(t *testing.T) {
 	}
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
 		t.Fatalf("busy PR lookup = %d %s (Retry-After %q), want 503 with Retry-After", rec.Code, rec.Body.String(), rec.Header().Get("Retry-After"))
+	}
+}
+
+func TestDirectLandCachesValidatedOpenReviewAndRecoveryIgnoresClosedReview(t *testing.T) {
+	f := newChangeFixture(t)
+	ch1 := f.create(f.dan, "Direct land under open review")
+	ch1 = f.mustSave(f.dan, ch1.ID, ch1.Head, put("direct-open.txt", "one\n"))
+	rev1 := f.mustReview(f.dan, ch1.ID, ch1.Head, 201)
+	sha1 := f.pr(f.erin, rev1.PR).HeadSHA
+	unblock1 := sync.OnceFunc(f.blockLandedRecord())
+	defer unblock1()
+	direct := f.landAnswer(ch1.ID, ch1.Head)
+	moved1 := f.tip()
+	wantMoved(t, "direct land under open review", direct, "commit", moved1)
+	prMerge := f.carol.answerOf("POST", fmt.Sprintf("/api/prs/%d/merge", rev1.PR), map[string]any{"method": "land", "expectedHeadSha": sha1})
+	wantMoved(t, "pinned merge while direct land pending", prMerge, "sha", moved1)
+	unblock1()
+	eventually(t, "direct land settled", func() bool {
+		st, _ := f.prState(rev1.PR)
+		return st == "merged"
+	})
+	replayed := f.carol.answerOf("POST", fmt.Sprintf("/api/prs/%d/merge", rev1.PR), map[string]any{"method": "land", "expectedHeadSha": sha1})
+	if replayed.code != http.StatusOK || replayed.body["sha"] != moved1 {
+		t.Fatalf("replayed merge after direct land = %d %v", replayed.code, replayed.body)
+	}
+
+	ch2 := f.create(f.dan, "Recovery does not credit closed review")
+	ch2 = f.mustSave(f.dan, ch2.ID, ch2.Head, put("closed-rev.txt", "two\n"))
+	rev2 := f.mustReview(f.dan, ch2.ID, ch2.Head, 201)
+	sha2 := f.pr(f.erin, rev2.PR).HeadSHA
+	prPath2 := fmt.Sprintf("/api/prs/%d", rev2.PR)
+	body2 := &heldBody{Reader: strings.NewReader(`{"method":"land","expectedHeadSha":"` + sha2 + `"}`), started: make(chan struct{}), resume: make(chan struct{})}
+	resume2 := sync.OnceFunc(func() { close(body2.resume) })
+	defer resume2()
+	req2 := httptest.NewRequest("POST", prPath2+"/merge", body2)
+	req2.Header.Set("Authorization", "Bearer "+f.carol.token)
+	rec2 := httptest.NewRecorder()
+	done2 := make(chan struct{})
+	go func() {
+		f.e.srv.Routes().ServeHTTP(rec2, req2)
+		close(done2)
+	}()
+	<-body2.started
+	if c := f.carol.answerOf("PATCH", prPath2, map[string]any{"state": "closed"}); c.code != 200 {
+		t.Fatalf("close review 2: %d %v", c.code, c.body)
+	}
+	unblock2 := sync.OnceFunc(f.blockLandedRecord())
+	defer unblock2()
+	var ackOnce sync.Once
+	f.hook(func(_ context.Context, stage string) error {
+		if stage == "land-ack" {
+			var err error
+			ackOnce.Do(func() { err = errInjected })
+			return err
+		}
+		return nil
+	})
+	unk := f.landAnswer(ch2.ID, ch2.Head)
+	if unk.code != http.StatusServiceUnavailable {
+		t.Fatalf("unknown ack direct land = %d %v", unk.code, unk.body)
+	}
+	f.e.srv.changeHook.Store(nil)
+	eng := f.e.srv.changes.Load()
+	f.e.srv.nudgeLands(eng, mustRepo(t, f.e, "notes"), "main")
+	eventually(t, "recovery cached move", func() bool {
+		_, ok := eng.knownMove(ch2.ID)
+		return ok
+	})
+	resume2()
+	<-done2
+	if rec2.Code != http.StatusConflict {
+		t.Fatalf("paused merge of closed PR answered %d %s, want 409", rec2.Code, rec2.Body.String())
+	}
+	unblock2()
+	eventually(t, "closed review change settled", func() bool {
+		return f.get(f.dan, ch2.ID).State == "landed"
+	})
+	if st, merged := f.prState(rev2.PR); st != "closed" || merged != "" {
+		t.Fatalf("closed PR was unexpectedly merged: state=%s merged_sha=%q", st, merged)
 	}
 }
