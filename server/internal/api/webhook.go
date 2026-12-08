@@ -20,10 +20,7 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	mac := hmac.New(sha256.New, []byte(s.WebhookSecret))
-	mac.Write(body)
-	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
-	if !hmac.Equal([]byte(want), []byte(r.Header.Get("X-Hub-Signature-256"))) {
+	if !validGitHubSignature(s.WebhookSecret, body, r.Header.Get("X-Hub-Signature-256")) {
 		return errf(401, "bad signature")
 	}
 	delivery := r.Header.Get("X-GitHub-Delivery")
@@ -36,25 +33,9 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) error {
 			return ok(w, map[string]string{"status": "duplicate"})
 		}
 	}
-	var ev struct {
-		Action     string `json:"action"`
-		Repository struct {
-			ID    int64  `json:"id"`
-			Name  string `json:"name"`
-			Owner struct {
-				Login string `json:"login"`
-			} `json:"owner"`
-		} `json:"repository"`
-		PullRequest *struct {
-			Number int `json:"number"`
-		} `json:"pull_request"`
-		Issue *struct {
-			Number      int       `json:"number"`
-			PullRequest *struct{} `json:"pull_request"`
-		} `json:"issue"`
-	}
-	if err := json.Unmarshal(body, &ev); err != nil {
-		return errf(400, "invalid payload")
+	ev, err := parseGitHubWebhook(body)
+	if err != nil {
+		return err
 	}
 	// Matched by GitHub's immutable repository ID, not the (reusable) owner/name.
 	repo, err := s.loadRepo(r.Context(), "github_repo_id=? AND github_repo_id>0 AND identity_conflict=''", ev.Repository.ID)
@@ -71,12 +52,7 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	case "pull_request", "pull_request_review_comment", "issue_comment", "pull_request_review", "pull_request_review_thread":
-		n := 0
-		if ev.PullRequest != nil {
-			n = ev.PullRequest.Number
-		} else if ev.Issue != nil && ev.Issue.PullRequest != nil {
-			n = ev.Issue.Number
-		}
+		n := ev.prNumber()
 		if n == 0 {
 			return ok(w, map[string]string{"status": "ignored"})
 		}
@@ -110,4 +86,47 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) error {
 		return ok(w, map[string]string{"status": "ignored", "event": kind})
 	}
 	return writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued", "event": kind})
+}
+
+type githubWebhookEvent struct {
+	Action     string `json:"action"`
+	Repository struct {
+		ID    int64  `json:"id"`
+		Name  string `json:"name"`
+		Owner struct {
+			Login string `json:"login"`
+		} `json:"owner"`
+	} `json:"repository"`
+	PullRequest *struct {
+		Number int `json:"number"`
+	} `json:"pull_request"`
+	Issue *struct {
+		Number      int       `json:"number"`
+		PullRequest *struct{} `json:"pull_request"`
+	} `json:"issue"`
+}
+
+func validGitHubSignature(secret string, body []byte, header string) bool {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	return hmac.Equal([]byte(want), []byte(header))
+}
+
+func parseGitHubWebhook(body []byte) (githubWebhookEvent, error) {
+	var ev githubWebhookEvent
+	if err := json.Unmarshal(body, &ev); err != nil {
+		return githubWebhookEvent{}, errf(400, "invalid payload")
+	}
+	return ev, nil
+}
+
+func (ev githubWebhookEvent) prNumber() int {
+	if ev.PullRequest != nil {
+		return ev.PullRequest.Number
+	}
+	if ev.Issue != nil && ev.Issue.PullRequest != nil {
+		return ev.Issue.Number
+	}
+	return 0
 }
