@@ -117,10 +117,8 @@ services:
     profiles: [backup]
     user: "10001:10001" # same as Unbottle, so files under /data keep one owner
     restart: unless-stopped
-    read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    tmpfs: ["/tmp:mode=1777"]
     pids_limit: 128
     logging:
       driver: json-file

@@ -862,7 +862,8 @@ class Rehearsal:
         if full:
             ops = [sys.executable, "-I", OPS, "--age", self.a.age]
             p = self.sh(*ops, "preflight", "--project", project, "--env-file", env, "--secrets-dir", self.secrets_dir,
-                        "--recipients", self.recipients, "--json", check=False)
+                        "--recipients", self.recipients, "--json",
+                        *(["--accept-unencrypted-storage"] if self.a.accept_unencrypted_storage else []), check=False)
             pf = json.loads(p.stdout)
             self.write_json(f"preflight-{project}.json", pf)
             self.check(f"{project}: preflight passes on the restored deployment", pf["ok"],
@@ -1037,6 +1038,7 @@ def main():
     ap.add_argument("--scratch", default=os.environ.get("TMPDIR") or os.path.expanduser("~/.cache"), help="disk-backed scratch root")
     ap.add_argument("--evidence", required=True, help="directory for the machine-readable evidence (no secrets)")
     ap.add_argument("--native-grant-proof", action="store_true", help="also prove post-backup native grant revocation recovery (requires native support in the baseline)")
+    ap.add_argument("--accept-unencrypted-storage", action="store_true", help="pass --accept-unencrypted-storage to preflight on an unencrypted rehearsal host")
     ap.add_argument("--keep", action="store_true", help="leave containers/volumes for debugging (remove later by label)")
     ap.add_argument("--keep-scratch", action="store_true")
     a = ap.parse_args()
