@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 	"github.com/Pedro-Revez-Silva/unbottle/server/internal/api/ghfake"
+	"github.com/Pedro-Revez-Silva/unbottle/server/internal/gh"
 )
 
 func TestNativeInboxMetadataAndCandidates(t *testing.T) {

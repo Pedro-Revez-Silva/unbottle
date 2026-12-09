@@ -246,7 +246,6 @@ func (s *Server) prepareLand(ctx context.Context, st *changes.Store, c changeCtx
 	return commit, tip, nil
 }
 
-
 func (s *Server) recordOwnMove(ctx context.Context, job *landJob, ch changeRow, review *changeReview, commit string, cause error) landResult {
 	eng := job.c.eng
 	rev := job.review

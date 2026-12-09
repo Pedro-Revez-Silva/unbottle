@@ -33,9 +33,9 @@ a UI for reassigning the connector, so use manual refresh until that is added.
 
 In GitHub **Settings → Developer settings → OAuth Apps → New OAuth App**, use:
 
-| Field | Staging value |
+| Field | Example value |
 |---|---|
-| Application name | `Unbottle staging` |
+| Application name | `Unbottle` |
 | Homepage URL | `https://unbottle.example.com` |
 | Authorization callback URL | `https://unbottle.example.com/auth/callback` |
 | Device flow | Not required |

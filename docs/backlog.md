@@ -115,8 +115,6 @@ reproduced on `main` and the nine findings of the fourth review of the earlier
 attempt each have a regression test in
 `server/internal/api/changes_land_busy_test.go`, with a seeded simulation of
 saves, lands, retries, review closes and busy bursts (`SIM_SEED` reruns one).
-The earlier attempt's evidence is in
-`local test-reports archive`.
 
 These related cases were outside that work, and remain open:
 - **`target_moving` on a pinned merge.** A reviewed-PR merge can answer `409
@@ -314,8 +312,7 @@ is sent. Attempts to publish the existing `access` event were reviewed on
 2026-11-22. The implementation was dropped and the notification remains part of
 this design.
 
-The five reports and the exported patches, with their test snapshots, are in
-`local test-reports archive`:
+Summary of the five earlier review passes:
 
 - `review1.md` reviews `cfca722` (`cfca722-broad-first-version.patch`,
   `github_revocation_test-cfca722.go`, `github-revocation.spec-cfca722.ts`).
@@ -541,9 +538,8 @@ same refresh flow as `head_changed`.
 Following makes work stay private until it lands on a public branch: with `main`
 followed, landing a change on `main` publishes it, and nothing else becomes readable.
 It was built on 2026-11-23 and taken out of the batch after three reviews; it is not on
-`main`. The work is on the local, unpushed branch `feat/published-branch-follows` at
-`9f6b324`, with the reviews, mutation proofs and the reproduction tests below in
-`local test-reports archive`.
+`main`. The work is on branch `feat/published-branch-follows` at
+`9f6b324`, with its findings and reproduction notes summarized below.
 
 The design that survived review: a publication lock per repository serializes a
 person's publish, a withdrawal and the follower, and is always taken before the ref
@@ -836,9 +832,8 @@ newer save. The replacement raises the text revision, so an editor that sends
 the revision is told its copy is stale rather than overwriting silently.
 Direction: apply an inbound title only when the local text revision is still the
 one read before the fetch began, and decide webhooks by GitHub's `updated_at`. Start
-from the review's reproduction, `TestReviewDelayedGitHubReadShouldPreserveSavedTitle`
-in `local test-reports archive`,
-which holds a pull's GitHub answer while a title is saved and mirrored.
+from a reproduction test (`TestReviewDelayedGitHubReadShouldPreserveSavedTitle`)
+that holds a pull's GitHub answer while a title is saved and mirrored.
 
 ### A PR text edit that puts back what it loaded is not mirrored
 
@@ -894,9 +889,7 @@ The rule the 23 November re-checks of `fix/watch-file-changed-while-read` point 
 churn in the working files never ends `unbottle change watch`, in any round; a directory
 that has stopped being a usable change directory ends it, in any round. Start-up and
 the first round follow it since that change (one classification, `startupTemporary` in
-`cli/cmd/unbottle/change_api.go`). Three cases do not follow it yet; the reviewer's probes
-are in `local test-reports archive`
-(`additional_probe_test.go`, with `additional-probes-overlay.json` and the logs beside it):
+`cli/cmd/unbottle/change_api.go`). Three cases do not follow it yet:
 
 - `state.json` moved away after start-up: later rounds report `not_a_change_dir` with
   `"retrying": true` on every interval instead of stopping
@@ -1052,6 +1045,3 @@ accepted on eight paired whole-suite runs with no collision):
   then specify queue entry, status and failure behavior.
 - HLS/adaptive streaming: measure recording lengths and playback problems before
   adding another processing and storage format.
-- Go module namespace: the source still uses `github.com/Pedro-Revez-Silva/unbottle` while
-  the private remote is personal. Revisit before publishing/importing the module;
-  the module identifier does not determine repository ownership or visibility.
