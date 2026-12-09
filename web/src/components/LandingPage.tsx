@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import type { AuthMode } from "../lib/api";
 import { announce } from "../lib/identity";
+import overviewImg from "../assets/showcase/showcase-overview.png";
+import walkthroughImg from "../assets/showcase/showcase-walkthrough.png";
+import videoImg from "../assets/showcase/showcase-video.png";
 
 const GITHUB_URL = "https://github.com/Pedro-Revez-Silva/unbottle";
 
@@ -8,21 +11,21 @@ const PREVIEWS = [
   {
     id: "overview",
     label: "Overview & comparisons",
-    src: "/showcase/showcase-overview.png",
+    src: overviewImg,
     alt: "Unbottle PR Overview showing authored walkthrough sections, a before-and-after comparison slider, checks, and an interactive Mermaid diagram",
     caption: "Authored walkthrough sections paired with an interactive before/after comparison slider and linked Mermaid diagram.",
   },
   {
     id: "walkthrough",
     label: "Moved code & walkthroughs",
-    src: "/showcase/showcase-walkthrough.png",
+    src: walkthroughImg,
     alt: "Unbottle diff viewer showing moved code blocks highlighted in purple with links back to their original file and line",
     caption: "Moved code blocks are detected across files, highlighted in purple, and linked directly to their source lines.",
   },
   {
     id: "video",
     label: "Video chapters & follow-along",
-    src: "/showcase/showcase-video.png",
+    src: videoImg,
     alt: "Unbottle PR media panel playing a chaptered walkthrough recording that highlights the corresponding code line in the diff",
     caption: "Video chapters and diagram steps follow along in code, highlighting the exact file and line as they play.",
   },
