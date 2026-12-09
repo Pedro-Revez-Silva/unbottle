@@ -1,8 +1,32 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { AuthMode } from "../lib/api";
 import { announce } from "../lib/identity";
 
 const GITHUB_URL = "https://github.com/Pedro-Revez-Silva/unbottle";
+
+const PREVIEWS = [
+  {
+    id: "overview",
+    label: "Overview & comparisons",
+    src: "/showcase/showcase-overview.png",
+    alt: "Unbottle PR Overview showing authored walkthrough sections, a before-and-after comparison slider, checks, and an interactive Mermaid diagram",
+    caption: "Authored walkthrough sections paired with an interactive before/after comparison slider and linked Mermaid diagram.",
+  },
+  {
+    id: "walkthrough",
+    label: "Moved code & walkthroughs",
+    src: "/showcase/showcase-walkthrough.png",
+    alt: "Unbottle diff viewer showing moved code blocks highlighted in purple with links back to their original file and line",
+    caption: "Moved code blocks are detected across files, highlighted in purple, and linked directly to their source lines.",
+  },
+  {
+    id: "video",
+    label: "Video chapters & follow-along",
+    src: "/showcase/showcase-video.png",
+    alt: "Unbottle PR media panel playing a chaptered walkthrough recording that highlights the corresponding code line in the diff",
+    caption: "Video chapters and diagram steps follow along in code, highlighting the exact file and line as they play.",
+  },
+] as const;
 
 const FEATURES = [
   {
@@ -47,6 +71,8 @@ export function LandingPage({ mode, reason }: { mode?: AuthMode; reason?: string
   const next = encodeURIComponent(location.pathname + location.search);
   useEffect(() => announce(), []);
   const workos = mode === "workos";
+  const [activePreview, setActivePreview] = useState(0);
+  const preview = PREVIEWS[activePreview] ?? PREVIEWS[0];
 
   return (
     <div className="landing">
@@ -92,6 +118,37 @@ export function LandingPage({ mode, reason }: { mode?: AuthMode; reason?: string
               ? "Use any sign-in method this server offers. Workspace membership is checked after sign-in, and each repository keeps its own permissions: GitHub's or grants in Unbottle."
               : "Unbottle acts on GitHub as you, with your repository permissions."}
           </p>
+        </section>
+
+        <section className="landing-section" aria-labelledby="landing-preview-heading">
+          <div className="landing-preview-head">
+            <h2 id="landing-preview-heading" className="landing-section-title">
+              Inside a pull request
+            </h2>
+            <div className="landing-tabs" role="tablist" aria-label="Product screenshots">
+              {PREVIEWS.map((item, idx) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={idx === activePreview}
+                  className={idx === activePreview ? "landing-tab active" : "landing-tab"}
+                  onClick={() => setActivePreview(idx)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <figure className="landing-shot">
+            <img
+              src={preview.src}
+              alt={preview.alt}
+              width={1440}
+              height={900}
+            />
+            <figcaption className="muted small">{preview.caption}</figcaption>
+          </figure>
         </section>
 
         <section className="landing-section" aria-labelledby="landing-features-heading">
