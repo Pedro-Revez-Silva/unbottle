@@ -2,10 +2,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Outlet, RouterProvider, createRootRoute, createRoute, createRouter, lazyRouteComponent, useRouterState, type ErrorComponentProps } from "@tanstack/react-router";
 import { StrictMode, Suspense, lazy, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { announce, identityKey, watchIdentity } from "./lib/identity";
+import { identityKey, watchIdentity } from "./lib/identity";
 import { ApiError, api, type AuthMode, type Me } from "./lib/api";
 import { IdentityBanner } from "./components/AppBar";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { LandingPage } from "./components/LandingPage";
 import { PageNotFound, RecoveryPage } from "./components/NotFound";
 import { createRoot } from "react-dom/client";
 import { useLiveUpdates } from "./lib/util";
@@ -84,31 +85,7 @@ function SignedIn() {
 }
 
 function SignIn({ mode, reason }: { mode?: AuthMode; reason?: string }) {
-  const next = encodeURIComponent(location.pathname + location.search);
-  // This browser has no valid session: other open tabs re-check theirs.
-  useEffect(() => announce(), []);
-  const workos = mode === "workos";
-  return (
-    <div className="signin">
-      <div className="signin-card">
-        <h1>Unbottle</h1>
-        <p className="muted">Pull requests you can actually read: walkthroughs, video and diagrams on top of GitHub.</p>
-        {reason === "not_member" && (
-          <p className="warn" role="alert">
-            Your access to this workspace has ended. If that's unexpected, ask your administrator.
-          </p>
-        )}
-        <a className="button primary big" href={`/auth/login?return_to=${next}`}>
-          {workos ? "Sign in to Unbottle" : "Sign in with GitHub"}
-        </a>
-        <p className="muted small">
-          {workos
-            ? "Use any sign-in method this server offers. Workspace membership is checked after sign-in, and each repository keeps its own permissions: GitHub's or grants in Unbottle."
-            : "Unbottle acts on GitHub as you, with your repository permissions."}
-        </p>
-      </div>
-    </div>
-  );
+  return <LandingPage mode={mode} reason={reason} />;
 }
 
 function PageFallback() {
