@@ -12,7 +12,15 @@ let mermaidP: Promise<typeof import("mermaid").default> | null = null;
 function loadMermaid() {
   mermaidP ??= import("mermaid")
     .then((m) => {
-      m.default.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict", fontFamily: "inherit", layout: "dagre" });
+      m.default.initialize({
+        startOnLoad: false,
+        theme: "dark",
+        securityLevel: "strict",
+        fontFamily: "inherit",
+        layout: "dagre",
+        htmlLabels: false,
+        flowchart: { htmlLabels: false },
+      });
       return m.default;
     })
     .catch((err) => {

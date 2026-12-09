@@ -42,13 +42,82 @@ export function EvidenceToggle({ media, check, open, onToggle }: { media: Media[
   );
 }
 
+const KIND_BADGE: Record<string, string> = {
+  compare: "Compare",
+  diagram: "Diagram",
+  video: "Video",
+};
+
 export function OverviewEvidence({ prId, media, canPlace, check, open, shown, onGo }: Props) {
   const placed = placedInOverview(media);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  useEffect(() => {
+    if (activeIndex >= placed.length && placed.length > 0) setActiveIndex(placed.length - 1);
+  }, [activeIndex, placed.length]);
+
   if (!placed.length || check === "confirming") return null;
+
+  const jumpTo = (index: number) => {
+    const clamped = Math.max(0, Math.min(index, placed.length - 1));
+    setActiveIndex(clamped);
+    const card = rowRef.current?.children.item(clamped) as HTMLElement | null;
+    card?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "start" });
+  };
+
   return (
     <div className={`overview-evidence ${open ? "open" : ""}`}>
       <EvidenceCheckNote check={check} />
-      <div id={EVIDENCE_ROW} className="evidence-row">
+      {placed.length > 1 && (
+        <div className="evidence-bar" role="group" aria-label="Attached evidence">
+          <div className="evidence-nav">
+            {placed.map((m, idx) => (
+              <button
+                key={m.id}
+                type="button"
+                className={`evidence-pill ${idx === activeIndex ? "active" : ""}`}
+                aria-pressed={idx === activeIndex}
+                onClick={() => jumpTo(idx)}
+              >
+                <span className="evidence-pill-kind">{KIND_BADGE[m.kind] ?? m.kind}</span>
+                <span className="evidence-pill-title">{m.title}</span>
+              </button>
+            ))}
+          </div>
+          <div className="evidence-stepper">
+            <button type="button" className="small" aria-label="Previous item" disabled={activeIndex === 0} onClick={() => jumpTo(activeIndex - 1)}>
+              ←
+            </button>
+            <span className="muted small evidence-counter">
+              {activeIndex + 1} / {placed.length}
+            </span>
+            <button type="button" className="small" aria-label="Next item" disabled={activeIndex >= placed.length - 1} onClick={() => jumpTo(activeIndex + 1)}>
+              →
+            </button>
+          </div>
+        </div>
+      )}
+      <div
+        id={EVIDENCE_ROW}
+        ref={rowRef}
+        className="evidence-row"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          const left = el.scrollLeft;
+          let best = 0;
+          let dist = Infinity;
+          for (let idx = 0; idx < el.children.length; idx++) {
+            const child = el.children[idx] as HTMLElement;
+            const d = Math.abs(child.offsetLeft - el.offsetLeft - left);
+            if (d < dist) {
+              dist = d;
+              best = idx;
+            }
+          }
+          if (best !== activeIndex) setActiveIndex(best);
+        }}
+      >
         {placed.map((m) => (
           <EvidenceFigure key={m.id} prId={prId} media={m} removal={canPlace ? { from: "overview", focusAfter: () => focusAfterRemoval(placed.length > 1) } : undefined}>
             {m.kind === "compare" && <CompareSlider media={m} loading="lazy" />}
@@ -76,7 +145,12 @@ function useSeen() {
   useEffect(() => {
     const el = holder.current;
     if (seen || !el) return;
-    const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setSeen(true), { rootMargin: "200px" });
+    const row = el.closest(".evidence-row");
+    const root = row ?? el.closest(".diff-scroll");
+    const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setSeen(true), {
+      root: root instanceof Element ? root : null,
+      rootMargin: row ? "400px 4000px" : "400px 200px",
+    });
     io.observe(el);
     return () => io.disconnect();
   }, [seen]);
