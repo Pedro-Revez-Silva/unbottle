@@ -464,7 +464,11 @@ func (s *Server) applyRefChanges(ctx context.Context, repo Repo, m *gitx.Mirror,
 				slog.ErrorContext(ctx, "after ref update; left for recovery", "repo", repo.ID, "err", err)
 				tx.Rollback()
 				s.audit(ctx, "repo.refs_updated", fmt.Sprintf("repo:%d", repo.ID), map[string]any{"source": w.Source, "refs": refs})
-				s.afterRefsChanged(repo, applied)
+				refreshIDs := s.afterRefsChanged(repo, applied)
+				release()
+				if len(refreshIDs) > 0 {
+					s.ensurePRStatsBatch(auth.System(context.Background(), "PR diff stats after ref update"), refreshIDs)
+				}
 				return out, err
 			}
 		}

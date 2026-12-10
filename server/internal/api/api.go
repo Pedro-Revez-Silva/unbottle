@@ -74,6 +74,7 @@ type Server struct {
 	degraded      map[int64]degradedAccess
 	viewedPulls   sync.Map
 	statsCooldown sync.Map
+	statsCursor   atomic.Uint64
 	repoChecked   sync.Map // repo ID -> time.Time its GitHub identity was last confirmed
 	reach         reachCache
 	verifiedSnaps sync.Map

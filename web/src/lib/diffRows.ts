@@ -1,4 +1,4 @@
-import { annotationsAt, type AnnotationIndex } from "./annotations";
+import { annotationsOnSide, type AnnotationIndex } from "./annotations";
 import type { Annotation, Comment, DiffManifest, FileDiff, Hunk, Line, Section } from "./api";
 import { pairOf, type SplitPair } from "./splitDiff";
 
@@ -197,8 +197,10 @@ function extrasByLine(p: RowInput, f: FileDiff, h: Hunk, body: Line[] | undefine
     const l = body[li];
     if (!l) continue;
     const extras: Row[] = [];
-    const anns = annotationsAt(p.annotations, f, l);
-    if (anns) extras.push({ t: "annotation", key: `a:${hid}:${li}`, file: f, hunk: h, anns, side: l.k === "-" ? "LEFT" : "RIGHT", sectionKey });
+    for (const side of ["LEFT", "RIGHT"] as const) {
+      const anns = annotationsOnSide(p.annotations, f, l, side);
+      if (anns) extras.push({ t: "annotation", key: `a:${hid}:${li}:${side}`, file: f, hunk: h, anns, side, sectionKey });
+    }
     for (const side of ["LEFT", "RIGHT"] as const) {
       const n = side === "LEFT" ? (l.k === "+" ? undefined : l.o) : l.n;
       if (!n) continue;

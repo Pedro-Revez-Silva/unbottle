@@ -447,6 +447,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     if (at !== undefined && Math.abs(at - el.scrollTop) >= 1) v.scrollToOffset(at);
   }, [rows, pairs, v]);
   useEffect(() => {
+    if (parentRef.current && Math.abs(parentRef.current.scrollTop - offset) >= 1) return;
     const top = items.find((it) => it.end > offset + 1);
     const row = top && rows[top.index];
     const file = fileIndex >= 0 ? v.measurementsCache[fileIndex] : undefined;
@@ -827,16 +828,17 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     v.scrollToOffset(v.getOffsetForAlignment(placed.start + at.line * lineH - dockH, "start"));
   });
 
-  const focusedControl = useRef<{ el: Element; lineId: string; control: string } | null>(null);
+  const focusedControl = useRef<{ el: Element; lineId: string; lineKey?: string; control: string } | null>(null);
   const active = typeof document === "undefined" ? null : document.activeElement;
-  const activeLineId = active instanceof HTMLButtonElement && parentRef.current?.contains(active) ? active.closest<HTMLElement>("[data-line-id]")?.dataset.lineId : undefined;
-  focusedControl.current = active && activeLineId ? { el: active, lineId: activeLineId, control: active.className } : null;
+  const activeEl = active instanceof HTMLButtonElement && parentRef.current?.contains(active) ? active.closest<HTMLElement>("[data-line-id]") : null;
+  focusedControl.current = active && activeEl?.dataset.lineId ? { el: active, lineId: activeEl.dataset.lineId, lineKey: activeEl.dataset.lineKey, control: active.className } : null;
   useLayoutEffect(() => {
     const was = focusedControl.current;
     if (!was || was.el.isConnected) return;
     focusedControl.current = null;
     if (document.activeElement && document.activeElement !== document.body) return;
-    const line = [...(parentRef.current?.querySelectorAll<HTMLElement>("[data-line-id]") ?? [])].find((l) => l.dataset.lineId === was.lineId);
+    const els = [...(parentRef.current?.querySelectorAll<HTMLElement>("[data-line-id]") ?? [])];
+    const line = els.find((l) => l.dataset.lineId === was.lineId) ?? (was.lineKey ? els.find((l) => l.dataset.lineKey === was.lineKey) : undefined);
     [...(line?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.className === was.control)?.focus({ preventScroll: true });
   });
   const reportCodeOnScreen = useEvent(() => p.onCodeOnScreen?.(!!codeOnScreen()));
@@ -1398,7 +1400,7 @@ const LineRow = memo(function LineRow({
   const moveLink = mv && num === mv.start;
   const cut = !open && cols > 0 && l.t.length * 4 > cols && textCols(l.t) > cols - (moveLink ? 30 : 0) - (l.noeol ? 2 : 0);
   return (
-    <div className={`line ${cls}${moveCls} ${hl ? "focus" : ""} ${open ? "open" : ""}${mark ? ` has-thread thread-${mark.state}` : ""}${linked || (hl && highlighted.linked) ? " linked" : ""}`} data-line={half ? `${rowKey}:${half}` : rowKey} data-line-id={`${hunkId}:${side}:${num}`}>
+    <div className={`line ${cls}${moveCls} ${hl ? "focus" : ""} ${open ? "open" : ""}${mark ? ` has-thread thread-${mark.state}` : ""}${linked || (hl && highlighted.linked) ? " linked" : ""}`} data-line={half ? `${rowKey}:${half}` : rowKey} data-line-id={`${hunkId}:${side}:${num}`} data-line-key={`${hunkId}:${i}`}>
       {!half && (
         <span className="ln" onClick={() => onComment?.(hunkId, num, side)}>
           {l.o ?? ""}

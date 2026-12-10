@@ -134,11 +134,14 @@ func (s *Server) backfillPRStats(ctx context.Context, missing []statsBackfill) {
 	ctx, cancel := context.WithTimeout(ctx, prStatsBackfillBudget)
 	defer cancel()
 	repos := map[int64]Repo{}
+	n := len(missing)
+	start := int((s.statsCursor.Add(uint64(prStatsBackfillLimit)) - uint64(prStatsBackfillLimit)) % uint64(n))
 	tried := 0
-	for _, b := range missing {
+	for i := range n {
 		if ctx.Err() != nil || tried >= prStatsBackfillLimit {
 			return
 		}
+		b := missing[(start+i)%n]
 		if s.statsCoolingDown(b.pr) {
 			continue
 		}
