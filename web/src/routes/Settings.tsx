@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppBar } from "../components/AppBar";
-import { useState, useSyncExternalStore } from "react";
+import { ThemeSegmented } from "../components/ThemeToggle";
+import { useState } from "react";
 import { Icon } from "../components/Icons";
 import { api, type InventoryRepo, type Me, type WorkspaceMember } from "../lib/api";
-import { getTheme, setTheme, subscribeTheme } from "../lib/theme";
 import { ago, useTitle } from "../lib/util";
 
 export function SettingsPage() {
@@ -28,7 +28,7 @@ export function SettingsPage() {
     <main className="new-pr" id="main-content" tabIndex={-1}>
       <div className="settings-head">
         <h1>Settings</h1>
-        <ThemeToggle />
+        <ThemeSegmented />
       </div>
       {me.data?.mode === "workos" && <GitHubAccount m={me.data} />}
       {me.data?.mode === "workos" && me.data.tenant.role === "admin" && <Inventory selfId={me.data.userId} />}
@@ -101,28 +101,6 @@ export function SettingsPage() {
   );
 }
 
-const THEMES = [
-  { value: "dark", label: "Dark", icon: "moon" },
-  { value: "light", label: "Light", icon: "sun" },
-] as const;
-
-function ThemeToggle() {
-  const theme = useSyncExternalStore(subscribeTheme, getTheme);
-  return (
-    <div className="settings-theme">
-      <span className="muted small">Appearance</span>
-      <div className="segmented" role="group" aria-label="Appearance">
-        {THEMES.map((t) => (
-          <button key={t.value} type="button" aria-pressed={theme === t.value} onClick={() => setTheme(t.value)}>
-            <Icon name={t.icon} size={13} />
-            {t.label}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 function CopyButton({ text }: { text: string }) {
   const [state, setState] = useState<"" | "copied" | "failed">("");
   return (
@@ -147,8 +125,6 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-// GitHubAccount links or disconnects the GitHub account whose permissions decide which
-// repositories you can see (WorkOS mode).
 function GitHubAccount({ m }: { m: Me }) {
   const qc = useQueryClient();
   const link = useMutation({ mutationFn: () => api.linkGitHub("/settings"), onSuccess: (r) => (location.href = r.url) });
@@ -212,9 +188,6 @@ function GitHubAccount({ m }: { m: Me }) {
   );
 }
 
-// Inventory lists the workspace's repositories for workspace administrators: settings
-// only, never content. A repository hosted with Unbottle permissions whose administrators
-// have all left can be given a new administrator, never the workspace admin themselves.
 function Inventory({ selfId }: { selfId: number }) {
   const inv = useQuery({ queryKey: ["repos", "inventory"], queryFn: api.inventory });
   return (
@@ -278,9 +251,6 @@ function Recover({ repo, members }: { repo: InventoryRepo; members: WorkspaceMem
   );
 }
 
-// AuditExport downloads this workspace's audit trail (workspace administrators only; the
-// server enforces it). Each download holds at most 100 000 entries; a longer log continues
-// from the "nextAfter" ID in the downloaded file's last line (docs/audit-operations.md).
 function AuditExport() {
   const [since, setSince] = useState("");
   const [until, setUntil] = useState("");

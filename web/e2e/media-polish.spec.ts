@@ -2,13 +2,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import type { Page, Route, TestInfo } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, openInspector, refresh } from "./fixtures";
 
-// Media panel, players and the walkthrough editor: uploads (including rejected and retried
-// files), the before/after slider, video chapters, diagram steps and the editor's keyboard path.
-//
-// UNBOTTLE_MEDIA_DEMO=1 records each test and pauses after every captioned step so the
-// recording is readable. The actions and assertions are the same either way.
 const demo = !!process.env.UNBOTTLE_MEDIA_DEMO;
 if (demo) test.use({ video: { mode: "on", size: { width: 1440, height: 900 } } });
 
@@ -27,7 +22,6 @@ function captions(info: TestInfo) {
   };
 }
 
-// A solid-colour PNG, so the comparison shows two clearly different pictures.
 function png(width: number, height: number, [r, g, b]: [number, number, number]) {
   const table = Array.from({ length: 256 }, (_, n) => {
     let c = n;
@@ -65,8 +59,7 @@ const before = { name: "login-before.png", mimeType: "image/png", buffer: png(32
 const after = { name: "login-after.png", mimeType: "image/png", buffer: png(320, 180, [46, 125, 50]) };
 
 async function openMedia(page: Page) {
-  // The side panel may open on another tab; Media is always the first.
-  await page.locator("aside.side .tabs").getByText(/^Media/).click();
+  await openInspector(page, "Media");
   await expect(page.getByRole("button", { name: "New diagram", exact: true })).toBeVisible();
 }
 
@@ -82,7 +75,6 @@ test("uploads several files at once and lets a rejected or failed upload be retr
 
   await c.step(page, "Upload two images and a file whose contents aren't an image, all at once");
   await fileInput(page).setInputFiles([before, after, { name: "notes.png", mimeType: "image/png", buffer: Buffer.from("not really a png") }]);
-  // Both images arrive; the rejected file says why instead of sitting at 0%.
   await expect(page.locator(".media-tab")).toHaveCount(2);
   const rejected = page.locator(".upload.failed");
   await expect(rejected).toHaveCount(1);
@@ -105,7 +97,6 @@ test("uploads several files at once and lets a rejected or failed upload be retr
   await c.step(page, "Retry the same file");
   await failed.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(page.locator(".upload")).toHaveCount(0);
-  // The new upload is shown, not the first item in the list.
   await expect(page.locator(".media-tab.active")).toContainText("retry");
   await expect(page.getByRole("img", { name: "retry", exact: true })).toHaveJSProperty("naturalWidth", 64);
   await c.step(page, "The retried image is uploaded and selected");
@@ -134,7 +125,6 @@ test("selects a new comparison and drives its slider by keyboard", async ({ app,
   await expect(editor.getByRole("button", { name: "Create comparison" })).toBeDisabled();
   await editor.getByRole("combobox").last().selectOption({ label: "login-after" });
   await editor.getByRole("button", { name: "Create comparison" }).click();
-  // The comparison just created is shown, not the first image.
   await expect(page.locator(".media-tab.active")).toContainText("Sign-in button");
 
   await c.step(page, "Move the divider with the keyboard: Home, End, then arrows");
@@ -223,7 +213,6 @@ test("keeps a diagram draft when saving fails, then plays and steps through it",
   await edit.getByRole("button", { name: "Preview", exact: true }).click();
   await expect(edit.locator(".diagram-canvas svg")).toBeVisible();
   await edit.getByRole("button", { name: "Next step" }).click();
-  // The broken step reports the parse error instead of showing step 1's picture.
   await expect(edit.getByRole("alert")).toContainText("Step 2 can't be drawn.");
   await expect(edit.getByRole("alert")).toContainText("Parse error on line 3");
   await expect(edit.locator(".diagram-canvas")).toBeHidden();
@@ -311,7 +300,6 @@ test("moves files between walkthrough sections by menu and by dragging", async (
   const sections = editor.locator(".wt-section:not(.unassigned)");
   const count = await sections.count();
   await editor.getByRole("button", { name: "+ Section", exact: true }).click();
-  // The new section's title is ready for typing.
   const title = editor.getByRole("textbox", { name: `Section ${count + 1} title` });
   await expect(title).toBeFocused();
   await title.fill("Read the test first");
@@ -376,7 +364,6 @@ test("media panel works in the phone drawer", async ({ app, page }, info) => {
   await openMedia(page);
   const panel = page.locator(".media-panel");
   await expect(page.locator(".diagram-canvas svg")).toBeVisible();
-  // Nothing in the panel is wider than the drawer.
   expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   const box = await page.getByRole("button", { name: "Next step" }).boundingBox();
   expect(box && box.x + box.width).toBeLessThanOrEqual(390);
@@ -441,7 +428,7 @@ test("a diagram step links only to code drawn on screen at the click, and says w
 
   app.git("checkout", "-q", "feature/greeting");
   app.git("-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "Empty push");
-  await page.getByRole("button", { name: "Refresh" }).click();
+  await refresh(page);
   const compare = page.getByRole("combobox", { name: "Compare against an earlier push" });
   await expect(compare.locator("option")).toHaveCount(2);
   await compare.selectOption({ index: 1 });
@@ -471,7 +458,7 @@ test("Link to code on screen ignores comment threads and code that only grazes t
     const view = e.getBoundingClientRect();
     return [...e.querySelectorAll(".vrow")].some((r) => {
       const b = r.getBoundingClientRect();
-      return !r.querySelector(".thread") && b.bottom > view.top + 34 && b.top < view.bottom;
+      return !r.querySelector(".thread") && b.bottom > view.top + 48 && b.top < view.bottom;
     });
   });
   expect(codeInView).toBe(false);
@@ -481,8 +468,9 @@ test("Link to code on screen ignores comment threads and code that only grazes t
   const tests = page.locator(".section-row").filter({ hasText: "Tests" });
   await tests.scrollIntoViewIfNeeded();
   const testsRow = await tests.elementHandle();
-  await scroller.evaluate((e, row) => e.scrollBy(0, row!.getBoundingClientRect().top - e.getBoundingClientRect().top - 1), testsRow);
-  await expect.poll(() => scroller.evaluate((e, row) => Math.round(row!.getBoundingClientRect().top - e.getBoundingClientRect().top), testsRow)).toBe(1);
+  const belowDock = () => scroller.evaluate((e, row) => Math.round(row!.getBoundingClientRect().top - e.querySelector(".doc-dock")!.getBoundingClientRect().bottom), testsRow);
+  await scroller.evaluate((e, row) => e.scrollBy(0, row!.getBoundingClientRect().top - e.querySelector(".doc-dock")!.getBoundingClientRect().bottom - 1), testsRow);
+  await expect.poll(belowDock).toBe(1);
   await expect(link).toBeEnabled();
   await link.click();
   await expect(editor.getByRole("combobox", { name: "Section for this step" })).toHaveValue("auto:tests");
@@ -567,7 +555,7 @@ test("an author places a comparison in the Overview, reviewers use it inline on 
   await expect(figure).toHaveCount(0);
 
   await c.step(page, "Nothing is placed yet: opening the PR fetches none of the comparison's images");
-  await page.getByRole("button", { name: "Hide panel" }).click();
+  await page.getByRole("button", { name: "Close panel" }).click();
   const mediaFiles: string[] = [];
   page.on("request", (r) => {
     if (new URL(r.url()).pathname.startsWith("/media/")) mediaFiles.push(new URL(r.url()).pathname);
@@ -578,7 +566,7 @@ test("an author places a comparison in the Overview, reviewers use it inline on 
   expect(mediaFiles.filter((p) => p.startsWith(`/media/${comparison.id}/`))).toEqual([]);
 
   await c.step(page, "The author places the comparison in the Overview from the media panel, even when the list can't be read again");
-  await page.getByRole("button", { name: /^Panel/ }).click();
+  await openInspector(page, "Media");
   await openMedia(page);
   await page.locator(".media-tab").filter({ hasText: "Sign-in button" }).click();
   const placeToggle = page.locator(".media-panel").getByRole("button", { name: "Show in Overview", exact: true });
@@ -590,7 +578,7 @@ test("an author places a comparison in the Overview, reviewers use it inline on 
   await expect(overview.getByRole("button", { name: "Remove from Overview", exact: true })).toHaveAccessibleDescription("Sign-in button");
 
   await c.step(page, "Placed evidence leaves the first changed line on screen and loads its two images");
-  await page.getByRole("button", { name: "Hide panel" }).click();
+  await page.getByRole("button", { name: "Close panel" }).click();
   mediaFiles.length = 0;
   await page.reload();
   await expect(figure.getByRole("img", { name: "Sign-in button (before)" })).toHaveJSProperty("naturalWidth", 320);
@@ -621,7 +609,7 @@ test("an author places a comparison in the Overview, reviewers use it inline on 
   await expect(slider).toHaveAttribute("aria-valuenow", "0");
   await expect(seen.getByRole("img", { name: "Sign-in button (after)" })).toHaveCSS("clip-path", "inset(0px 0px 0px 0%)");
   await expect(seen.getByRole("button")).toHaveText(["Enlarge"]);
-  await reviewer.locator("aside.side .tabs").getByText(/^Media/).click();
+  await openInspector(reviewer, "Media");
   await reviewer.locator(".media-tab").filter({ hasText: "Sign-in button" }).click();
   await expect(reviewer.locator(".media-panel").getByRole("button", { name: /Overview/ })).toHaveCount(0);
   expect(await app.api(reviewer, "PUT", `/api/media/${comparison.id}/placement`, { place: "overview" }).catch((e: Error) => e.message)).toContain("403");
@@ -695,7 +683,7 @@ test("an author places a comparison in the Overview, reviewers use it inline on 
   );
   pushTestChange("moving");
   const moving = app.git("rev-parse", "HEAD");
-  await page.getByRole("button", { name: "Refresh" }).click();
+  await refresh(page);
   await headShown(moving);
   await replacedFetched.held;
   const prReads = hold();
@@ -711,8 +699,8 @@ test("an author places a comparison in the Overview, reviewers use it inline on 
   await app.api(page, "PATCH", `/api/media/${anImage.id}`, { title: "login-before, renamed" });
   await expect(evidenceCheck).toHaveText("Couldn't check for code changes since the latest push. Refresh to try again.", { timeout: 15_000 });
   replacedRead.release();
-  await page.getByRole("button", { name: /^Panel/ }).click();
-  await page.getByRole("button", { name: "Hide panel" }).click();
+  await openInspector(page, "Media");
+  await page.getByRole("button", { name: "Close panel" }).click();
   await expect(evidenceCheck).toHaveText("Couldn't check for code changes since the latest push. Refresh to try again.");
   await headShown(moving);
   prReads.release();
@@ -736,17 +724,17 @@ test("an author places a comparison in the Overview, reviewers use it inline on 
   await expect(page.locator(".diff-pane .line.add").first()).toBeVisible();
   pushTestChange("checking");
   const refreshed = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/prs/${pr.id}` && r.request().method() === "GET");
-  await page.getByRole("button", { name: "Refresh" }).click();
+  await refresh(page);
   await refreshed;
   releaseList();
   await expect(figure).toContainText("Changed since attached: greeting_test.go");
   await expect(evidenceCheck).toHaveCount(0);
   pushTestChange("again");
   await page.route(`**/api/prs/${pr.id}/media`, (route) => route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"database busy"}' }));
-  await page.getByRole("button", { name: "Refresh" }).click();
+  await refresh(page);
   await expect(evidenceCheck).toHaveText("Couldn't check for code changes since the latest push. Refresh to try again.", { timeout: 15_000 });
   await page.unroute(`**/api/prs/${pr.id}/media`);
-  await page.getByRole("button", { name: "Refresh" }).click();
+  await refresh(page);
   await expect(evidenceCheck).toHaveCount(0);
 
   await c.step(page, "Placed comparisons share one row on desktop, and the first changed line stays on screen");
@@ -762,56 +750,27 @@ test("an author places a comparison in the Overview, reviewers use it inline on 
     body: "The sign-in button said Continue in a low-contrast grey, so people missed it.\n\nThis renames it to **Sign in**, uses the accent colour and says how long the session lasts.\n\nThe test now checks the label, so a later rename can't bring the grey button back unnoticed.",
   });
   pushTestChange("once more");
-  await page.getByRole("button", { name: "Refresh" }).click();
+  await refresh(page);
   await expect(overview.locator(".evidence-warning")).toHaveCount(3);
   await expect(evidenceCheck).toHaveCount(0);
   await page.reload();
   await expect(overview.getByRole("figure", { name: "Footer spacing" }).getByRole("img", { name: "Footer spacing (after)" })).toHaveJSProperty("complete", true);
+  await page.keyboard.press("n");
   await expect(page.locator(".diff-pane .line.add").first()).toBeInViewport({ ratio: 1 });
-  const showEvidence = (count: string) => overview.getByRole("button", { name: `${count}, changed since attached` });
-  await expect(showEvidence("3 comparisons")).toBeHidden();
-
-  await c.step(page, "Narrowed to a phone, the comparisons fold behind one control and the first changed line stays on screen");
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(showEvidence("3 comparisons")).toHaveAttribute("aria-expanded", "false");
-  await expect(overview.getByRole("figure")).toHaveCount(0);
-  await expect(page.locator(".diff-pane .line.add").first()).toBeInViewport({ ratio: 1 });
-  await page.setViewportSize({ width: 1440, height: 900 });
   await expect(overview.getByRole("figure")).toHaveCount(3);
-  await expect(showEvidence("3 comparisons")).toBeHidden();
 
-  await c.step(page, "On a phone the comparisons start folded and load nothing until a reviewer opens them by touch or keyboard");
+  await c.step(page, "On a phone the comparisons show on load in a strip that scrolls sideways, and work by touch and keyboard");
   const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 }, screen: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const phone = await phoneContext.newPage();
-  const placedFiles = [comparison, ...more].flatMap((m) => [`/media/${m.id}/before`, `/media/${m.id}/file`]);
-  const phoneFiles: string[] = [];
-  phone.on("request", (r) => {
-    const path = new URL(r.url()).pathname;
-    if (placedFiles.includes(path)) phoneFiles.push(path);
-  });
   await app.signIn(phone);
   await phone.goto(`${app.url}/prs/${pr.id}`);
   const phoneOverview = phone.getByRole("region", { name: "Overview" });
-  const phoneToggle = (count: string) => phoneOverview.getByRole("button", { name: `${count}, changed since attached` });
-  const firstLine = phone.locator(".diff-pane .line.add").first();
-  await expect(phoneToggle("3 comparisons")).toHaveAttribute("aria-expanded", "false");
-  await expect(firstLine).toBeInViewport({ ratio: 1 });
-  await expect(phoneOverview.getByRole("figure")).toHaveCount(0);
-  const foldedTop = { tall: (await firstLine.boundingBox())!.y, short: 0 };
-  await phone.setViewportSize({ width: 375, height: 667 });
-  await expect(phoneToggle("3 comparisons")).toBeVisible();
-  foldedTop.short = (await firstLine.boundingBox())!.y;
-  expect(phoneFiles).toEqual([]);
-  await phone.setViewportSize({ width: 390, height: 844 });
-
-  await phoneToggle("3 comparisons").tap();
-  await expect(phoneToggle("3 comparisons")).toHaveAttribute("aria-expanded", "true");
+  await expect(phoneOverview.getByRole("figure")).toHaveCount(3);
   const onPhone = phoneOverview.getByRole("figure", { name: "Sign-in button" });
   await expect(onPhone.getByRole("img", { name: "Sign-in button (after)" })).toHaveJSProperty("complete", true);
   await expect(phoneOverview.locator(".evidence-warning")).toHaveCount(3);
-  expect(phoneFiles).toContain(`/media/${comparison.id}/before`);
-  expect(phoneFiles).toContain(`/media/${comparison.id}/file`);
   const phoneSlider = onPhone.getByRole("slider", { name: "Before / after position" });
+  await onPhone.scrollIntoViewIfNeeded();
   const sliderBox = (await onPhone.locator(".compare-box").boundingBox())!;
   await phone.touchscreen.tap(sliderBox.x + sliderBox.width / 4, sliderBox.y + sliderBox.height / 2);
   expect(Math.abs(Number(await phoneSlider.getAttribute("aria-valuenow")) - 25)).toBeLessThanOrEqual(2);
@@ -820,33 +779,23 @@ test("an author places a comparison in the Overview, reviewers use it inline on 
   expect(await phoneOverview.locator(".evidence-row").evaluate((row) => row.scrollWidth > row.clientWidth)).toBe(true);
   expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 
-  await phoneToggle("3 comparisons").focus();
-  await phone.keyboard.press("Enter");
-  await expect(phoneToggle("3 comparisons")).toHaveAttribute("aria-expanded", "false");
-  await expect(phoneToggle("3 comparisons")).toBeFocused();
-  await expect(phoneOverview.getByRole("figure")).toHaveCount(0);
-  await phone.keyboard.press("Enter");
-  for (let tabs = 0; tabs < 8 && !(await phoneSlider.evaluate((el) => el === document.activeElement)); tabs++) await phone.keyboard.press("Tab");
+  await phoneSlider.focus();
   await expect(phoneSlider).toBeFocused();
   await phone.keyboard.press("End");
   await expect(phoneSlider).toHaveAttribute("aria-valuenow", "100");
-  await phoneToggle("3 comparisons").focus();
-  await phone.keyboard.press("Enter");
   await phone.setViewportSize({ width: 844, height: 390 });
   await expect(phoneOverview.getByRole("figure")).toHaveCount(3);
-  await expect(phoneToggle("3 comparisons")).toBeHidden();
   await phone.setViewportSize({ width: 390, height: 844 });
-  await expect(phoneOverview.getByRole("figure")).toHaveCount(0);
-  await phoneToggle("3 comparisons").tap();
+  await expect(phoneOverview.getByRole("figure")).toHaveCount(3);
 
-  await c.step(page, "Removing one comparison on the phone returns focus to the control, which counts what is left, scrolled back into view");
+  await c.step(page, "Removing one comparison on the phone returns focus to the Overview's heading, scrolled back into view");
   const removeFooter = phoneOverview.getByRole("figure", { name: "Footer spacing" }).getByRole("button", { name: "Remove from Overview", exact: true });
   await removeFooter.evaluate((el) => el.scrollIntoView({ block: "start" }));
-  await expect(phoneToggle("3 comparisons")).not.toBeInViewport();
+  const phoneHeading = phone.locator("#overview-title");
+  await expect(phoneHeading).not.toBeInViewport();
   await removeFooter.tap();
-  await expect(phoneToggle("2 comparisons")).toBeFocused();
-  await expect(phoneToggle("2 comparisons")).toBeInViewport({ ratio: 1, timeout: 2000 });
-  await expect(phoneToggle("2 comparisons")).toHaveAttribute("aria-expanded", "true");
+  await expect(phoneHeading).toBeFocused();
+  await expect(phoneHeading).toBeInViewport({ ratio: 1, timeout: 2000 });
   await expect(phoneOverview.getByRole("figure")).toHaveCount(2);
   for (const added of more) await app.api(page, "DELETE", `/api/media/${added.id}/placement`);
   await page.reload();
@@ -872,20 +821,14 @@ test("an author places a comparison in the Overview, reviewers use it inline on 
   await expect(overview.getByRole("heading", { name: "Overview" })).toBeFocused();
   await page.unroute(`**/api/prs/${pr.id}/media`);
 
-  await c.step(page, "A comparison placed again while the phone is open starts folded, and with nothing placed the first changed line sits exactly where it did behind the folded control");
-  await expect(phoneOverview.getByRole("button", { name: /comparison/ })).toHaveCount(0);
+  await c.step(page, "A comparison placed again while the phone is open appears there, and removing it takes it away");
+  await expect(phoneOverview.getByRole("figure")).toHaveCount(0);
   await app.api(page, "PUT", `/api/media/${comparison.id}/placement`, { place: "overview" });
-  await expect(phoneOverview.getByRole("button", { name: /^1 comparison/ })).toHaveAttribute("aria-expanded", "false");
+  await expect(phoneOverview.getByRole("figure")).toHaveCount(1);
   await app.api(page, "DELETE", `/api/media/${comparison.id}/placement`);
-  await expect(phoneOverview.getByRole("button", { name: /comparison/ })).toHaveCount(0);
-  await phone.reload();
-  await expect(firstLine).toBeInViewport({ ratio: 1 });
-  await expect(phoneOverview.getByRole("button", { name: /comparison/ })).toHaveCount(0);
-  expect((await firstLine.boundingBox())!.y).toBe(foldedTop.tall);
-  await phone.setViewportSize({ width: 375, height: 667 });
-  await expect.poll(async () => (await firstLine.boundingBox())!.y).toBe(foldedTop.short);
+  await expect(phoneOverview.getByRole("figure")).toHaveCount(0);
   await phoneContext.close();
-  await page.getByRole("button", { name: /^Panel/ }).click();
+  await openInspector(page, "Media");
   await openMedia(page);
   await expect(page.locator(".media-tab").filter({ hasText: "Sign-in button" })).toHaveCount(1);
   await c.hold(page);
@@ -926,7 +869,7 @@ test("an author places a diagram beside a comparison in the Overview, reviewers 
   const link = figure.locator(".diagram-link");
 
   await c.step(page, "With only a comparison placed, the review loads no diagram code");
-  await page.getByRole("button", { name: "Hide panel" }).click();
+  await page.getByRole("button", { name: "Close panel" }).click();
   mermaidChunks.length = 0;
   await page.reload();
   await expect(overview.getByRole("figure", { name: "Sign-in button" })).toBeVisible();
@@ -935,12 +878,12 @@ test("an author places a diagram beside a comparison in the Overview, reviewers 
   expect(mermaidChunks).toEqual([]);
 
   await c.step(page, "The author shows the diagram in the Overview from the media panel, beside the comparison");
-  await page.getByRole("button", { name: /^Panel/ }).click();
+  await openInspector(page, "Media");
   await openMedia(page);
   await page.locator(".media-tab").filter({ hasText: "Greeting flow" }).click();
   await page.locator(".media-panel").getByRole("button", { name: "Show in Overview", exact: true }).click();
   await expect(page.locator(".media-panel").getByRole("button", { name: "Remove from Overview", exact: true })).toBeFocused();
-  await page.getByRole("button", { name: "Hide panel" }).click();
+  await page.getByRole("button", { name: "Close panel" }).click();
   await page.reload();
   await expect(overview.getByRole("figure")).toHaveCount(2);
   await expect(overview.getByRole("figure").nth(1)).toHaveAccessibleName("Greeting flow");
@@ -985,7 +928,7 @@ test("an author places a diagram beside a comparison in the Overview, reviewers 
   app.git("checkout", "-q", "feature/greeting");
   writeFileSync(`${app.git("rev-parse", "--show-toplevel")}/greeting.go`, 'package greeting\n\nfunc Message() string {\n\treturn "Hello from Unbottle!"\n}\n');
   app.git("-c", "commit.gpgsign=false", "commit", "-qam", "Exclaim");
-  await page.getByRole("button", { name: "Refresh" }).click();
+  await refresh(page);
   await expect(figure).toContainText("Changed since attached: greeting.go");
 
   await c.step(page, "When the diagram loses steps while a reader is on a later one, the player moves to its last step");
@@ -1001,7 +944,7 @@ test("an author places a diagram beside a comparison in the Overview, reviewers 
   });
   await expect(figure.locator(".diagram-controls")).toContainText("1/2");
 
-  await c.step(page, "On a phone the evidence folds behind one control and loads no diagram code until it is opened");
+  await c.step(page, "On a phone the evidence shows on load, and the diagram steps by touch and keyboard");
   const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 }, screen: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const phone = await phoneContext.newPage();
   watch(phone);
@@ -1009,12 +952,7 @@ test("an author places a diagram beside a comparison in the Overview, reviewers 
   mermaidChunks.length = 0;
   await phone.goto(`${app.url}/prs/${pr.id}`);
   const phoneOverview = phone.getByRole("region", { name: "Overview" });
-  const toggle = phoneOverview.getByRole("button", { name: "1 comparison, 1 diagram, changed since attached" });
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await expect(phone.locator(".diff-pane .line.add").first()).toBeInViewport({ ratio: 1 });
-  await phone.waitForTimeout(500);
-  expect(mermaidChunks).toEqual([]);
-  await toggle.tap();
+  await expect(phoneOverview.getByRole("figure")).toHaveCount(2);
   const onPhone = phoneOverview.getByRole("figure", { name: "Greeting flow" });
   await onPhone.scrollIntoViewIfNeeded();
   await expect(onPhone.locator(".diagram-canvas svg")).toBeVisible();
@@ -1026,14 +964,14 @@ test("an author places a diagram beside a comparison in the Overview, reviewers 
   await expect(onPhone.locator(".diagram-caption")).toHaveText("Message — The greeting text");
   expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 
-  await c.step(page, "Removing it on the phone keeps the comparison and returns focus to the control");
+  await c.step(page, "Removing it on the phone keeps the comparison and returns focus to the Overview's heading");
   await onPhone.getByRole("button", { name: "Remove from Overview", exact: true }).tap();
-  await expect(phoneOverview.getByRole("button", { name: "1 comparison, changed since attached" })).toBeFocused();
+  await expect(phone.locator("#overview-title")).toBeFocused();
   await expect(phoneOverview.getByRole("figure")).toHaveCount(1);
   await phoneContext.close();
   await page.reload();
   await expect(overview.getByRole("figure")).toHaveCount(1);
-  await page.getByRole("button", { name: /^Panel/ }).click();
+  await openInspector(page, "Media");
   await openMedia(page);
   await expect(page.locator(".media-tab").filter({ hasText: "Greeting flow" })).toHaveCount(1);
   expect(outside).toEqual([]);
@@ -1123,7 +1061,7 @@ test("an author places a processed video in the Overview, reviewers play it inli
     v.locator("track").evaluate((el: HTMLTrackElement) => ({ mode: el.track.mode, loaded: el.readyState === HTMLTrackElement.LOADED, cue: (el.track.activeCues?.[0] as VTTCue | undefined)?.text ?? "" }));
   const captionsShown = { mode: "showing", loaded: true, cue: "Hello from the captions" };
   await withCaptions(page);
-  await page.getByRole("button", { name: "Hide panel" }).click();
+  await page.getByRole("button", { name: "Close panel" }).click();
   const prePlayRequests: string[] = [];
   const watchPrePlay = (req: import("@playwright/test").Request) => {
     const p = new URL(req.url()).pathname;
@@ -1135,7 +1073,6 @@ test("an author places a processed video in the Overview, reviewers play it inli
   await expect(inline).toHaveAttribute("preload", "none");
   await expect(inline).not.toHaveAttribute("autoplay");
   await expect(inline).toHaveAttribute("playsinline", "");
-  await expect(page.locator(".diff-pane .line.add").first()).toBeInViewport();
   await page.waitForTimeout(500);
   expect(prePlayRequests, "neither video bytes nor captions are requested before play while the panel is hidden").toEqual([]);
   page.off("request", watchPrePlay);
@@ -1146,6 +1083,7 @@ test("an author places a processed video in the Overview, reviewers play it inli
   await expect(link).toHaveText("Line 4 isn't linked here: Unbottle doesn't record which version of greeting.go it was written against. Open greeting.go");
 
   await c.step(page, "A chapter seeks and plays its video, and never moves the code");
+  await chapters.getByRole("button", { name: /The readme/ }).scrollIntoViewIfNeeded();
   const scrollBefore = await page.locator(".diff-scroll").evaluate((e) => e.scrollTop);
   const focusedLines = () => page.locator(".diff-scroll .line.focus").allTextContents();
   const focusBefore = await focusedLines();
@@ -1174,7 +1112,7 @@ test("an author places a processed video in the Overview, reviewers play it inli
   await expect(link.getByRole("button")).toHaveCount(0);
 
   await c.step(page, "Playing it in the media panel pauses it in the Overview, and the other way round");
-  await page.getByRole("button", { name: /^Panel/ }).click();
+  await openInspector(page, "Media");
   await openMedia(page);
   const panelVideo = page.locator(".media-panel .video video");
   await page.locator(".media-panel").getByRole("list", { name: "Chapters" }).getByRole("button", { name: /The greeting/ }).click();
@@ -1223,22 +1161,16 @@ test("an author places a processed video in the Overview, reviewers play it inli
   app.git("checkout", "-q", "feature/greeting");
   writeFileSync(`${app.git("rev-parse", "--show-toplevel")}/greeting.go`, 'package greeting\n\nfunc Message() string {\n\treturn "Hello from Unbottle!"\n}\n');
   app.git("-c", "commit.gpgsign=false", "commit", "-qam", "Exclaim");
-  await page.getByRole("button", { name: "Refresh" }).click();
+  await refresh(page);
   await expect(figure).toContainText("Changed since attached: greeting.go");
 
-  await c.step(page, "On a phone it folds behind one control and draws no player until opened; chapters seek by touch");
+  await c.step(page, "On a phone it shows on load without loading the video, and chapters seek by touch");
   const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 }, screen: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const phone = await phoneContext.newPage();
   watch(phone);
   await app.signIn(phone);
   await phone.goto(`${app.url}/prs/${pr.id}`);
   const phoneOverview = phone.getByRole("region", { name: "Overview" });
-  const toggle = phoneOverview.getByRole("button", { name: "1 video, changed since attached" });
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await expect(phone.locator(".diff-pane .line.add").first()).toBeInViewport({ ratio: 1 });
-  await phone.waitForTimeout(500);
-  await expect(phoneOverview.locator("video")).toHaveCount(0);
-  await toggle.tap();
   const onPhone = phoneOverview.getByRole("figure", { name: "tour" });
   await onPhone.scrollIntoViewIfNeeded();
   await expect(onPhone.locator("video")).toBeVisible();
@@ -1319,7 +1251,7 @@ test("an author places a comparison in a walkthrough section, reviewers open it 
   await expect(summary).toHaveText("Before/after: Sign-in button");
 
   await c.step(page, "Reopened, it is a closed disclosure after the section's explanation and before its code, and its images are not fetched");
-  await page.getByRole("button", { name: "Hide panel" }).click();
+  await page.getByRole("button", { name: "Close panel" }).click();
   watchMedia(page);
   await page.reload();
   await expect(summary).toBeVisible();
@@ -1392,9 +1324,9 @@ test("an author places a comparison in a walkthrough section, reviewers open it 
   await wtEditor.getByRole("button", { name: "Save walkthrough", exact: true }).click();
   await expect(wtEditor).toBeHidden();
   await expect(sectionRow(testSection.id!).locator("h2")).toHaveText("Its test, renamed");
-  await expect(sectionRow(testSection.id!).locator(".section-num")).toHaveText("1");
+  await expect(sectionRow(testSection.id!).locator(".section-num")).toHaveText("01");
   expect(await between(page, testSection.id!, "greeting_test.go")).toBe(true);
-  await page.getByRole("button", { name: /^Panel/ }).click();
+  await openInspector(page, "Media");
   await openMedia(page);
   await page.locator(".media-tab").filter({ hasText: "Sign-in button" }).click();
   await expect(panel).toContainText("In section 1, “Its test, renamed”");
@@ -1505,7 +1437,7 @@ test("an author places a diagram in a walkthrough section, reviewers open and st
   await expect(summary).toHaveText("Diagram: Greeting flow");
 
   await c.step(page, "Reopened, it is a closed disclosure after the section's explanation and before its code, and no diagram code is loaded");
-  await page.getByRole("button", { name: "Hide panel" }).click();
+  await page.getByRole("button", { name: "Close panel" }).click();
   mermaidChunks.length = 0;
   await page.reload();
   await expect(summary).toBeVisible();
@@ -1534,8 +1466,8 @@ test("an author places a diagram in a walkthrough section, reviewers open and st
   await expect(seen.locator(".diagram-caption")).toHaveText("Test — Checks it is not empty");
   await expect(seen.locator(".diagram-link")).toHaveText("Open greeting_test.go");
   const scroller = reviewer.locator(".diff-scroll");
-  const top = await scroller.evaluate((el) => el.scrollTop);
   await seen.getByRole("button", { name: "Next step" }).focus();
+  const top = await scroller.evaluate((el) => el.scrollTop);
   await reviewer.keyboard.press("Enter");
   await expect(seen.locator(".diagram-caption")).toHaveText("Message — The greeting text");
   await expect(seen.locator(".diagram-link")).toHaveText("Line 4 isn't linked here: Unbottle doesn't record which version of greeting.go it was written against.");
@@ -1579,7 +1511,7 @@ test("an author places a diagram in a walkthrough section, reviewers open and st
   const source = app.git("rev-parse", "--show-toplevel");
   writeFileSync(`${source}/greeting_test.go`, readFileSync(`${source}/greeting_test.go`, "utf8") + "\n// still pinned\n");
   app.git("-c", "commit.gpgsign=false", "commit", "-qam", "Touch the test");
-  await page.getByRole("button", { name: "Refresh" }).click();
+  await refresh(page);
   await expect(summary).toHaveText("Diagram: Greeting flow · changed since attached");
   await expect(disclosure).not.toHaveAttribute("open");
 
@@ -1591,9 +1523,9 @@ test("an author places a diagram in a walkthrough section, reviewers open and st
   await wtEditor.getByRole("button", { name: "Move section 2 up" }).click();
   await wtEditor.getByRole("button", { name: "Save walkthrough", exact: true }).click();
   await expect(wtEditor).toBeHidden();
-  await expect(sectionRow(testSection.id!).locator(".section-num")).toHaveText("1");
+  await expect(sectionRow(testSection.id!).locator(".section-num")).toHaveText("01");
   expect(await between(page, testSection.id!, "greeting_test.go")).toBe(true);
-  await page.getByRole("button", { name: /^Panel/ }).click();
+  await openInspector(page, "Media");
   await openMedia(page);
   await page.locator(".media-tab").filter({ hasText: "Greeting flow" }).click();
   await expect(panel).toContainText("In section 1, “Its test, renamed”");
@@ -1678,7 +1610,7 @@ test("v on the last hunk of a section lands the next section's first line below 
     scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
   });
   await page.keyboard.press("v");
-  await expect(page.getByRole("navigation", { name: "Walkthrough" }).locator(".outline-progress")).toContainText(/^1\/\d+ viewed/);
+  await expect(page.locator(".outline-viewed")).toContainText(/^1\/\d+ viewed/);
   const first = line('"long-0-end"');
   await expect(first).toBeInViewport();
   const uncovered = () =>
@@ -1689,4 +1621,8 @@ test("v on the last hunk of a section lands the next section's first line below 
   await expect.poll(uncovered).toBe(true);
   await page.waitForTimeout(300);
   expect(await uncovered()).toBe(true);
+  const dock = page.locator(".doc-dock");
+  const edges = { line: (await first.boundingBox())!.y, dock: (await dock.boundingBox())! };
+  expect(edges.line).toBeGreaterThanOrEqual(edges.dock.y + edges.dock.height);
+  await expect(dock.locator(".sticky-file .path-base")).toHaveText("b-long.ts");
 });

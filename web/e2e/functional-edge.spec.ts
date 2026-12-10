@@ -3,10 +3,8 @@ import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
-import { test, expect, port, start, stop } from "./fixtures";
+import { test, expect, port, start, stop, openInspector } from "./fixtures";
 
-// Simulations are marked in test names. Picker POST is always intercepted so it
-// cannot fetch a github.com git URL; successful Add proves UI behavior only.
 async function shot(page: Page, name: string) {
   const dir = process.env.UNBOTTLE_EDGE_EVIDENCE;
   if (dir) { mkdirSync(dir, { recursive: true }); await page.screenshot({ path: resolve(dir, `${name}.png`), fullPage: true }); }
@@ -142,7 +140,7 @@ test("behind update shows real provider refusal then simulated acknowledgement",
   await page.goto(`${app.url}/prs/${pr.id}`); await page.getByRole("button", { name: "Merge…", exact: true }).click();
   const merge = page.getByRole("dialog", { name: "Merge", exact: true }); await expect(merge).toContainText("Branch is behind main");
   const reply = page.waitForResponse(`${app.url}/api/prs/${pr.id}/update-branch`); await merge.getByRole("button", { name: "Update branch", exact: true }).click();
-  expect((await reply).status()).toBe(409); // loopback fake lacks GitHub update-branch
+  expect((await reply).status()).toBe(409);
   await expect(merge.getByRole("alert")).toContainText("Couldn't update the branch"); await shot(page, "06-update-refused");
   await page.route(`${app.url}/api/prs/${pr.id}/update-branch`, (r) => r.fulfill({ json: { status: "updating" } }));
   await merge.getByRole("button", { name: "Update branch", exact: true }).click(); await expect(merge.getByRole("button", { name: "Update requested", exact: true })).toBeVisible();
@@ -153,7 +151,7 @@ test("suggestion batch clear keeps head then submit commits both changes togethe
   await app.signIn(page); const pr = await app.createPR(page);
   await app.api(page, "POST", `/api/prs/${pr.id}/comments`, { body: '```suggestion\n\treturn "Batch greeting"\n```', filePath: "greeting.go", line: 4, side: "RIGHT" });
   await app.api(page, "POST", `/api/prs/${pr.id}/comments`, { body: '```suggestion\n\tif Message() == "" { t.Fatal("batch empty greeting") }\n```', filePath: "greeting_test.go", line: 6, side: "RIGHT" });
-  await page.goto(`${app.url}/prs/${pr.id}`); await page.getByRole("tab", { name: /^Conversation/ }).click();
+  await page.goto(`${app.url}/prs/${pr.id}`); await openInspector(page, "Conversation");
   const boxes = page.locator(".conversation").getByRole("checkbox", { name: "Add to batch", exact: true }); await expect(boxes).toHaveCount(2);
   await boxes.nth(0).check(); await boxes.nth(1).check(); const bar = page.getByRole("region", { name: "Suggestions to commit", exact: true });
   await expect(bar).toContainText("2 suggestions selected"); await bar.getByRole("button", { name: "Clear", exact: true }).click();
@@ -172,7 +170,7 @@ test("Settings clipboard rejection retains a selectable usable token", async ({ 
   await page.getByRole("button", { name: "Copy", exact: true }).click(); await expect(page.locator(".token-created")).toContainText("The browser blocked copying; select the token and copy it.");
   await page.locator("code.token").selectText(); expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(token);
   expect((await fetch(`${app.url}/api/me`, { headers: { Authorization: `Bearer ${token}` } })).status).toBe(200);
-  await page.locator("code.token").evaluate((el) => { (el as HTMLElement).style.visibility = "hidden"; }); // redact even synthetic token in capture
+  await page.locator("code.token").evaluate((el) => { (el as HTMLElement).style.visibility = "hidden"; });
   await shot(page, "08-clipboard-token-hidden"); await page.getByRole("button", { name: "Done", exact: true }).click(); await expect(page.locator("code.token")).toHaveCount(0);
 });
 

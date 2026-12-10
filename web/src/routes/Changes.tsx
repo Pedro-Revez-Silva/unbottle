@@ -4,7 +4,7 @@ import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DiffView } from "../components/DiffView";
 import { Icon, type IconName } from "../components/Icons";
-import { ApiError, type Annotation, type DiffManifest, type RepoInfo, type Section } from "../lib/api";
+import { ApiError, type Annotation, type RepoInfo, type Section } from "../lib/api";
 import { ChecksList } from "../components/Checks";
 import { RefusedChecks, RequiredChecksList, checksRefusal, refusedBlockers } from "../components/RequiredChecks";
 import {
@@ -23,6 +23,7 @@ import {
   type SharedFile,
   type Standing,
 } from "../lib/changes";
+import { estimateDiffHeight } from "../lib/diffRows";
 import { useLineLoader } from "../lib/hunks";
 import { markdown } from "../lib/markdown";
 import { ago, short, useMediaQuery } from "../lib/util";
@@ -1073,11 +1074,6 @@ function Overlaps({ r, ch }: { r: RepoInfo; ch: Change }) {
   );
 }
 
-function diffHeight(m: DiffManifest) {
-  const hunks = m.files.reduce((n, f) => n + Math.max(1, f.hunks.length), 0);
-  return 48 + m.files.length * 36 + hunks * 28 + m.lines * 24;
-}
-
 type DiffData = Awaited<ReturnType<typeof loadDiff>>;
 
 function ChangeDiff({
@@ -1138,7 +1134,7 @@ function ChangeDiff({
       )}
       {manifest && manifest.files.length === 0 && <p className="muted small">It changes no files yet.</p>}
       {manifest && manifest.files.length > 0 && (
-        <div className="ch-diff" aria-label="Diff" style={{ height: `min(75vh, ${diffHeight(manifest)}px)` }}>
+        <div className="ch-diff" aria-label="Diff" style={{ height: `min(75vh, ${estimateDiffHeight(manifest)}px)` }}>
           <DiffView
             prId={0}
             headSha={ch.head}

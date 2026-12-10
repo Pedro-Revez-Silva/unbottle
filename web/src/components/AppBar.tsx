@@ -5,19 +5,21 @@ import { api, displayName, type Me } from "../lib/api";
 import { announce } from "../lib/identity";
 import { ago, useStoredFlag } from "../lib/util";
 import { Icon } from "./Icons";
+import { ThemeButton } from "./ThemeToggle";
 
-export function AppBar({ compact = false, context, children }: { compact?: boolean; context?: ReactNode; children?: ReactNode }) {
+export function AppBar({ compact = false, start, context, children }: { compact?: boolean; start?: ReactNode; context?: ReactNode; children?: ReactNode }) {
   return (
-    <header className={compact ? "app-bar compact" : "app-bar"}>
+    <header className={compact ? "top-bar compact" : "top-bar"}>
       <a className="skip-link" href="#main-content">
         Skip to main content
       </a>
       <Link to="/" className="brand">
         <span className="brand-mark" aria-hidden>
-          <Icon name="brand" size={22} />
+          <Icon name="brand" size={24} />
         </span>
         <span className="brand-name">Unbottle</span>
       </Link>
+      {start}
       <nav className="app-nav" aria-label="Main">
         <Link to="/" activeProps={{ className: "active" }} activeOptions={{ exact: true }}>
           Inbox
@@ -35,6 +37,7 @@ export function AppBar({ compact = false, context, children }: { compact?: boole
       {context}
       <span className="spacer" />
       {children}
+      <ThemeButton />
       {!compact && (
         <Link to="/new" className="button primary">
           New PR
@@ -125,11 +128,6 @@ async function switchTo(slug: string) {
   }
 }
 
-// IdentityBanner states what limits access right now, instead of an empty page that looks
-// like success: no linked GitHub account (WorkOS mode), or access served from an earlier
-// verification because the identity provider or GitHub can't be reached. The linking note
-// is only shown on the inbox, where repositories are listed, and can be dismissed: pages for
-// repositories with Unbottle grants work without GitHub. Degraded-access notes always show.
 export function IdentityBanner() {
   const me = useQuery({ queryKey: ["me"], queryFn: api.me, staleTime: 60_000 });
   const path = useRouterState({ select: (s) => s.location.pathname });

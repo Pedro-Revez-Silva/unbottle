@@ -600,15 +600,16 @@ and production frontend. It exercises:
 - image upload and display after reload;
 - diagram creation, saved steps and rendering after reload;
 - diff reading: keyboard file/hunk navigation with the pinned file header and
-  outline position, the shortcuts dialog, a remembered side-panel choice, line
-  wrapping with correct virtual row sizes, and rollback of a failed viewed save;
+  outline position, the shortcuts dialog, an inspector that stays closed until it
+  is pinned, line wrapping with correct virtual row sizes, and rollback of a failed viewed save;
 - the description first: a reviewer arriving on desktop and at 390 px sees the
   Overview card above section 1; the outline's Overview entry and `n`/`p` reach
   it; a long description is clamped, expands and collapses, and its hidden part
   takes no focus; an empty description prompts an editor and tells a reader;
   the diff arriving mid-edit leaves the editor's focus, caret and text alone,
   and refreshing to a new head drops context expanded for the old one;
-- narrow (phone-width) layout with walkthrough and side-panel drawers;
+- phones with the walkthrough and inspector in drawers opened from the bottom
+  bar, and a tablet that keeps the rail and floats the inspector;
 - outage status and its sync panel stay within a 390 px viewport, including the
   longer pending-delivery and stale-GitHub messages;
 - recovery: a failed unview falls back to the last saved viewed state, viewed
@@ -788,9 +789,10 @@ required checks are repository settings and are not changed by this workflow.
 ## UI polish and functional coverage
 
 `polish.spec.ts` checks long-line expansion and suggestion wrapping, responsive
-headers/forms, provider-aware empty states, a GitHub repository picker, accessible
-tabs/popover focus, the side panel's opening tab for each case (media, conversation,
-author without media), proposals, comparison filters and recoverable save/load errors,
+document titles and forms, provider-aware empty states, a GitHub repository picker, accessible
+tabs/popover focus (including View options and the phone's More actions), an inspector that
+is closed on load and opens on the right tab for each case (media, conversation, author
+without media), proposals, comparison filters and recoverable save/load errors,
 including a failed title and description save from the Overview card, an unsaved
 description surviving a failed PR reload, a late save keeping a newer draft, lost
 write access closing the editor, and a comparison closing the open comment box. PR
@@ -808,13 +810,10 @@ menu/drag, the phone drawer, and diagram steps that link only to code on screen 
 the click, never to a comment thread or a row that only grazes the edge, with a
 relink or a chosen section replacing the whole link of a step or chapter. It also
 covers a comparison placed in the Overview: no image requests before it is placed,
-the first changed line still on screen with three placed and warning in one row on desktop,
-the row folded behind one control on a phone and when a desktop window is narrowed to one,
-and inline without the control on a phone turned to landscape,
-no comparison images fetched while folded, opening it by touch and by keyboard and using the
-slider by both, the first changed line on a phone at 390×844 and 375×667 exactly where it is
-with nothing placed, focus returning to the control, scrolled back into view, after removing one of several, a
-comparison placed again during the visit starting folded, a reader's keyboard slider without code links or removal, its warning
+`n` reaching the first changed line with three placed and warning, the three shown on load on
+a phone in a strip that scrolls sideways, with the slider used by touch and by keyboard,
+focus returning to the Overview heading, scrolled back into view, after removing one of
+several, a comparison placed again during the visit appearing there, a reader's keyboard slider without code links or removal, its warning
 after Refresh shows a push that changed its code, including one that lands while the page
 loads or while a media read is in flight, a note when that recheck fails and the warning
 after a second Refresh, focus kept on a removal that fails,
@@ -824,8 +823,7 @@ comparison placed, placement from the media panel, a step's line shown as not li
 reason and its file offered, a whole-file step and one outside the changes by keyboard, a
 reader stepping through it without removal or placement, the inline warning after a push
 changes a file a step names, the player moving to the last step when the diagram loses steps,
-the phone fold loading no diagram code until opened, stepping by touch and keyboard, and
-removal keeping the comparison; placing the diagram a writer is editing keeps their editor and
+the diagram shown on load on a phone and stepped by touch and keyboard, and removal keeping the comparison; placing the diagram a writer is editing keeps their editor and
 unsaved draft. `reading.spec.ts` checks where a placed diagram's file link and a line step's
 file lead in a two-section PR, that a section step offers no jump, that stepping leaves the
 diff where it is, and that in a range with no changes the steps offer no button and say why.
@@ -839,8 +837,8 @@ captions loaded and shown once it plays, and captions that become ready after th
 shown too, a chapter seeking and playing it while the diff stays put, a line chapter shown as not linked with its file offered, a section chapter and a
 file outside the changes by keyboard, playback in the panel pausing the Overview's and back,
 a whole-file link landing on its file, a reader seeking without removal or placement, the
-inline warning after a push changes a chapter's file, the phone fold drawing no player until
-opened, seeking by touch, and removal returning focus to the Overview heading.
+inline warning after a push changes a chapter's file, a phone showing the player without
+loading the video, seeking by touch, and removal returning focus to the Overview heading.
 `server/internal/api/video_placement_test.go` covers video placement rights, refusal while
 processing or failed, mixed ordering with a diagram, chapter edits, removal, deletion and
 the stale warning after a push; `web/unit/evidence.test.ts` covers which videos are shown,
@@ -854,8 +852,8 @@ reordering in the walkthrough editor keeping it, deleting its section unplacing 
 while a new section with the same title stays empty, placing it again, showing it in the
 Overview as well and removing it from there, removal in place returning focus to the
 section's heading, and placing it again coming back closed. A second test checks that `v` on
-the last hunk of a section lands the next section's first line below its file header when
-that section has evidence.
+the last hunk of a section lands the next section's first line below the dock, which names
+its file, when that section has evidence.
 `server/internal/api/section_placement_test.go` covers section placement rights, refusal of
 another PR's section, of a video and of a second section, ordering within a section, an
 item in the Overview and a section at once, an Overview removal leaving a section placement
@@ -881,6 +879,16 @@ at once, edits, the stale warning, removal and recreation of its section, stale 
 removal and deletion; `web/unit/evidence.test.ts` covers each section-scoped step link.
 Evidence and demonstrations use synthetic data.
 
+`studio-shell.spec.ts` holds the pull request page's shell: one 48 px bar, a 240 px rail and
+a centred canvas with no inspector on load; a document title that scrolls away while the 48 px
+dock sticks under the bar; the stuck dock naming the chapter and file being read, with working
+Review and Merge buttons; file cards whose cap, lines and foot share their edges, 14 px apart;
+the rail's `\` toggle and the inspector's triggers, Escape, pin and reload; the theme button
+and the stored theme painted before the app runs, under the app's content security policy; and
+no sideways scrolling in either theme on a desktop or a phone. `web/unit/contrast.test.ts`
+checks the contrast of both themes' tokens, and `web/unit/diff-rows.test.ts` the order, cards
+and estimated heights of the diff's rows.
+
 `recording.spec.ts` uses a canvas screen and oscillator microphone with Chromium's
 real recorder: start/stop/upload/reload, ended share, leaving mid-recording, late
 picker resolution, duplicate starts, permission errors and unsupported browsers.
@@ -888,14 +896,15 @@ It also checks benign HTML report interaction in the existing opaque sandbox.
 Real OS pickers/devices and Firefox/Safari codecs remain live-browser checks.
 
 `mobile.spec.ts` adds ten phone/foldable regressions: on-screen popovers,
-compact portrait/landscape headers, drawer focus, drafts surviving virtualized
+pinned chrome of at most 96 px at the top plus the 52 px bottom bar in portrait
+(no bottom bar in short landscape), drawer focus, drafts surviving virtualized
 row unmounts while staying scoped to one PR and viewer, touch targets and line
-height alignment, outage notices, the suggestion batch bar, chapter editors and
-long-title expansion through Details without losing portrait reading space, and
-the description card first under the header with its wide tables and code
+height alignment, outage notices, the suggestion batch bar above the bottom bar,
+chapter editors, long titles shown in full in the document, and
+the description card first under the title and dock with its wide tables and code
 scrolling inside their own boxes.
-Coarse pointers get visible comment controls and 24 px code rows; fine pointers
-keep the 20 px desktop rows. Failed sends preserve text; Cancel, successful sends
+Coarse pointers get visible comment controls and 26 px code rows; fine pointers
+keep the 22 px desktop rows. Failed sends preserve text; Cancel, successful sends
 and lost access clear it. Unsent text is held only in the current PR page's memory.
 
 The mobile audit used 32 emulated viewport sizes, including common iPhone and

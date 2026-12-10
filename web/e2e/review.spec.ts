@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures";
+import { test, expect, openInspector } from "./fixtures";
 
 test("GitHub sign-in creates a persistent session and sign-out revokes it", async ({ app, page }) => {
   await app.signIn(page);
@@ -24,7 +24,6 @@ test("creates and publishes a PR with a reviewer from the browser", async ({ app
   await expect(page.getByRole("heading", { name: "Explain the greeting change", exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "GitHub #1" })).toHaveAttribute("href", /\/pull\/1$/);
   await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
-  // The reviewer request follows the PR to GitHub through the sync queue.
   const remote = async () => (await fetch(`${app.github}/api/v3/repos/fixture/project/pulls/1`)).json();
   await expect.poll(async () => (await remote()).requested_reviewers).toEqual([{ login: "reviewer" }]);
   expect((await remote()).user.login).toBe("author");
@@ -40,7 +39,6 @@ test("imports a PR opened on GitHub into the inbox", async ({ app, page }) => {
     body: JSON.stringify({ title: "A PR opened on GitHub", body: "Import this review.", head: "feature/greeting", base: "main", draft: false }),
   });
   expect(response.status).toBe(201);
-  // GitHub exposes PR heads as refs/pull/N/head, including fork PRs.
   app.git("update-ref", "refs/pull/1/head", app.head);
   await app.signIn(page);
   await page.getByRole("button", { name: "Import PRs", exact: true }).click();
@@ -104,13 +102,12 @@ test("keeps a pending comment private until the reviewer submits an approval", a
     const comments = await app.api(page, "GET", `/api/prs/${pr.id}/comments`) as { body: string; pending: boolean; githubId: number }[];
     expect(comments).toEqual([expect.objectContaining({ body: "The new greeting is clear." })]);
     expect(comments[0]!.pending).not.toBeTruthy();
-    // Saved at once; the GitHub copy (and its ID) arrives from the sync queue.
     await expect.poll(async () => {
       const synced = await app.api(page, "GET", `/api/prs/${pr.id}/comments`) as { githubId?: number }[];
       return synced[0]?.githubId ?? 0;
     }).toBeGreaterThan(0);
     await page.goto(`${app.url}/prs/${pr.id}`);
-    await page.getByRole("tab", { name: /^Conversation/ }).click();
+    await openInspector(page, "Conversation");
     await expect(page.locator(".conversation")).toContainText("The new greeting is clear.");
     await expect(page.locator(".conversation")).toContainText("Ready to merge after CI.");
   } finally {
@@ -132,8 +129,7 @@ test("commits a review suggestion and refreshes the displayed head", async ({ ap
     await context.close();
   }
   await page.goto(`${app.url}/prs/${pr.id}`);
-  await page.getByRole("tab", { name: /^Conversation/ }).click();
-  // The suggestion also renders in the diff thread once its hunk loads; use the conversation copy.
+  await openInspector(page, "Conversation");
   await page.locator(".conversation").getByRole("button", { name: "Commit suggestion", exact: true }).click();
   await expect.poll(() => app.git("show", "feature/greeting:greeting.go")).toContain('return "Hello, reviewer!"');
   await expect.poll(async () => {
@@ -147,12 +143,14 @@ test("uploads an image and displays it after reload", async ({ app, page }) => {
   await app.signIn(page);
   const pr = await app.createPR(page);
   await page.goto(`${app.url}/prs/${pr.id}`);
+  await openInspector(page, "Media");
   await page.locator('input[type="file"]').setInputFiles({
     name: "greeting.png", mimeType: "image/png",
     buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1VIAAAAASUVORK5CYII=", "base64"),
   });
   await expect(page.getByRole("img", { name: "greeting", exact: true })).toHaveJSProperty("naturalWidth", 1);
   await page.reload();
+  await openInspector(page, "Media");
   await expect(page.getByRole("img", { name: "greeting", exact: true })).toHaveJSProperty("naturalWidth", 1);
 });
 
@@ -160,6 +158,7 @@ test("creates a diagram and renders its saved steps", async ({ app, page }) => {
   await app.signIn(page);
   const pr = await app.createPR(page);
   await page.goto(`${app.url}/prs/${pr.id}`);
+  await openInspector(page, "Media");
   await page.getByRole("button", { name: "New diagram", exact: true }).click();
   const editor = page.locator(".diagram-editor");
   await editor.locator(".title-input").fill("Greeting flow");
@@ -168,6 +167,7 @@ test("creates a diagram and renders its saved steps", async ({ app, page }) => {
   await expect(page.locator(".diagram-canvas svg")).toBeVisible();
   await expect(page.locator(".diagram-caption")).toContainText("Start with the caller.");
   await page.reload();
+  await openInspector(page, "Media");
   await expect(page.getByRole("button", { name: /Greeting flow/ })).toBeVisible();
   await expect(page.locator(".diagram-canvas svg")).toBeVisible();
   await page.getByRole("button", { name: "Next step", exact: true }).click();
@@ -180,18 +180,17 @@ test("saves a comment while GitHub is down and syncs it when GitHub is back", as
   await page.goto(`${app.url}/prs/${pr.id}`);
   await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
   await app.setGitHubDown(true);
-  await page.getByRole("tab", { name: /^Conversation/ }).click();
+  await openInspector(page, "Conversation");
   const conversation = page.locator(".conversation");
   await conversation.getByPlaceholder("Comment on the whole PR…").fill("Written during a GitHub outage.");
   await conversation.getByRole("button", { name: "Comment", exact: true }).click();
   await expect(conversation).toContainText("Written during a GitHub outage.");
   await expect(conversation.getByRole("status")).toContainText("waiting to sync to GitHub");
   await page.reload();
-  await page.getByRole("tab", { name: /^Conversation/ }).click();
+  await openInspector(page, "Conversation");
   await expect(page.locator(".conversation")).toContainText("Written during a GitHub outage.");
   const indicator = page.getByRole("button", { name: /Saved in Unbottle · .*waiting to sync|Saved in Unbottle · .*syncing/ });
   await expect(indicator).toBeVisible();
-  // The page says it is working from the last known GitHub state, not presenting it as current.
   const notice = page.locator(".gh-notice");
   await expect(notice).toContainText("GitHub isn't answering");
   await expect(notice).toHaveAttribute("role", "status");

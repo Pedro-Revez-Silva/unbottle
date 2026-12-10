@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { allocatePort, handOver } from "./ports";
 
 type PR = { id: number; title: string; headSha: string; githubNumber: number };
-type App = {
+export type App = {
   url: string;
   github: string;
   head: string;
@@ -65,7 +65,7 @@ export function start(binary: string, args: string[], env: NodeJS.ProcessEnv, lo
         }
         try {
           if ((await fetch(url, { signal: AbortSignal.timeout(1_000) })).ok) return;
-        } catch { /* The process may still be starting. */ }
+        } catch {}
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
       throw new Error(`Test server did not become ready: ${url}\n${failure ?? ""}\n${readFileSync(log, "utf8")}`);
@@ -79,11 +79,9 @@ export const test = base.extend<{ app: App; serverEnv: Record<string, string> }>
     const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
     const bin = process.env.UNBOTTLE_E2E_BIN;
     if (!bin) throw new Error("Run this suite with the Playwright global setup");
-    // Go skips testdata during ./... traversal, even when a failed fixture is retained.
     const dir = info.outputPath("testdata");
     const source = resolve(dir, "source");
     mkdirSync(source, { recursive: true });
-    // Discard inherited app/provider configuration. All GitHub traffic targets this test's fake.
     const env: NodeJS.ProcessEnv = Object.fromEntries(
       Object.entries(process.env).filter(([key]) => !/^(UNBOTTLE_|GITHUB_|GH_|GIT_CONFIG)/.test(key)),
     );
@@ -132,8 +130,6 @@ export const test = base.extend<{ app: App; serverEnv: Record<string, string> }>
     try {
       const fake = launch("unbottle-fakegh", ["-addr", github.slice(7), "-head", head, "-git-dir", source, "-annotate", "greeting.go:4"], "github.log");
       await fake.ready(`${github}/api/v3/user`);
-      // Register a local git source in loopback dev mode, then use the same database with
-      // real session/CSRF middleware enabled. Signed-in users cannot add server paths.
       const bootstrap = launch("unbottle-server", [], "bootstrap.log");
       await bootstrap.ready(`${url}/readyz`);
       const seed = await fetch(`${url}/api/repos`, {
@@ -142,8 +138,6 @@ export const test = base.extend<{ app: App; serverEnv: Record<string, string> }>
       });
       if (!seed.ok) throw new Error(`Seed repository: ${seed.status} ${await seed.text()}`);
       await stop(bootstrap.child);
-      // Repositories belong to one tenant: an explicit operator step moves the seeded
-      // repository from the development tenant to the GitHub sign-in tenant.
       execFileSync(resolve(bin, "unbottle-server"), ["adopt-repo", "--from", "local", "--repo", "project", "--to", "github",
         "--confirm-owner", "browser test fixture: synthetic repository"], { env, stdio: "ignore" });
       Object.assign(env, {
@@ -182,7 +176,6 @@ export const test = base.extend<{ app: App; serverEnv: Record<string, string> }>
             repo: "project", title: "A clearer greeting", body: "Review the greeting and its test.",
             baseRef: "main", headRef: "feature/greeting", publish: true,
           }) as PR;
-          // The PR is saved in Unbottle at once; opening it on GitHub happens in the background.
           let pr = created;
           await expect.poll(async () => {
             pr = await app.api(page, "GET", `/api/prs/${created.id}`) as PR;
@@ -206,3 +199,21 @@ export const test = base.extend<{ app: App; serverEnv: Record<string, string> }>
 });
 
 export { expect };
+
+export async function openInspector(page: Page, name: "Media" | "Details" | "Conversation") {
+  const tab = page.getByRole("tablist", { name: "Inspector" }).getByRole("tab", { name: new RegExp(`^${name}`) });
+  if (!(await tab.isVisible()) || (await tab.getAttribute("aria-selected")) !== "true") {
+    const phone = page.getByRole("navigation", { name: "Panels" });
+    const bar = page.getByRole("group", { name: "Inspector" });
+    await expect(tab.or(phone).or(bar).first()).toBeVisible();
+    const triggers = (await phone.isVisible()) ? phone : bar;
+    await ((await tab.isVisible()) ? tab : triggers.getByRole("button", { name: new RegExp(`^${name}`) })).click();
+  }
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  return page.getByRole("tabpanel");
+}
+
+export async function refresh(page: Page) {
+  await page.locator(".diff-scroll").evaluate((e) => e.scrollTo(0, 0));
+  await page.getByRole("button", { name: "Refresh" }).click();
+}

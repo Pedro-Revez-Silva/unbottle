@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { test, expect } from "./fixtures";
+import { test, expect, openInspector } from "./fixtures";
 
 test("Settings creates a usable API token and revokes it", async ({ app, page }) => {
   await app.signIn(page);
@@ -37,7 +37,7 @@ test("title, description and review metadata persist locally and reach GitHub", 
   await expect(overview.locator(".md")).toHaveText("Updated description from the browser.");
   await expect(overview.locator(".md strong")).toHaveText("description");
   await expect(overview.getByRole("button", { name: "Edit title and description" })).toBeFocused();
-  await page.getByRole("tab", { name: "Details", exact: true }).click();
+  await openInspector(page, "Details");
   await page.getByRole("button", { name: "Add labels", exact: true }).click();
   await page.getByRole("button", { name: "bug", exact: true }).click();
   await page.getByRole("button", { name: "Add assignees", exact: true }).click();
@@ -54,7 +54,7 @@ test("title, description and review metadata persist locally and reach GitHub", 
   await page.reload();
   await expect(page.getByRole("heading", { name: "A verified review workflow", exact: true })).toBeVisible();
   await expect(overview.locator(".md strong")).toHaveText("description");
-  await page.getByRole("tab", { name: "Details", exact: true }).click();
+  await openInspector(page, "Details");
   await expect(page.getByRole("button", { name: "Ready for review", exact: true })).toBeVisible();
   await expect(page.locator(".meta-panel")).toContainText("bug");
   await page.screenshot({ path: test.info().outputPath("overview-and-metadata.png"), fullPage: true });
@@ -79,7 +79,7 @@ test("inline comments support edits, replies, resolution and deletion after relo
   await editedThread.getByRole("button", { name: "Resolve", exact: true }).click();
   await expect.poll(async () => (await app.api(page, "GET", `${base}/comments`) as { id: number; resolved: boolean }[]).find((x) => x.id === c.id)?.resolved).toBe(true);
   await page.reload();
-  await page.getByRole("tab", { name: /^Conversation/ }).click();
+  await openInspector(page, "Conversation");
   const root = page.locator(".conversation .conv-item").filter({ hasText: "Please explain the new greeting." });
   await expect(root).toContainText("It makes the product name explicit.");
   await root.getByRole("button", { name: "Unresolve", exact: true }).click();
@@ -87,7 +87,6 @@ test("inline comments support edits, replies, resolution and deletion after relo
   page.once("dialog", (dialog) => dialog.accept());
   await root.getByRole("button", { name: "Delete", exact: true }).first().click();
   await expect(page.locator(".conversation")).not.toContainText("Please explain the new greeting.");
-  // A deleted root remains as a tombstone so its replies keep their context.
   expect((await app.api(page, "GET", `${base}/comments`) as { id: number; deleted?: boolean }[]).find((x) => x.id === c.id)?.deleted).toBe(true);
 });
 
@@ -126,8 +125,6 @@ test("auto-merge toggles and an explicit merge sends the displayed head", async 
   await merge.getByRole("button", { name: "Disable", exact: true }).click();
   await expect(merge.getByRole("button", { name: "Enable auto-merge", exact: true })).toBeVisible();
   const request = page.waitForRequest((r) => r.method() === "POST" && r.url() === `${app.url}/api/prs/${pr.id}/merge`);
-  // The synthetic provider deliberately reports failed checks; this is the explicit
-  // override path. Real protected-branch policy remains GitHub's decision.
   await merge.getByRole("button", { name: "Merge anyway", exact: true }).click();
   expect((await request).postDataJSON()).toMatchObject({ method: "squash", expectedHeadSha: app.head });
   await expect.poll(async () => (await app.api(page, "GET", `/api/prs/${pr.id}`) as { state: string }).state).toBe("merged");

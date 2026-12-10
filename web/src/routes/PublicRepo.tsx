@@ -3,6 +3,7 @@ import { Link, useParams } from "@tanstack/react-router";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ApiError, type RepoInfo } from "../lib/api";
 import { publicApi } from "../lib/publicApi";
+import { ThemeButton } from "../components/ThemeToggle";
 import { Icon } from "../components/Icons";
 import { CodeBrowser, Command, CopyField, HistoryBrowser, LoadError, RepoSourceProvider, type RepoSource } from "./Repo";
 import "./repo.css";
@@ -48,17 +49,18 @@ type PublicTab = "code" | "history";
 function PublicBar() {
   const back = encodeURIComponent(location.pathname + location.search);
   return (
-    <header className="app-bar public-bar">
+    <header className="top-bar public-bar">
       <a className="skip-link" href="#main-content">
         Skip to main content
       </a>
       <span className="brand">
         <span className="brand-mark" aria-hidden>
-          <Icon name="brand" size={22} />
+          <Icon name="brand" size={24} />
         </span>
         <span className="brand-name">Unbottle</span>
       </span>
       <span className="spacer" />
+      <ThemeButton />
       <a className="button small" href={`/auth/login?return_to=${back}`}>
         Sign in
       </a>

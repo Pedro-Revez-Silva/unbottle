@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, type Media, type MediaList, type Section, type SectionPlacement } from "../lib/api";
-import { chapterLink, placedCount, placedInOverview, stepLink, withPlacement, withSectionPlacement, type CodeShown, type CodeTarget } from "../lib/evidence";
+import { chapterLink, placedInOverview, stepLink, withPlacement, withSectionPlacement, type CodeShown, type CodeTarget } from "../lib/evidence";
 import { clock } from "../lib/util";
 import { CompareSlider } from "./CompareSlider";
 import { DiagramPlayer } from "./DiagramPlayer";
@@ -10,38 +10,15 @@ import { VideoPlayer } from "./VideoPlayer";
 
 export type EvidenceCheck = "current" | "confirming" | "checking" | "failed";
 
-const EVIDENCE_ROW = "overview-evidence-row";
-const EVIDENCE_TOGGLE = "overview-evidence-toggle";
 
 type Props = {
   prId: number;
   media: Media[];
   canPlace: boolean;
   check: EvidenceCheck;
-  open: boolean;
   shown: () => CodeShown;
   onGo: (target: CodeTarget) => void;
 };
-
-export function EvidenceToggle({ media, check, open, onToggle }: { media: Media[]; check: EvidenceCheck; open: boolean; onToggle: () => void }) {
-  const placed = placedInOverview(media);
-  if (!placed.length || check === "confirming") return null;
-  const changed = placed.some((m) => m.stale);
-  const count = placedCount(placed);
-  return (
-    <button
-      id={EVIDENCE_TOGGLE}
-      className={`link small evidence-toggle ${changed ? "warn" : ""}`}
-      aria-label={changed ? `${count}, changed since attached` : count}
-      aria-expanded={open}
-      aria-controls={EVIDENCE_ROW}
-      onClick={onToggle}
-    >
-      {changed && <Icon name="triangle-alert" size={13} />}
-      {count}
-    </button>
-  );
-}
 
 const KIND_BADGE: Record<string, string> = {
   compare: "Compare",
@@ -49,7 +26,7 @@ const KIND_BADGE: Record<string, string> = {
   video: "Video",
 };
 
-export function OverviewEvidence({ prId, media, canPlace, check, open, shown, onGo }: Props) {
+export function OverviewEvidence({ prId, media, canPlace, check, shown, onGo }: Props) {
   const placed = placedInOverview(media);
   const rowRef = useRef<HTMLDivElement>(null);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -68,7 +45,7 @@ export function OverviewEvidence({ prId, media, canPlace, check, open, shown, on
   };
 
   return (
-    <div className={`overview-evidence ${open ? "open" : ""}`}>
+    <div className="overview-evidence">
       <EvidenceCheckNote check={check} />
       {placed.length > 1 && (
         <div className="evidence-bar" role="group" aria-label="Attached evidence">
@@ -103,7 +80,6 @@ export function OverviewEvidence({ prId, media, canPlace, check, open, shown, on
         </div>
       )}
       <div
-        id={EVIDENCE_ROW}
         ref={rowRef}
         className="evidence-row"
         onScroll={(e) => {
@@ -123,7 +99,7 @@ export function OverviewEvidence({ prId, media, canPlace, check, open, shown, on
         }}
       >
         {placed.map((m) => (
-          <EvidenceFigure key={m.id} prId={prId} media={m} removal={canPlace ? { from: "overview", focusAfter: () => focusAfterRemoval(placed.length > 1) } : undefined}>
+          <EvidenceFigure key={m.id} prId={prId} media={m} removal={canPlace ? { from: "overview", focusAfter: focusAfterRemoval } : undefined}>
             {m.kind === "compare" && <CompareSlider media={m} loading="lazy" />}
             {m.kind === "diagram" && <PlacedDiagram media={m} shown={shown} onGo={onGo} />}
             {m.kind === "video" && <PlacedVideo media={m} shown={shown} onGo={onGo} />}
@@ -233,10 +209,8 @@ function StepLinkLine({ link, onGo }: { link: ReturnType<typeof stepLink>; onGo:
   );
 }
 
-function focusAfterRemoval(othersPlaced: boolean) {
-  const toggle = document.getElementById(EVIDENCE_TOGGLE);
-  const target = othersPlaced && toggle?.getClientRects().length ? toggle : document.getElementById("overview-title");
-  target?.focus();
+function focusAfterRemoval() {
+  document.getElementById("overview-title")?.focus();
 }
 
 export type Removal = ({ from: "overview" } | { from: "section"; seen: SectionPlacement }) & { focusAfter: () => void };

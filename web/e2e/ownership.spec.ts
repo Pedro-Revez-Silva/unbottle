@@ -4,13 +4,8 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { port, start, stop } from "./fixtures";
+import { port, start, stop, openInspector } from "./fixtures";
 
-// Two WorkOS members without GitHub who share a display name ("Sam Lee") review in a
-// repository hosted by Unbottle. Controls that depend on who owns something (editing and
-// deleting comments, the pending-comment count, the PR author's verdict restrictions)
-// follow the stable account ID, never the shared name; the server still refuses the
-// other Sam's edit.
 test("ownership controls follow the account, not a shared display name", async ({ browser }, info) => {
   const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const bin = process.env.UNBOTTLE_E2E_BIN;
@@ -76,9 +71,7 @@ test("ownership controls follow the account, not a shared display name", async (
   };
   const conversation = async (page: Page) => {
     await expect(page.getByRole("heading", { name: "Add a title" })).toBeVisible();
-    const tab = page.getByRole("tab", { name: /^Conversation/ });
-    if (!(await tab.isVisible())) await page.getByRole("button", { name: /^Panel/ }).click();
-    await tab.click();
+    await openInspector(page, "Conversation");
   };
   let succeeded = false;
   try {
@@ -88,8 +81,6 @@ test("ownership controls follow the account, not a shared display name", async (
       "-member", "user_sam2=sam2@acme.example:org_acme01:member:Sam Lee"], "workos.log").ready(`${workos}/sso/jwks/client_e2e`);
     await launch("unbottle-server", [], "server.log").ready(`${url}/readyz`);
 
-    // First Sam hosts a repository, imports branches, grants the second Sam write access
-    // and opens a PR with a published comment and a pending one.
     const sam1 = await (await browser.newContext()).newPage();
     await signIn(sam1, "sam1@acme.example");
     await ok(sam1, "POST", "/api/repos/native", { name: "notes" });
@@ -110,12 +101,8 @@ test("ownership controls follow the account, not a shared display name", async (
     await ok(sam2, "POST", `/api/prs/${pr.id}/comments`, { body: "Comment by the second Sam" });
     expect(first.author).toBe("Sam Lee");
 
-    // The second Sam: own comment editable, the first Sam's not; no pending count from the
-    // other Sam's draft; may approve (not the PR's author).
     await sam2.goto(`${url}/prs/${pr.id}`);
     await expect(sam2.getByRole("heading", { name: "Add a title" })).toBeVisible();
-    // The identity notice takes space from the review layout rather than pushing
-    // its scrolling panels below the viewport.
     expect(await sam2.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1)).toBe(true);
     await conversation(sam2);
     const theirs2 = sam2.locator(".comment").filter({ hasText: "Comment by the first Sam" });
@@ -132,7 +119,6 @@ test("ownership controls follow the account, not a shared display name", async (
     await expect(sam2.getByRole("radio", { name: /Approve/ })).toBeEnabled();
     await shot(sam2, "other-sam");
 
-    // The first Sam: the mirror image, the draft counted, and no self-approval.
     await sam1.goto(`${url}/prs/${pr.id}`);
     await conversation(sam1);
     const mine1 = sam1.locator(".comment").filter({ hasText: "Comment by the first Sam" });
@@ -148,7 +134,6 @@ test("ownership controls follow the account, not a shared display name", async (
     await expect(sam1.getByRole("radio", { name: /Request changes/ })).toBeDisabled();
     await shot(sam1, "first-sam");
 
-    // The server still decides: the other Sam can't edit or delete it, nor approve their own PR.
     expect((await call(sam2, "PATCH", `/api/comments/${first.id}`, { body: "taken over" })).status()).toBe(403);
     expect((await call(sam2, "DELETE", `/api/comments/${first.id}`)).status()).toBeGreaterThanOrEqual(400);
     expect((await call(sam1, "POST", `/api/prs/${pr.id}/reviews`, { event: "APPROVE" })).status()).toBe(400);

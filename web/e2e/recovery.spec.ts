@@ -5,7 +5,9 @@ test("a failed unview restores the last successfully saved viewed state", async 
   const pr = await app.createPR(page);
   await page.goto(`${app.url}/prs/${pr.id}`);
   await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
-  await page.getByRole("checkbox", { name: "Show viewed", exact: true }).check();
+  await page.getByRole("button", { name: "View", exact: true }).click();
+  await page.getByRole("dialog", { name: "View options" }).getByRole("checkbox", { name: "Show viewed", exact: true }).check();
+  await page.keyboard.press("Escape");
   const box = page.getByRole("checkbox", { name: "Viewed", exact: true }).first();
   const save = page.waitForResponse((r) => r.url().endsWith(`/api/prs/${pr.id}/viewed`) && r.request().method() === "PUT");
   await box.check();
@@ -61,9 +63,10 @@ test("overlapping viewed toggles reach the server in click order", async ({ app,
   const pr = await app.createPR(page);
   await page.goto(`${app.url}/prs/${pr.id}`);
   await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
-  await page.getByRole("checkbox", { name: "Show viewed", exact: true }).check();
+  await page.getByRole("button", { name: "View", exact: true }).click();
+  await page.getByRole("dialog", { name: "View options" }).getByRole("checkbox", { name: "Show viewed", exact: true }).check();
+  await page.keyboard.press("Escape");
   const box = page.getByRole("checkbox", { name: "Viewed", exact: true }).first();
-  // Hold the first write so the second click happens while it is in flight.
   let release!: () => void;
   const held = new Promise<void>((r) => (release = r));
   const sent: boolean[] = [];

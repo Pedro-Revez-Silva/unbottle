@@ -1,7 +1,7 @@
 import { renameSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, openInspector } from "./fixtures";
 
 type Fixture = { git: (...args: string[]) => string; api: (page: Page, method: string, path: string, data?: unknown) => Promise<unknown> };
 
@@ -55,21 +55,19 @@ test("a comment whose line changed is not drawn on other code: Conversation show
   await expect(page.locator(".diff-pane .line").filter({ hasText: "Hello from a reviewed Unbottle" })).toBeVisible();
   await expect(page.locator(".diff-pane .thread")).toHaveCount(0);
   await expect(page.locator(".diff-pane .file-row").filter({ hasText: "greeting.go" }).first()).toContainText("1 comment on earlier versions, in Conversation");
-  await page.getByRole("tab", { name: /^Conversation/ }).click();
+  await openInspector(page, "Conversation");
   const item = page.locator(".conv-item").filter({ hasText: "Is this the right wording?" });
   await expect(item).toContainText(`Written on ${short(app.head)}, an earlier version: its line has changed or been removed since.`);
   await expect(item.getByLabel("The line it was written on")).toHaveText('\treturn "Hello from Unbottle"');
 
-  // Earlier-version threads are not rendered in the diff, so Conversation must let people reply inline.
   await item.getByRole("button", { name: "Reply…", exact: true }).click();
   await item.getByLabel("Reply").fill("Updated the wording on the new push.");
   await item.getByRole("button", { name: "Reply", exact: true }).click();
   await expect(item).toContainText("Updated the wording on the new push.");
   await page.reload();
-  await page.getByRole("tab", { name: /^Conversation/ }).click();
+  await openInspector(page, "Conversation");
   await expect(page.locator(".conv-item").filter({ hasText: "Is this the right wording?" })).toContainText("Updated the wording on the new push.");
 
-  // Resolving and filtering by Unresolved hides resolved threads while keeping All complete.
   await page.locator(".conv-item").filter({ hasText: "Is this the right wording?" }).getByRole("button", { name: "Resolve", exact: true }).click();
   await page.locator(".conversation").getByRole("button", { name: /^Unresolved/ }).click();
   await expect(page.locator(".conversation")).toContainText("No unresolved threads.");
@@ -88,7 +86,7 @@ test("a comment whose line is unchanged but outside the range on screen waits in
   await page.goto(`${app.url}/prs/${pr.id}?since=${first}`);
   await expect(page.locator(".diff-pane .line").filter({ hasText: "a different second line" })).toBeVisible();
   await expect(page.locator(".diff-pane .thread")).toHaveCount(0);
-  await page.getByRole("tab", { name: /^Conversation/ }).click();
+  await openInspector(page, "Conversation");
   const item = page.locator(".conv-item").filter({ hasText: "Why is line thirty here?" });
   await expect(item).toContainText(`Written on ${short(first)}, an earlier version: its line is outside the diff on screen.`);
   await expect(item.getByLabel("The line it was written on")).toHaveText("// line 30");
@@ -115,6 +113,6 @@ test("a comment whose file was renamed onto a path that isn't UTF-8 is not drawn
   await page.goto(`${app.url}/prs/${pr.id}`);
   await expect(page.locator(".diff-pane .line").filter({ hasText: "an unrelated line in a different file" })).toBeVisible();
   await expect(page.locator(".diff-pane .thread")).toHaveCount(0);
-  await page.getByRole("tab", { name: /^Conversation/ }).click();
+  await openInspector(page, "Conversation");
   await expect(page.locator(".conv-item").filter({ hasText: "Keep this anchor on the source line." })).toContainText(`Written on ${short(first)}, an earlier version: that version couldn't be read.`);
 });

@@ -127,13 +127,13 @@ func cliParams(r *http.Request) (int, string) {
 // pageStyle gives the server-rendered pages (errors, workspace choice, account claim) the
 // app's dark theme, so sign-in doesn't flip to a different-looking site. Inline only: the
 // pages' CSP allows no other sources.
-const pageStyle = `<style>:root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:1rem;box-sizing:border-box;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:#0c0d10;color:#ecedef}` +
-	`.box{width:100%;max-width:28rem;box-sizing:border-box;border:1px solid #24272e;border-radius:12px;padding:1.5rem;background:#181b21}` +
-	`.brand{display:flex;align-items:center;gap:.5rem;margin:0 0 1rem;font-weight:700}.mark{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:6px;background:#ecedef;color:#0c0d10}` +
-	`h1{font-size:1.3rem;margin:0 0 .5rem}p{margin:.5rem 0}.muted{color:#8a8f99}form{margin:1rem 0}` +
-	`button{font:inherit;display:flex;align-items:center;justify-content:space-between;gap:.75rem;width:100%;box-sizing:border-box;margin:.4rem 0;padding:.6rem .9rem;border-radius:6px;border:1px solid transparent;background:#ecedef;color:#0c0d10;font-weight:600;cursor:pointer;text-align:left}button:hover{background:#fff}` +
-	`button.choice{border-color:#24272e;background:#121419;color:#ecedef;font-weight:400}button.choice:hover{border-color:#7ea6ff;background:#20242c}.slug{color:#8a8f99;font-size:.85em}` +
-	`a{color:#7ea6ff}:focus-visible{outline:2px solid #7ea6ff;outline-offset:2px}</style>`
+const pageStyle = `<style>:root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:1rem;box-sizing:border-box;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:#111110;color:#f2f1ed}` +
+	`.box{width:100%;max-width:28rem;box-sizing:border-box;border:1px solid #262623;border-radius:12px;padding:1.5rem;background:#1a1a18}` +
+	`.brand{display:flex;align-items:center;gap:.5rem;margin:0 0 1rem;font-weight:700}.mark{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:6px;background:#f2f1ed;color:#111110}` +
+	`h1{font-size:1.3rem;margin:0 0 .5rem}p{margin:.5rem 0}.muted{color:#8f8d85}form{margin:1rem 0}` +
+	`button{font:inherit;display:flex;align-items:center;justify-content:space-between;gap:.75rem;width:100%;box-sizing:border-box;margin:.4rem 0;padding:.6rem .9rem;border-radius:6px;border:1px solid transparent;background:#f2f1ed;color:#111110;font-weight:600;cursor:pointer;text-align:left}button:hover{background:#fff}` +
+	`button.choice{border-color:#262623;background:#151514;color:#f2f1ed;font-weight:400}button.choice:hover{border-color:#93a9f0;background:#2a2a26}.slug{color:#8f8d85;font-size:.85em}` +
+	`a{color:#93a9f0}:focus-visible{outline:2px solid #93a9f0;outline-offset:2px}</style>`
 
 const pageBrand = `<div class="brand"><span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M5.5 5h3.8v8.2a2.7 2.7 0 0 0 5.4 0V8h3.8v5.2a6.5 6.5 0 0 1-13 0z"/></svg></span>Unbottle</div>`
 

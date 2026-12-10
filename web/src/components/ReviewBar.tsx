@@ -8,8 +8,6 @@ import { ChecksList } from "./Checks";
 import { Icon, type IconName } from "./Icons";
 import { RefusedChecks, RequiredChecksList, refusedBlockers, requiredChecksBlocker } from "./RequiredChecks";
 
-// Merge-readiness in the header: reviewers, CI, blockers, and the review/merge actions.
-// canMerge: write access (merging, auto-merge and branch updates all need it).
 type Verdict = "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
 type Draft = { body: string; event: Verdict };
 const emptyDraft: Draft = { body: "", event: "COMMENT" };
@@ -46,8 +44,6 @@ export function ReviewBar({ pr, me, comments, canMerge, content, onUnresolved }:
   const mergeShown = offersMerge && open === "merge" && !!st;
   const ref = useRef<HTMLDivElement>(null);
   const triggers = useRef<Partial<Record<Pop, HTMLButtonElement | null>>>({});
-  // Escape and finishing close the popover and return focus to the button that opened it;
-  // a click elsewhere leaves focus where the click put it.
   const close = (refocus: boolean) => {
     if (refocus && open) triggers.current[open]?.focus();
     setOpen(null);
@@ -71,104 +67,120 @@ export function ReviewBar({ pr, me, comments, canMerge, content, onUnresolved }:
 
   return (
     <div className="review-bar" ref={ref}>
-      {pr.change && <ReviewedChange pr={pr} change={pr.change} landed={landed} canClose={canMerge} />}
-      {canReview && (
-        <span className="popover-anchor">
-          <button
-            ref={(b) => void (triggers.current.review = b)}
-            className={pending ? "primary" : ""}
-            aria-expanded={open === "review"}
-            aria-controls={open === "review" ? "review-popover" : undefined}
-            onClick={() => (startVerdict(), toggle("review"))}
-          >
-            {owns(me, pr.authorId) ? "Comment" : "Review"}
-            {pending > 0 && (
-              <span className="badge" aria-label={`, ${pending} pending`}>
-                {pending}
+      <span className="rb-status">
+        {pr.state === "merged" && <span className="state state-merged">Merged</span>}
+        {checkSt && checkSt.checks.length > 0 && (
+          <span className="popover-anchor">
+            <button
+              ref={(b) => void (triggers.current.checks = b)}
+              className={`pill checks-pill ${checkTone(checkSt)}`}
+              aria-expanded={open === "checks"}
+              aria-controls={open === "checks" ? "checks-popover" : undefined}
+              onClick={() => toggle("checks")}
+            >
+              <Icon name={checkIcon(checkSt)} size={15} />
+              <span>
+                {checkSt.checkSummary.total > 0 ? (
+                  <>
+                    {checkSt.checkSummary.passed}/{checkSt.checkSummary.total}
+                    <span className="dock-word"> checks</span>
+                  </>
+                ) : (
+                  "no checks on this revision"
+                )}
+                <span className="dock-word">
+                  {checkSt.checkSummary.failed > 0 && ` · ${checkSt.checkSummary.failed} failing`}
+                  {checkSt.checkSummary.pending > 0 && ` · ${checkSt.checkSummary.pending} running`}
+                  {earlierCount(checkSt) > 0 && ` · ${earlierCount(checkSt)} earlier`}
+                </span>
               </span>
+            </button>
+            {open === "checks" && (
+              <ChecksPopover
+                checks={checkSt.checks}
+                error={checkSt.checksError}
+                labelled={pr.githubNumber > 0 || !!pr.githubUrl}
+                required={pr.change && checkSt.native ? (checkSt.native.protection?.requiredChecks ?? []) : undefined}
+              />
             )}
+          </span>
+        )}
+        {st && st.unresolved > 0 && (
+          <button className="pill unresolved-jump" title="Go to the next unresolved thread (u)" onClick={onUnresolved}>
+            <Icon name="message-square" size={14} />
+            {st.unresolved}
+            <span className="dock-word"> unresolved</span>
           </button>
-          {reviewShown && (
-            <ReviewPopover
-              pr={pr}
-              me={me}
-              pending={pending}
-              draft={draft}
-              setDraft={setDraft}
-              revision={verdictRevision}
-              notice={problem}
-              onDone={() => {
-                setDraft(emptyDraft);
-                verdictRevision.clear();
-                close(true);
-              }}
-            />
-          )}
-        </span>
-      )}
-      {offersMerge && (
-        <span className="popover-anchor">
-          <button
-            ref={(b) => void (triggers.current.merge = b)}
-            className={!pr.change && st?.canMerge && !st.blockers.length ? "merge-btn" : ""}
-            aria-expanded={open === "merge"}
-            aria-controls={open === "merge" ? "merge-popover" : undefined}
-            onClick={() => toggle("merge")}
-          >
-            {st?.autoMerge?.enabled ? (
-              <>
-                <Icon name="timer" size={14} />
-                Auto-merge on
-              </>
-            ) : pr.change ? "Land…" : "Merge…"}
-          </button>
-          {mergeShown && st && (st.native ? (pr.change ? <LandPopover pr={pr} change={pr.change} n={st.native} shown={shown} notice={problem} onLanded={setLanded} onDone={() => close(true)} /> : <NativeMergePopover pr={pr} n={st.native} shown={shown} notice={problem} status={statusCheck} onDone={() => close(true)} />) : <MergePopover pr={pr} st={st} shown={shown} notice={problem} status={statusCheck} onDone={() => close(true)} />)}
-        </span>
-      )}
-      {pr.state === "merged" && <span className="state state-merged">Merged</span>}
-      {st && <Reviewers st={st} />}
-      {checkSt && checkSt.checks.length > 0 && (
-        <span className="popover-anchor">
-          <button
-            ref={(b) => void (triggers.current.checks = b)}
-            className={`ghost checks-pill ${checkTone(checkSt)}`}
-            aria-expanded={open === "checks"}
-            aria-controls={open === "checks" ? "checks-popover" : undefined}
-            onClick={() => toggle("checks")}
-          >
-            <Icon name={checkIcon(checkSt)} size={15} />
-            <span>
-              {checkSt.checkSummary.total > 0 ? `${checkSt.checkSummary.passed}/${checkSt.checkSummary.total} checks` : "no checks on this revision"}
-              {checkSt.checkSummary.failed > 0 && ` · ${checkSt.checkSummary.failed} failing`}
-              {checkSt.checkSummary.pending > 0 && ` · ${checkSt.checkSummary.pending} running`}
-              {earlierCount(checkSt) > 0 && ` · ${earlierCount(checkSt)} earlier`}
-            </span>
-          </button>
-          {open === "checks" && (
-            <ChecksPopover
-              checks={checkSt.checks}
-              error={checkSt.checksError}
-              labelled={pr.githubNumber > 0 || !!pr.githubUrl}
-              required={pr.change && checkSt.native ? (checkSt.native.protection?.requiredChecks ?? []) : undefined}
-            />
-          )}
-        </span>
-      )}
-      {st && st.unresolved > 0 && (
-        <button className="ghost small unresolved-jump" title="Go to the next unresolved thread (u)" onClick={onUnresolved}>
-          <Icon name="message-square" size={14} />
-          {st.unresolved} unresolved
-        </button>
-      )}
-      {pr.state === "open" && canMerge && !st && status.isError && (
-        <p className="status-failed warn small" role="alert">
-          Couldn't load the merge status: {status.error.message}. {pr.change ? "Landing" : "Merging"} waits for it.{" "}
-          <button type="button" className="small" disabled={statusCheck.checking} onClick={statusCheck.check}>
-            {statusCheck.checking ? "Checking…" : "Check again"}
-          </button>
-        </p>
-      )}
-      {!(reviewShown || mergeShown) && problem}
+        )}
+        {st && <Reviewers st={st} />}
+      </span>
+      <span className="rb-cta">
+        {canReview && (
+          <span className="popover-anchor">
+            <button
+              ref={(b) => void (triggers.current.review = b)}
+              className={pending ? "primary" : ""}
+              aria-expanded={open === "review"}
+              aria-controls={open === "review" ? "review-popover" : undefined}
+              onClick={() => (startVerdict(), toggle("review"))}
+            >
+              {owns(me, pr.authorId) ? "Comment" : "Review"}
+              {pending > 0 && (
+                <span className="badge" aria-label={`, ${pending} pending`}>
+                  {pending}
+                </span>
+              )}
+            </button>
+            {reviewShown && (
+              <ReviewPopover
+                pr={pr}
+                me={me}
+                pending={pending}
+                draft={draft}
+                setDraft={setDraft}
+                revision={verdictRevision}
+                notice={problem}
+                onDone={() => {
+                  setDraft(emptyDraft);
+                  verdictRevision.clear();
+                  close(true);
+                }}
+              />
+            )}
+          </span>
+        )}
+        {offersMerge && (
+          <span className="popover-anchor">
+            <button
+              ref={(b) => void (triggers.current.merge = b)}
+              className={!pr.change && st?.canMerge && !st.blockers.length ? "merge-btn" : ""}
+              aria-expanded={open === "merge"}
+              aria-controls={open === "merge" ? "merge-popover" : undefined}
+              onClick={() => toggle("merge")}
+            >
+              {st?.autoMerge?.enabled ? (
+                <>
+                  <Icon name="timer" size={14} />
+                  Auto-merge on
+                </>
+              ) : pr.change ? "Land…" : "Merge…"}
+            </button>
+            {mergeShown && st && (st.native ? (pr.change ? <LandPopover pr={pr} change={pr.change} n={st.native} shown={shown} notice={problem} onLanded={setLanded} onDone={() => close(true)} /> : <NativeMergePopover pr={pr} n={st.native} shown={shown} notice={problem} status={statusCheck} onDone={() => close(true)} />) : <MergePopover pr={pr} st={st} shown={shown} notice={problem} status={statusCheck} onDone={() => close(true)} />)}
+          </span>
+        )}
+      </span>
+      <div className="rb-notes">
+        {pr.change && <ReviewedChange pr={pr} change={pr.change} landed={landed} canClose={canMerge} />}
+        {pr.state === "open" && canMerge && !st && status.isError && (
+          <p className="status-failed warn small" role="alert">
+            Couldn't load the merge status: {status.error.message}. {pr.change ? "Landing" : "Merging"} waits for it.{" "}
+            <button type="button" className="small" disabled={statusCheck.checking} onClick={statusCheck.check}>
+              {statusCheck.checking ? "Checking…" : "Check again"}
+            </button>
+          </p>
+        )}
+        {!(reviewShown || mergeShown) && problem}
+      </div>
     </div>
   );
 }
@@ -193,15 +205,22 @@ function ContentProblemNote({ problem }: { problem: ContentProblem }) {
 type Pop = "review" | "checks" | "merge";
 
 function Reviewers({ st }: { st: Status }) {
-  if (!st.reviewers.length) return <span className="muted small">No reviews yet</span>;
+  if (!st.reviewers.length) return <span className="muted small no-reviews">No reviews yet</span>;
   return (
     <div className="reviewers">
-      {st.reviewers.map((r, i) => (
-        <span key={r.authorId ? `user:${r.authorId}` : `external:${i}`} className={`reviewer rv-${r.state.toLowerCase()} ${r.stale ? "stale" : ""}`} title={`${r.state.replace("_", " ").toLowerCase()}${r.stale ? " on an older push" : ""}`}>
-          <Icon name={r.state === "APPROVED" ? "check" : r.state === "CHANGES_REQUESTED" ? "x" : "message-square"} size={12} />
-          {r.user}
-        </span>
-      ))}
+      {st.reviewers.map((r, i) => {
+        const verdict = `${r.state.replace("_", " ").toLowerCase()}${r.stale ? " on an older push" : ""}`;
+        return (
+          <span key={r.authorId ? `user:${r.authorId}` : `external:${i}`} className={`reviewer rv-${r.state.toLowerCase()} ${r.stale ? "stale" : ""}`} title={`${r.user}: ${verdict}`}>
+            <span className="reviewer-initial" aria-hidden>
+              {r.user.replace(/^@/, "").slice(0, 1).toUpperCase()}
+            </span>
+            <span className="sr-only">
+              {r.user} {verdict}
+            </span>
+          </span>
+        );
+      })}
     </div>
   );
 }
@@ -407,8 +426,6 @@ function MergePopover({ pr, st, shown, notice, status, onDone }: MergeProps & { 
 
 const METHOD_LABEL: Record<NativeMergeMethod, string> = { merge: "Merge commit", squash: "Squash", "fast-forward": "Fast-forward" };
 
-// Merges a PR of a repository hosted by Unbottle: exactly the head and base shown here. If
-// either moved, nothing is merged and the status refreshes. Protection rules have no bypass.
 function NativeMergePopover({ pr, n, shown, notice, status, onDone }: MergeProps & { n: NativeMergeStatus }) {
   const pop = useRef<HTMLDivElement>(null);
   useKeepOnScreen(pop);

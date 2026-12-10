@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { test, expect } from "./fixtures";
+import { test, expect, openInspector, refresh } from "./fixtures";
 
 test("phone sync feedback stays within the viewport during an outage", async ({ app, page }) => {
   await app.signIn(page);
@@ -30,8 +30,6 @@ type App = { git: (...args: string[]) => string; api: (page: Page, method: strin
 
 const lines = (n: number, label: string) => Array.from({ length: n }, (_, j) => `\t_ = ${j} // ${label} ${j}`).join("\n");
 
-// A branch with enough files to scroll: a long file changed in two distant places,
-// twelve new Go files, and one very long line.
 async function manyFilePR(app: App, page: Page, bigChanges = [10, 180]) {
   const source = app.git("rev-parse", "--show-toplevel");
   app.git("checkout", "-q", "main");
@@ -54,7 +52,7 @@ async function manyFilePR(app: App, page: Page, bigChanges = [10, 180]) {
   })) as { id: number };
 }
 
-test("keyboard navigation keeps the current file in view and the panel choice persists", async ({ app, page }) => {
+test("keyboard navigation keeps the current file in view and the inspector stays closed until pinned", async ({ app, page }) => {
   await app.signIn(page);
   const pr = await manyFilePR(app, page);
   await page.goto(`${app.url}/prs/${pr.id}`);
@@ -63,8 +61,6 @@ test("keyboard navigation keeps the current file in view and the panel choice pe
   const outline = page.getByRole("navigation", { name: "Walkthrough" });
   await page.keyboard.press("n");
   await outline.getByRole("button", { name: "big.go", exact: true }).click();
-  // j from a file's first hunk goes to its second one; the file header stays pinned above it
-  // instead of covering it, and the outline marks the file being read.
   await page.keyboard.press("j");
   await expect(page.locator(".sticky-file .path")).toHaveText("big.go");
   await expect(outline.locator('.outline-files [aria-current="location"]')).toHaveText("big.go");
@@ -77,7 +73,6 @@ test("keyboard navigation keeps the current file in view and the panel choice pe
     .toBe(true);
   await expect(page.locator(".diff-scroll .line").filter({ hasText: "changed 180" })).toBeVisible();
 
-  // ] moves to the next file's own header, so no pinned copy is needed.
   await page.keyboard.press("]");
   await expect(page.locator(".sticky-file")).toHaveCount(0);
   await expect(outline.locator('.outline-files [aria-current="location"]')).not.toHaveText("big.go");
@@ -88,15 +83,19 @@ test("keyboard navigation keeps the current file in view and the panel choice pe
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
 
-  const toggle = page.getByRole("button", { name: "Hide panel" });
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  const inspector = page.locator("aside.side");
+  await expect(inspector).toHaveCount(0);
   await page.keyboard.press("s");
-  await expect(page.locator("aside.side")).toBeHidden();
+  await expect(inspector).toBeVisible();
   await page.reload();
   await expect(page.locator(".line:not(.placeholder)").first()).toBeVisible();
-  await expect(page.locator("aside.side")).toBeHidden();
-  await page.getByRole("button", { name: /^Panel/ }).click();
-  await expect(page.locator("aside.side")).toBeVisible();
+  await expect(inspector).toHaveCount(0);
+
+  await openInspector(page, "Details");
+  await inspector.getByRole("button", { name: "Keep the inspector open" }).click();
+  await page.reload();
+  await expect(page.locator(".line:not(.placeholder)").first()).toBeVisible();
+  await expect(inspector).toBeVisible();
 });
 
 type Diff = { files: { path: string; hunks: { id: string }[] }[] };
@@ -150,7 +149,7 @@ test("a file chosen inside a walkthrough section opens that section's part of it
   await expect(section("Other changes")).toHaveAttribute("aria-current", "location");
 
   await page.setViewportSize({ width: 390, height: 844 });
-  const drawer = page.getByRole("button", { name: /^☰ Walkthrough/ });
+  const drawer = page.getByRole("navigation", { name: "Panels" }).getByRole("button", { name: /^Walkthrough/ });
   const openDrawer = async () => {
     await drawer.focus();
     await page.keyboard.press("Enter");
@@ -184,7 +183,7 @@ test("a diagram step naming a section and file opens that section's part, while 
   const outline = page.getByRole("navigation", { name: "Walkthrough" });
   const section = (title: string) => outline.locator("button.outline-section").filter({ hasText: title });
 
-  await page.locator("aside.side .tabs").getByText(/^Conversation/).click();
+  await openInspector(page, "Conversation");
   await page.locator("aside.side").getByRole("button", { name: "big.go:184", exact: true }).click();
   await expect(bigEnd(page)).toBeInViewport();
   await expect(bigStart(page)).not.toBeInViewport();
@@ -192,7 +191,7 @@ test("a diagram step naming a section and file opens that section's part, while 
   await section("Where Big starts").click();
   await expect(bigStart(page)).toBeInViewport();
   await expect(bigMiddle(page)).not.toBeInViewport();
-  await page.locator("aside.side .tabs").getByText(/^Media/).click();
+  await openInspector(page, "Media");
   await expect(page.getByRole("button", { name: "Step 1: The end" })).toHaveAttribute("aria-current", "step");
   await expect(bigMiddle(page)).toBeInViewport();
   await expect(bigStart(page)).not.toBeInViewport();
@@ -337,11 +336,11 @@ test("a line link naming another section lands on the hunk that holds the line w
   const outline = page.getByRole("navigation", { name: "Walkthrough" });
   const section = (title: string) => outline.locator("button.outline-section").filter({ hasText: title });
   await expect(section("Other changes")).toBeVisible();
-  await page.locator("aside.side .tabs").getByText(/^Conversation/).click();
+  await openInspector(page, "Conversation");
   await section("Other changes").click();
   await expect(section("Other changes")).toHaveAttribute("aria-current", "location");
 
-  await page.locator("aside.side .tabs").getByText(/^Media/).click();
+  await openInspector(page, "Media");
   await expect(page.getByRole("button", { name: "Step 1: Line 17" })).toHaveAttribute("aria-current", "step");
   const hunk = (header: string) => page.locator(".diff-scroll .hunk-row").filter({ hasText: header });
   await expect(hunk("+11,7 @@")).toBeInViewport();
@@ -359,15 +358,15 @@ test("wrapping long lines measures rows and unwrapping restores fixed heights", 
   await page.goto(`${app.url}/prs/${pr.id}`);
   const long = page.locator(".line").filter({ hasText: "long long" }).first();
   await expect(long).toBeVisible();
-  await expect.poll(() => long.evaluate((e) => e.getBoundingClientRect().height)).toBe(20);
+  await expect.poll(() => long.evaluate((e) => e.getBoundingClientRect().height)).toBe(22);
 
   await page.keyboard.press("w");
-  await expect(page.getByRole("checkbox", { name: "Wrap lines" })).toBeChecked();
+  await expect(page.locator(".diff-scroll")).toHaveClass(/wrap-lines/);
   await expect.poll(() => long.evaluate((e) => e.getBoundingClientRect().height)).toBeGreaterThan(40);
   await expectNoOverlap(page);
 
   await page.keyboard.press("w");
-  await expect.poll(() => long.evaluate((e) => e.getBoundingClientRect().height)).toBe(20);
+  await expect.poll(() => long.evaluate((e) => e.getBoundingClientRect().height)).toBe(22);
   await expectNoOverlap(page);
 });
 
@@ -384,7 +383,7 @@ async function expectNoOverlap(page: Page) {
     .toBe(true);
 }
 
-test("narrow screens put the walkthrough and side panel in drawers", async ({ app, page }) => {
+test("phones put the walkthrough and inspector in drawers, and a tablet keeps the rail and floats the inspector", async ({ app, page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await app.signIn(page);
   const pr = await app.createPR(page);
@@ -394,12 +393,12 @@ test("narrow screens put the walkthrough and side panel in drawers", async ({ ap
   await expect(outline).toBeHidden();
   await expect(page.locator("aside.side")).toBeHidden();
 
-  await page.getByRole("button", { name: /^☰ Walkthrough/ }).click();
+  await page.getByRole("navigation", { name: "Panels" }).getByRole("button", { name: /^Walkthrough/ }).click();
   await expect(outline).toBeVisible();
   await outline.locator(".outline-section").nth(1).click();
   await expect(outline).toBeHidden();
 
-  await page.getByRole("button", { name: /^☰ Walkthrough/ }).click();
+  await page.getByRole("navigation", { name: "Panels" }).getByRole("button", { name: /^Walkthrough/ }).click();
   await expect(outline.locator(":focus")).toHaveCount(1);
   await outline.getByRole("button", { name: "Overview", exact: true }).focus();
   await page.keyboard.press("Enter");
@@ -407,12 +406,34 @@ test("narrow screens put the walkthrough and side panel in drawers", async ({ ap
   await expect(page.getByRole("region", { name: "Overview" })).toBeFocused();
   await expect(page.getByRole("region", { name: "Overview" })).toBeInViewport();
 
-  await page.getByRole("button", { name: /^Panel/ }).click();
+  const main = page.locator("#main-content");
+  const details = page.getByRole("navigation", { name: "Panels" }).getByRole("button", { name: "Details" });
+  await details.click();
   await expect(page.locator("aside.side")).toBeVisible();
+  await expect(main).toHaveAttribute("inert", "");
   await page.keyboard.press("Escape");
   await expect(page.locator("aside.side")).toBeHidden();
+  await expect(main).not.toHaveAttribute("inert", "");
+  await expect(details).toBeFocused();
   const width = await page.evaluate(() => document.documentElement.scrollWidth);
   expect(width).toBeLessThanOrEqual(390);
+
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await expect(page.getByRole("navigation", { name: "Panels" })).toHaveCount(0);
+  await expect(outline).toBeVisible();
+  const rail = page.getByRole("button", { name: "Walkthrough", exact: true });
+  await expect(rail).toHaveAttribute("aria-expanded", "true");
+  await rail.click();
+  await expect(outline).toBeHidden();
+  await rail.click();
+  await expect(outline).toBeVisible();
+  const trigger = page.getByRole("group", { name: "Inspector" }).getByRole("button", { name: "Details" });
+  await trigger.click();
+  await expect(page.locator("aside.side")).toBeVisible();
+  await expect(main).toHaveAttribute("inert", "");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("aside.side")).toBeHidden();
+  await expect(trigger).toBeFocused();
 });
 
 test("a failed viewed save rolls the checkbox back and says so", async ({ app, page }) => {
@@ -425,8 +446,6 @@ test("a failed viewed save rolls the checkbox back and says so", async ({ app, p
   );
   const box = page.getByRole("checkbox", { name: "Viewed", exact: true }).first();
   await expect(box).not.toBeChecked();
-  // A fast failed response can roll back before check() probes the clicked state.
-  // Wait for the attempted save, then assert the error and final rollback below.
   const [failedSave] = await Promise.all([
     page.waitForResponse((response) =>
       response.url() === `${app.url}/api/prs/${pr.id}/viewed`
@@ -520,7 +539,8 @@ const scrollTop = (page: Page) => page.locator(".diff-scroll").evaluate((e) => e
 const sectionOffset = (page: Page) =>
   page.locator(".diff-scroll").evaluate((scroller) => {
     const first = scroller.querySelector(".section-row");
-    return first ? Math.round(first.getBoundingClientRect().top - scroller.getBoundingClientRect().top) + 0 : null;
+    const dock = scroller.querySelector(".doc-dock")!.getBoundingClientRect();
+    return first ? Math.round(first.getBoundingClientRect().top - dock.bottom) + 0 : null;
   });
 
 test("a reviewer opens a PR on its description, above the first section, on a desktop and on a phone", async ({ app, page, browser }) => {
@@ -535,12 +555,15 @@ test("a reviewer opens a PR on its description, above the first section, on a de
     await expect(card.locator(".md")).toHaveText("Readers took the old greeting for an error, so it now names the product. See the report.");
     await expect(card).toBeInViewport({ ratio: 1 });
     await expect(reader.getByRole("navigation", { name: "Walkthrough" })).toBeVisible({ visible: viewport.width > 860 });
-    await expect(reader.locator("aside.side")).toBeVisible({ visible: viewport.width > 1100 });
+    await expect(reader.locator("aside.side")).toHaveCount(0);
+    const title = (await reader.getByRole("heading", { name: "A clearer greeting", level: 1 }).boundingBox())!;
+    const dock = (await reader.locator(".doc-dock").boundingBox())!;
     const cardBox = (await card.boundingBox())!;
     const first = (await reader.locator(".section-row").first().boundingBox())!;
     expect(cardBox.y + cardBox.height).toBeLessThanOrEqual(first.y + 0.5);
-    const header = (await reader.locator(".pr-header").boundingBox())!;
-    expect(cardBox.y).toBeLessThan(header.y + header.height + 80);
+    expect(title.y + title.height).toBeLessThanOrEqual(dock.y);
+    expect(dock.y + dock.height).toBeLessThanOrEqual(cardBox.y + 0.5);
+    await expect(card.getByRole("heading", { name: "Overview" })).toBeInViewport();
     await reader.context().close();
   }
 });
@@ -715,7 +738,7 @@ test("on a phone, the Overview entry keeps focus on the card while the diff is s
   await page.goto(`${app.url}/prs/${pr.id}`);
   await expect(page.getByRole("status")).toContainText("Computing diff");
   const outline = page.getByRole("navigation", { name: "Walkthrough" });
-  await page.getByRole("button", { name: /^☰ Walkthrough/ }).click();
+  await page.getByRole("navigation", { name: "Panels" }).getByRole("button", { name: /^Walkthrough/ }).click();
   await expect(outline.locator(":focus")).toHaveCount(1);
   await outline.getByRole("button", { name: "Overview", exact: true }).focus();
   await page.keyboard.press("Enter");
@@ -788,8 +811,8 @@ test("refreshing to a new head drops context expanded for the old one", async ({
   writeFileSync(resolve(source, "big.go"), readFileSync(resolve(source, "big.go"), "utf8").replace("base 165\n", "pushed 165\n"));
   app.git("-c", "commit.gpgsign=false", "commit", "-qam", "Change the context");
   app.git("checkout", "-q", "feature/greeting");
-  await page.getByRole("button", { name: "Refresh" }).click();
-  await expect(page.locator(".pr-meta")).toContainText(`head ${app.git("rev-parse", "--short=7", "feature/many")}`);
+  await refresh(page);
+  await expect(page.locator(".doc-eyebrow")).toContainText(`head ${app.git("rev-parse", "--short=7", "feature/many")}`);
   await expect(page.locator(".diff-scroll")).toHaveJSProperty("scrollTop", 0);
   await outline.getByRole("button", { name: /^Core logic|^Logic|^1/ }).first().click();
   await outline.getByRole("button", { name: "big.go", exact: true }).click();
@@ -825,14 +848,14 @@ test("v on a file's only hunk shows the next file's first line, even in a diff p
   const paneHeight = () => page.locator(".diff-scroll").evaluate((el) => el.clientHeight);
   await page.setViewportSize({ width: 1440, height: 300 });
   await expect.poll(paneHeight).toBeLessThan(300);
-  await page.setViewportSize({ width: 1440, height: 300 - (await paneHeight()) + 55 });
-  await expect.poll(paneHeight).toBe(55);
+  await page.setViewportSize({ width: 1440, height: 300 - (await paneHeight()) + 103 });
+  await expect.poll(paneHeight).toBe(103);
   await longLine(page, 0, 0).evaluate((row) => {
     const scroller = row.closest(".diff-scroll")!;
-    scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 48;
   });
   await page.keyboard.press("v");
-  await expect(page.getByRole("navigation", { name: "Walkthrough" }).locator(".outline-progress")).toContainText(/^1\/\d+ viewed/);
+  await expect(page.locator(".outline-viewed")).toContainText(/^1\/\d+ viewed/);
   await expect(longLine(page, 1, 0)).toBeInViewport();
   await expect.poll(() => uncovered(longLine(page, 1, 0))).toBe(true);
   await page.waitForTimeout(300);
@@ -844,10 +867,10 @@ test("w keeps keyboard focus on the line control that had it", async ({ app, pag
   const comment = () => longLine(page, 0, 2).getByRole("button", { name: "Comment on line 3" });
   await comment().focus();
   await page.keyboard.press("w");
-  await expect(page.getByRole("checkbox", { name: "Wrap lines" })).toBeChecked();
+  await expect(page.locator(".diff-scroll")).toHaveClass(/wrap-lines/);
   await expect(comment()).toBeFocused();
   await page.keyboard.press("w");
-  await expect(page.getByRole("checkbox", { name: "Wrap lines" })).not.toBeChecked();
+  await expect(page.locator(".diff-scroll")).not.toHaveClass(/wrap-lines/);
   await expect(comment()).toBeFocused();
 });
 
@@ -858,7 +881,7 @@ test("scrolling back towards an open draft stays where the reader scrolled until
     const el = row.closest(".diff-scroll")!;
     return el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top;
   });
-  const fileHeight = 240 * 20 + 60;
+  const fileHeight = 240 * 22 + 94;
   const scrollTo = async (y: number) => {
     await scroller.evaluate((el, top) => el.scrollTo(0, top), Math.round(y));
     await page.waitForTimeout(300);
@@ -879,7 +902,7 @@ test("scrolling back towards an open draft stays where the reader scrolled until
   await scrollTo(start + 20 * fileHeight);
   await scrollTo(start + 1400);
   await expect(draft).toHaveCount(0);
-  await scrollTo(start + 210 * 20 - (await scroller.evaluate((el) => el.clientHeight)) - 220);
+  await scrollTo(start + 210 * 22 - (await scroller.evaluate((el) => el.clientHeight)) - 220);
   await expect(draft).toHaveValue("Draft near the end of the hunk");
 });
 
@@ -891,11 +914,11 @@ for (const wrapped of [true, false]) {
     await page.reload();
     await expect(longLine(page, 0, 0)).toBeInViewport();
     if (wrapped) await page.keyboard.press("w");
-    await expect(page.getByRole("checkbox", { name: "Wrap lines" })).toBeChecked({ checked: wrapped });
+    await expect(page.locator(".diff-scroll.wrap-lines")).toHaveCount(wrapped ? 1 : 0);
     const scroller = page.locator(".diff-scroll");
     await longLine(page, 0, 0).evaluate((row) => {
       const el = row.closest(".diff-scroll")!;
-      el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top + 110 * 20;
+      el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top + 110 * 22;
     });
     const thread = scroller.locator(".thread").filter({ hasText: "tall discussion" });
     await expect(thread).toBeVisible();
@@ -920,11 +943,11 @@ for (const wrapped of [true, false]) {
 test("with wrapping, a focused line control keeps focus while the reader scrolls inside a very tall wrapped line below it and back", async ({ app, page }) => {
   await longFilesPR(app, page, { wideLine: 119 });
   await page.keyboard.press("w");
-  await expect(page.getByRole("checkbox", { name: "Wrap lines" })).toBeChecked();
+  await expect(page.locator(".diff-scroll")).toHaveClass(/wrap-lines/);
   const scroller = page.locator(".diff-scroll");
   await longLine(page, 0, 0).evaluate((row) => {
     const el = row.closest(".diff-scroll")!;
-    el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top + 112 * 20;
+    el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top + 112 * 22;
   });
   const wide = longLine(page, 0, 119);
   await expect.poll(() => wide.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThan(2400);
@@ -943,11 +966,11 @@ test("with wrapping, a focused line control keeps focus while the reader scrolls
   await expect(control).toBeFocused();
 });
 
-test("large wheel steps inside one run of lines leave visible code text on top at three points in every animation frame that scrolled", async ({ app, page }) => {
+test("large wheel steps inside one run of lines leave visible code text on top at nine points below the dock in every animation frame that scrolled", async ({ app, page }) => {
   await longFilesPR(app, page, { length: 800 });
   const scroller = page.locator(".diff-scroll");
   await scroller.evaluate((el) => el.scrollTo(0, 1000));
-  await expect(longLine(page, 0, 50)).toBeInViewport();
+  await expect(longLine(page, 0, 20)).toBeInViewport();
   const box = (await scroller.boundingBox())!;
   await page.mouse.move(box.x + 150, box.y + 250);
   const sampled = scroller.evaluate((el) => new Promise<{ offset: number; blank: number }[]>((done) => {
@@ -960,8 +983,11 @@ test("large wheel steps inside one run of lines leave visible code text on top a
       if (el.scrollTop !== last) {
         still = 0;
         last = el.scrollTop;
-        const blank = [80, view.height / 2, view.height - 20].filter((y) => {
-          const code = document.elementFromPoint(view.left + 130, view.top + y)?.closest(".line .code");
+        const dock = el.querySelector(".doc-dock")!.getBoundingClientRect().bottom;
+        const card = el.querySelector(".vrow.in-card")!.getBoundingClientRect();
+        const points = [dock + 2, view.top + view.height / 2, view.bottom - 20].flatMap((y) => [card.left + 130, card.left + card.width / 2, card.right - 80].map((x) => [x, y]));
+        const blank = points.filter(([x, y]) => {
+          const code = document.elementFromPoint(x, y)?.closest(".line .code");
           return !code?.textContent?.trim() || !code.checkVisibility({ opacityProperty: true, visibilityProperty: true });
         }).length;
         samples.push({ offset: last, blank });
@@ -981,6 +1007,7 @@ test("large wheel steps inside one run of lines leave visible code text on top a
 });
 
 test("a thread above the screen that changes height when the window widens leaves no blank lines below it", async ({ app, page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
   const pr = await longFilesPR(app, page, { length: 800 });
   const discussion = Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1} of the discussion: a reviewer reads the changed line and writes an observation in a very ordinary sentence.`).join("\n\n");
   await app.api(page, "POST", `/api/prs/${pr.id}/comments`, { body: discussion, filePath: "mod-000.ts", line: 120, side: "RIGHT" });
@@ -1001,12 +1028,12 @@ test("a thread above the screen that changes height when the window widens leave
   await page.evaluate(() => new Promise(requestAnimationFrame));
   const total = () => scroller.evaluate((el) => el.scrollHeight);
   const totalBefore = await total();
-  await page.setViewportSize({ width: 1900, height: 900 });
+  await page.setViewportSize({ width: 1440, height: 900 });
   await expect.poll(total).toBeLessThan(totalBefore - 1000);
   await page.waitForTimeout(400);
   const blank = await scroller.evaluate((el) => {
     const view = el.getBoundingClientRect();
-    return [el.clientHeight / 2, el.clientHeight - 10].filter((y) => !document.elementFromPoint(view.left + 130, view.top + y)?.closest(".line .code")).length;
+    return [el.clientHeight / 2, el.clientHeight - 10].filter((y) => !document.elementFromPoint(view.left + 200, view.top + y)?.closest(".line .code")).length;
   });
   expect(blank).toBe(0);
 });
@@ -1017,7 +1044,7 @@ test("a Conversation link to a line just below a long, unmeasured thread brings 
   await app.api(page, "POST", `/api/prs/${pr.id}/comments`, { body: long, filePath: "mod-018.ts", line: 120, side: "RIGHT" });
   await app.api(page, "POST", `/api/prs/${pr.id}/comments`, { body: "Jump target on line 123", filePath: "mod-018.ts", line: 123, side: "RIGHT" });
   await page.reload();
-  await page.getByRole("tab", { name: /Conversation/ }).click();
+  await openInspector(page, "Conversation");
   await expect(page.locator(".diff-scroll .thread").filter({ hasText: "preceding discussion" })).toHaveCount(0);
   await page.getByRole("button", { name: "mod-018.ts:123", exact: true }).click();
   const target = page.locator(".diff-scroll .line.focus").filter({ hasText: "longfile-18-122-end" });

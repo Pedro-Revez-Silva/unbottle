@@ -1,16 +1,7 @@
 import { writeFileSync } from "node:fs";
 import type { Page, TestInfo } from "@playwright/test";
-import { test, expect } from "./fixtures";
+import { test, expect, openInspector } from "./fixtures";
 
-// Screen recording and HTML reports in the media panel.
-//
-// Recording uses the browser's real MediaRecorder on a synthetic capture: getDisplayMedia and
-// getUserMedia are replaced by a canvas stream and an oscillator, so no real screen, camera or
-// microphone is involved. Every track handed out is kept in window.__capture to check that it
-// is stopped.
-//
-// UNBOTTLE_MEDIA_DEMO=1 records each test and pauses after every captioned step; the actions
-// and assertions are the same either way.
 const demo = !!process.env.UNBOTTLE_MEDIA_DEMO;
 if (demo) test.use({ video: { mode: "on", size: { width: 1440, height: 900 } } });
 
@@ -36,7 +27,6 @@ type Capture = {
   tracks: MediaStreamTrack[];
 };
 
-// Runs in the page before the app loads.
 function syntheticCapture() {
   const state: Capture = { mode: "share", delay: 0, displayCalls: 0, tracks: [] };
   (window as unknown as { __capture: Capture }).__capture = state;
@@ -44,8 +34,6 @@ function syntheticCapture() {
   devices.getDisplayMedia = async () => {
     state.displayCalls++;
     if (state.delay) await new Promise((resolve) => setTimeout(resolve, state.delay));
-    // Chrome reports a closed picker as NotAllowedError "Permission denied"; an OS-level block
-    // says "by system"; a capture the OS can't start is NotReadableError.
     if (state.mode === "cancel") throw new DOMException("Permission denied", "NotAllowedError");
     if (state.mode === "system") throw new DOMException("Permission denied by system", "NotAllowedError");
     if (state.mode === "busy") throw new DOMException("Could not start video source", "NotReadableError");
@@ -88,11 +76,10 @@ const setCapture = (page: Page, patch: Partial<Pick<Capture, "mode" | "delay">>)
   page.evaluate((p) => Object.assign((window as unknown as { __capture: Capture }).__capture, p), patch);
 
 async function openMedia(page: Page) {
-  await page.locator("aside.side .tabs").getByText(/^Media/).click();
+  await openInspector(page, "Media");
   await expect(page.getByRole("button", { name: "New diagram", exact: true })).toBeVisible();
 }
 
-// Counts media uploads, so a discarded recording can be shown not to have been sent.
 function watchUploads(page: Page, prId: number) {
   const sent: string[] = [];
   page.on("request", (r) => {
@@ -167,8 +154,7 @@ test("leaving the media tab mid-recording stops the capture and uploads nothing"
   await page.waitForTimeout(1500);
 
   await c.step(page, "Switch to the Details tab while recording");
-  await page.locator("aside.side .tabs").getByText(/^Details/).click();
-  // Nothing keeps sharing the screen or microphone once the recorder is gone.
+  await openInspector(page, "Details");
   await expect.poll(async () => (await capture(page)).live).toBe(0);
   await page.waitForTimeout(2000);
   expect(uploads).toEqual([]);
@@ -182,8 +168,7 @@ test("leaving the media tab mid-recording stops the capture and uploads nothing"
   await c.step(page, "The same holds when the picker is still open as the tab is left");
   await setCapture(page, { delay: 1500 });
   await page.getByRole("button", { name: "Record", exact: true }).click();
-  await page.locator("aside.side .tabs").getByText(/^Details/).click();
-  // The share granted after the panel closed is stopped at once, before anything else is asked for.
+  await openInspector(page, "Details");
   await expect.poll(async () => (await capture(page)).tracks, { timeout: 5_000 }).toBe(3);
   await expect.poll(async () => (await capture(page)).live).toBe(0);
   await page.waitForTimeout(1000);
@@ -297,7 +282,6 @@ test("an HTML report runs its own script inside an opaque sandbox", async ({ app
   await expect(doc.locator("#origin")).toHaveText("origin: null");
   await expect(doc.locator("#parent")).toHaveText("parent: blocked (SecurityError)");
 
-  // The server's response carries the sandbox too, so opening the file directly is just as confined.
   const media = (await app.api(page, "GET", `/api/prs/${pr.id}/media`)) as { kind: string; url: string }[];
   expect(media).toEqual([expect.objectContaining({ kind: "html" })]);
   const response = await page.request.get(`${app.url}${media[0].url}`);

@@ -3,9 +3,6 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import { endView, recheck } from "./identity";
 import { applyLiveEvent, type LiveEvent } from "./live";
 
-// One EventSource for the app; server events refresh exactly the queries they affect (live.ts).
-// Reconnects with bounded exponential backoff if a proxy/deploy closes the stream, checks
-// session validity on error, and catches up stale queries after a reconnect.
 export function useLiveUpdates() {
   const qc = useQueryClient();
   useEffect(() => {
@@ -24,8 +21,6 @@ export function useLiveUpdates() {
         if (connectedOnce) void qc.invalidateQueries();
         connectedOnce = true;
       };
-      // The server ends the stream with this event when the session or membership behind it
-      // no longer holds: nothing shown from the old identity may stay on screen.
       src.addEventListener("signed-out", () => {
         closed = true;
         src.close();
@@ -35,7 +30,6 @@ export function useLiveUpdates() {
         try {
           void applyLiveEvent(qc, JSON.parse(e.data) as LiveEvent);
         } catch {
-          // Ignore malformed keepalive/event payloads.
         }
       };
       src.onerror = () => {
@@ -59,14 +53,12 @@ export function useLiveUpdates() {
   }, [qc]);
 }
 
-// Guards dynamic external hrefs against non-http(s) schemes (e.g. javascript:).
 export function safeHref(url?: string): string | undefined {
   if (!url) return undefined;
   try {
     const u = new URL(url, window.location.origin);
     if (u.protocol === "http:" || u.protocol === "https:") return u.href;
   } catch {
-    // Reject malformed URLs.
   }
   return undefined;
 }
@@ -111,19 +103,15 @@ export function useKey(handler: (e: KeyboardEvent) => void, deps: unknown[]) {
     };
     window.addEventListener("keydown", fn);
     return () => window.removeEventListener("keydown", fn);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
 }
 
-// A stable function that always calls the latest render's handler, so memoized children
-// can take callbacks without re-rendering whenever the parent does.
 export function useEvent<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
   const ref = useRef(fn);
   ref.current = fn;
   return useCallback((...args: A) => ref.current(...args), []);
 }
 
-// A boolean preference kept in localStorage.
 export function useStoredFlag(key: string, initial: boolean): [boolean, (v: boolean) => void] {
   const [v, setV] = useState(() => {
     try {
@@ -139,7 +127,6 @@ export function useStoredFlag(key: string, initial: boolean): [boolean, (v: bool
       try {
         localStorage.setItem(key, next ? "1" : "0");
       } catch {
-        // Private mode or storage disabled: keep the in-memory value.
       }
     },
     [key],
@@ -159,8 +146,6 @@ export function useMediaQuery(query: string) {
   return match;
 }
 
-// Minimal readable label for each path in a list: bare basename when unique, or the
-// shortest trailing path segments needed to tell duplicate basenames apart.
 export function disambiguatePaths(paths: string[]): Map<string, string> {
   const unique = [...new Set(paths)];
   const parts = new Map(unique.map((p) => [p, p.split("/")]));
@@ -190,9 +175,6 @@ export function disambiguatePaths(paths: string[]): Map<string, string> {
   return new Map(unique.map((p) => [p, label(p, depth.get(p)!)]));
 }
 
-// Shifts an absolutely positioned popover left until it fits on screen, again on resize
-// and rotation. Phone and foldable browsers zoom the whole page out when something sticks
-// out past the right edge, which also pushes the popover's own buttons out of reach.
 export function useKeepOnScreen(ref: RefObject<HTMLElement | null>, open = true) {
   useLayoutEffect(() => {
     const el = ref.current;
@@ -209,8 +191,6 @@ export function useKeepOnScreen(ref: RefObject<HTMLElement | null>, open = true)
   }, [ref, open]);
 }
 
-// Moves keyboard focus into a dialog popover when it opens, without fighting an explicit
-// autoFocus control already focused inside it.
 export function useFocusDialog(ref: RefObject<HTMLElement | null>, open = true) {
   useEffect(() => {
     if (!open) return;
@@ -219,6 +199,30 @@ export function useFocusDialog(ref: RefObject<HTMLElement | null>, open = true) 
     const first = el.querySelector<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
     (first ?? el).focus();
   }, [ref, open]);
+}
+
+export function useDismissable() {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: MouseEvent) => root.current && !root.current.contains(e.target as Node) && setOpen(false);
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const nested = [...(root.current?.querySelectorAll('[aria-controls][aria-expanded="true"]') ?? [])].some((el) => el !== trigger.current);
+      if (nested) return;
+      trigger.current?.focus();
+      setOpen(false);
+    };
+    document.addEventListener("mousedown", down);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("mousedown", down);
+      document.removeEventListener("keydown", key);
+    };
+  }, [open]);
+  return { open, setOpen, root, trigger };
 }
 
 export function useTitle(title: string | undefined) {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AuthMode } from "../lib/api";
 import { announce } from "../lib/identity";
+import { ThemeButton } from "./ThemeToggle";
 import { Icon } from "./Icons";
 import overviewImg from "../assets/showcase/showcase-overview.png";
 import walkthroughImg from "../assets/showcase/showcase-walkthrough.png";
@@ -93,6 +94,7 @@ export function LandingPage({ mode, reason }: { mode?: AuthMode; reason?: string
             GitHub
             <Icon name="arrow-up-right" size={13} />
           </a>
+          <ThemeButton />
         </nav>
       </header>
 

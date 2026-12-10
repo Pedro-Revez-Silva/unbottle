@@ -2,17 +2,7 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Browser, Page } from "@playwright/test";
-import { test, expect } from "./fixtures";
-
-// Phones, foldables and compact tablets: popovers stay on screen (mobile browsers zoom the
-// whole page out when anything sticks out past the right edge), the PR header leaves room
-// for the diff, a comment being written survives folding, rotating and the diff collapsing,
-// and the narrow-screen drawers take and return focus.
-//
-// Sizes are CSS-pixel emulation in Chromium with touch and mobile viewport behaviour, not
-// real devices: iPhone 17 and its landscape browser viewport (Playwright 1.64 descriptors),
-// a Galaxy Z Fold cover and an inferred 8-inch inner screen, an inferred Apple foldable
-// inner screen, and an iPad mini in landscape.
+import { test, expect, openInspector } from "./fixtures";
 
 const evidence = process.env.UNBOTTLE_E2E_EVIDENCE;
 const shot = async (page: Page, name: string) => {
@@ -49,7 +39,6 @@ async function phone(browser: Browser, app: App, width: number, height: number) 
   return page;
 }
 
-// The layout viewport did not grow past the device width, so the browser had no reason to zoom out.
 async function expectNoZoomOut(page: Page, width: number) {
   expect(await page.evaluate(() => [innerWidth, document.documentElement.scrollWidth])).toEqual([width, width]);
 }
@@ -82,7 +71,6 @@ test("review, merge and sync popovers stay on screen from phones to compact tabl
     await page.keyboard.type("Looks good from a phone.");
     await expectOnScreen(review, width);
     await expectOnScreen(review.getByRole("button", { name: "Submit review" }), width);
-    // On a short landscape screen the popover scrolls; its summary keeps a usable height.
     expect((await summary.boundingBox())!.height).toBeGreaterThan(60);
     await expectNoZoomOut(page, width);
     await shot(page, `${name}-review`);
@@ -103,38 +91,50 @@ test("review, merge and sync popovers stay on screen from phones to compact tabl
   }
 });
 
-test("phone and landscape PR headers leave the diff most of the screen, with details a tap away", async ({ app, browser }) => {
+test("phones and landscape screens pin only the top bar, the dock and the bottom bar, with details a tap away", async ({ app, browser }) => {
   const page = await phone(browser, app, 402, 681);
   const id = await longTitlePR(app, page);
   await page.goto(`${app.url}/prs/${id}`);
   await expect(page.locator(".diff-pane")).toContainText("func Charge");
-  const diffShare = () => page.locator(".diff-scroll").evaluate((e) => e.getBoundingClientRect().height / innerHeight);
-  expect(await diffShare()).toBeGreaterThan(0.55);
-  // The title stays readable on its own lines; branches and range actions wait under Details.
-  expect((await page.getByRole("heading", { level: 1 }).boundingBox())!.height).toBeGreaterThan(30);
-  await expect(page.getByRole("button", { name: "Refresh" })).toBeHidden();
-  const details = page.getByRole("button", { name: "Details" });
-  await expect(details).toHaveAttribute("aria-expanded", "false");
-  await details.click();
-  await expect(page.getByRole("button", { name: "Fewer details" })).toHaveAttribute("aria-expanded", "true");
-  await expect(page.locator(".pr-meta")).toContainText("wants to merge feature/long-line into main");
-  await expect(page.getByRole("button", { name: "Refresh" })).toBeVisible();
-  await page.getByRole("button", { name: "Refresh" }).click();
-  await expect(page.getByRole("button", { name: "Refresh" })).toBeEnabled();
-  await shot(page, "header-details");
-  await page.getByRole("button", { name: "Fewer details" }).click();
+  const title = page.getByRole("heading", { level: 1 });
+  expect((await title.boundingBox())!.height).toBeGreaterThan(30);
+  for (const text of ["feature/long-line", "main", "@author"]) await expect(page.locator(".doc-eyebrow")).toContainText(text);
+  const refresh = page.getByRole("button", { name: "Refresh" });
+  await expect(refresh).toBeHidden();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await refresh.click();
+  await expect(refresh).toBeEnabled();
+  await shot(page, "header-more-actions");
+  await page.keyboard.press("Escape");
+  await expect(refresh).toBeHidden();
 
-  // The same phone turned sideways: the title shares a row and the diff keeps over half the height.
+  const pinned = () =>
+    page.evaluate(() => ({
+      top: Math.round(document.querySelector(".doc-dock")!.getBoundingClientRect().bottom),
+      bottom: Math.round(innerHeight - (document.querySelector(".bottom-bar")?.getBoundingClientRect().top ?? innerHeight)),
+    }));
+  const scrollOneScreen = () => page.locator(".diff-scroll").evaluate((e) => e.scrollTo(0, e.clientHeight));
+  await scrollOneScreen();
+  await expect.poll(pinned).toEqual({ top: 96, bottom: 52 });
+  await expect(title).not.toBeInViewport();
+  const panels = page.getByRole("navigation", { name: "Panels" });
+  await panels.getByRole("button", { name: "Details" }).tap();
+  await expect(page.getByRole("tab", { name: "Details" })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Escape");
+
   await page.setViewportSize({ width: 756, height: 352 });
-  await expect.poll(diffShare).toBeGreaterThan(0.5);
-  expect((await page.getByRole("heading", { level: 1 }).boundingBox())!.height).toBeLessThan(26);
+  await scrollOneScreen();
+  await expect.poll(pinned).toEqual({ top: 96, bottom: 0 });
+  await expect(title).not.toBeInViewport();
+  await page.getByRole("group", { name: "Inspector" }).getByRole("button", { name: "Details" }).tap();
+  await expect(page.getByRole("tab", { name: "Details" })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Escape");
   await expectNoZoomOut(page, 756);
   await shot(page, "header-landscape");
 
-  // The smallest supported phone keeps the account menu and Panel within reach.
   await page.setViewportSize({ width: 320, height: 568 });
   await expectOnScreen(page.getByRole("button", { name: /^Account/ }), 320);
-  await expectOnScreen(page.getByRole("button", { name: /^Panel/ }), 320);
+  for (const name of [/^Walkthrough/, /^Media/, /^Details/, /^Conversation/]) await expectOnScreen(page.getByRole("navigation", { name: "Panels" }).getByRole("button", { name }), 320);
   const inbox = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Inbox" });
   const repo = page.getByRole("navigation", { name: "Breadcrumbs" }).getByRole("link", { name: "project" });
   await expectOnScreen(inbox, 320);
@@ -185,23 +185,23 @@ test("labels never squeeze out the repository link or the title, and the account
   }
 
   await page.setViewportSize({ width: 402, height: 681 });
-  const label = page.locator(".pr-header").getByText("dependencies: infrastructure", { exact: true });
-  await expect(label).toBeHidden();
-  await page.getByRole("button", { name: "Details" }).click();
+  const label = page.locator(".doc-head").getByText("dependencies: infrastructure", { exact: true });
   await expect(label).toBeVisible();
   await expectOnScreen(label, 402);
+  const under = (await title.boundingBox())!;
+  expect((await label.boundingBox())!.y).toBeGreaterThanOrEqual(under.y + under.height);
 
   const many = Array.from({ length: 24 }, (_, i) => `requires infrastructure migration ${i + 1}`);
   await app.api(page, "PATCH", `/api/prs/${pr.id}/meta`, { labels: many });
   await app.api(page, "PATCH", `/api/prs/${pr.id}`, { title: "Retry transient payment failures with an idempotency key and capped exponential backoff" });
-  for (const [width, height, minDiff] of [[320, 568, 40], [360, 640, 100], [600, 350, 20], [756, 352, 80], [900, 400, 100]] as const) {
+  for (const [width, height] of [[320, 568], [360, 640], [600, 350], [756, 352], [900, 400]] as const) {
     await page.setViewportSize({ width, height });
     await page.reload();
     await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
-    await page.getByRole("button", { name: "Details" }).click();
-    await expect(page.locator(".pr-header").getByText(many[0], { exact: true })).toBeVisible({ visible: height > 560 });
-    for (const target of [repo, page.getByRole("button", { name: "Refresh" }), page.getByRole("button", { name: "Fewer details" })]) await target.click({ trial: true, timeout: 2000 });
-    expect(await page.locator(".diff-scroll").evaluate((e) => e.getBoundingClientRect().height), `diff at ${width}x${height}`).toBeGreaterThan(minDiff);
+    await expect(page.locator(".doc-head").getByText(many[0], { exact: true })).toBeAttached();
+    await repo.click({ trial: true, timeout: 2000 });
+    await expectNoZoomOut(page, width);
+    expect(await page.locator(".diff-scroll").evaluate((e) => e.getBoundingClientRect().height), `diff at ${width}x${height}`).toBeGreaterThanOrEqual(height - 48 - (height > 560 ? 52 : 0));
   }
 
   await app.api(page, "PATCH", `/api/prs/${pr.id}`, { state: "closed" });
@@ -211,11 +211,8 @@ test("labels never squeeze out the repository link or the title, and the account
   await expect(mouse.locator(".diff-pane")).toContainText("Hello from Unbottle");
   for (const width of [320, 341, 380]) {
     await mouse.setViewportSize({ width, height: 640 });
-    for (const toggle of ["Details", "Fewer details"]) {
-      await expectOnScreen(mouse.getByRole("button", { name: /^Account/ }), width);
-      await expectNoZoomOut(mouse, width);
-      await mouse.getByRole("button", { name: toggle, exact: true }).click();
-    }
+    await expectOnScreen(mouse.getByRole("button", { name: /^Account/ }), width);
+    await expectNoZoomOut(mouse, width);
   }
 });
 
@@ -236,7 +233,6 @@ test("a line comment draft survives unfolding, rotating, folding and the diff co
       const view = e.closest(".diff-scroll")!.getBoundingClientRect();
       return r.top >= view.top && r.top + 20 <= view.bottom && r.right <= innerWidth;
     });
-  // Unfold (inferred 8-inch inner screen), rotate it, fold to the cover screen in landscape.
   for (const [width, height] of [[752, 835], [835, 752], [788, 308], [360, 764]] as const) {
     await page.setViewportSize({ width, height });
     await expect(box).toHaveValue("Should this retry on 409 as well?");
@@ -245,14 +241,11 @@ test("a line comment draft survives unfolding, rotating, folding and the diff co
   }
   await shot(page, "draft-after-fold");
 
-  // A sliver of a window (a keyboard over a landscape screen): the diff has no room, its rows
-  // unmount, and the text comes back with them.
   await page.setViewportSize({ width: 756, height: 120 });
   await page.setViewportSize({ width: 402, height: 681 });
   await expect(box).toHaveValue("Should this retry on 409 as well?");
   await expect.poll(inView).toBe(true);
 
-  // Cancel discards it for good.
   await box.press("Escape");
   await expect(box).toHaveCount(0);
   await lineNumber.click();
@@ -265,7 +258,8 @@ test("narrow-screen drawers take focus when opened and give it back on Escape", 
   await page.goto(`${app.url}/prs/${id}`);
   await expect(page.locator(".diff-pane")).toContainText("func Charge");
 
-  const outlineButton = page.getByRole("button", { name: /^☰ Walkthrough/ });
+  const panels = page.getByRole("navigation", { name: "Panels" });
+  const outlineButton = panels.getByRole("button", { name: /^Walkthrough/ });
   await outlineButton.click();
   const outline = page.getByRole("navigation", { name: "Walkthrough" });
   await expect(outline).toBeVisible();
@@ -274,19 +268,19 @@ test("narrow-screen drawers take focus when opened and give it back on Escape", 
   await expect(outline).toBeHidden();
   await expect(outlineButton).toBeFocused();
 
-  const panelButton = page.getByRole("button", { name: /^Panel/ });
+  const panelButton = panels.getByRole("button", { name: "Details" });
   await panelButton.click();
   await expect(page.getByRole("tab", { selected: true })).toBeFocused();
-  // Keyboard users move between tabs right away.
   await page.keyboard.press("ArrowRight");
-  await expect(page.getByRole("tab", { selected: true })).toBeFocused();
+  await expect(page.getByRole("tab", { name: /^Conversation/ })).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("tab", { name: "Details" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(page.locator("aside.side")).toBeHidden();
   await expect(panelButton).toBeFocused();
 
-  // Rotating the tablet turns the drawer into a column; the panel stays open with its tab.
   await panelButton.click();
-  await page.getByRole("tab", { name: /^Conversation/ }).click();
+  await openInspector(page, "Conversation");
   await page.setViewportSize({ width: 1133, height: 744 });
   await expect(page.locator("aside.side")).toBeVisible();
   await expect(page.getByRole("tab", { name: /^Conversation/ })).toHaveAttribute("aria-selected", "true");
@@ -294,14 +288,12 @@ test("narrow-screen drawers take focus when opened and give it back on Escape", 
 
 test("unsent comments stay with their own PR and end with cancel, send or lost access", async ({ app, browser }) => {
   const page = await phone(browser, app, 402, 681);
-  // Two PRs of the same branch: their hunks, and so the composers' lines, are identical.
   const open = async (title: string) =>
     ((await app.api(page, "POST", "/api/prs", { repo: "project", title, body: "", baseRef: "main", headRef: "feature/greeting", publish: false })) as { id: number }).id;
   const first = await open("Draft scope one");
   const second = await open("Draft scope two");
   const line = page.locator(".diff-scroll .line.add").filter({ hasText: "Hello from Unbottle" }).locator(".ln").last();
   const box = page.locator(".diff-scroll .composer").getByRole("textbox", { name: "Comment" });
-  // In-app navigation, so nothing is reloaded between the two PRs.
   const visit = async (title: string) => {
     await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Inbox" }).click();
     await page.getByRole("link").filter({ hasText: title }).click();
@@ -324,12 +316,10 @@ test("unsent comments stay with their own PR and end with cancel, send or lost a
   await collapse();
   await expect(box).toHaveValue("Only for the second PR.");
 
-  // Leaving a PR leaves its unsent text behind; it doesn't follow to the next visit.
   await visit("Draft scope one");
   await line.click();
   await expect(box).toHaveValue("");
 
-  // A failed send keeps the text, also across the row unmounting; a successful one ends it.
   await box.fill("Sent on the second try.");
   await page.route(`**/api/prs/${first}/comments`, (r) => (r.request().method() === "POST" ? r.fulfill({ status: 503, json: { error: "comments store unavailable" } }) : r.fallback()));
   await page.locator(".diff-scroll .composer").getByRole("button", { name: "Comment now" }).click();
@@ -343,30 +333,25 @@ test("unsent comments stay with their own PR and end with cancel, send or lost a
   await line.click();
   await expect(box).toHaveValue("");
 
-  // Cancel discards.
   await box.fill("Never mind.");
   await page.locator(".diff-scroll .composer").getByRole("button", { name: "Cancel" }).click();
   await line.click();
   await expect(box).toHaveValue("");
 
-  // Losing access to the PR (simulated: the PR now answers 404) drops what was typed, so it
-  // isn't there if the PR comes back.
   await box.fill("Typed before access ended.");
   await page.route(`**/api/prs/${first}`, (r) => r.fulfill({ status: 404, json: { error: "not found" } }));
-  await page.getByRole("button", { name: "Details" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
   await page.getByRole("button", { name: "Refresh" }).click();
   await expect(page.getByRole("heading", { name: "Pull request not found" })).toBeVisible();
   await page.unroute(`**/api/prs/${first}`);
-  // A change to the PR arrives as a live event and the same page reads the PR again.
   await app.api(page, "PATCH", `/api/prs/${first}`, { title: "Draft scope one, again" });
   await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
   await line.click();
   await expect(box).toHaveValue("");
 });
 
-test("touch screens get 24 px code lines with a visible comment button, and the long diff still lines up", async ({ app, browser, page: desktop }) => {
+test("touch screens get 26 px code lines with a visible comment button, and the long diff still lines up", async ({ app, browser, page: desktop }) => {
   const page = await phone(browser, app, 402, 681);
-  // A 300-line file, so the virtualized diff has to place rows far below the first screen.
   const source = app.git("rev-parse", "--show-toplevel");
   app.git("checkout", "-q", "-b", "feature/long-file");
   writeFileSync(resolve(source, "long.go"), `package greeting\n\n${Array.from({ length: 300 }, (_, i) => `var line${i} = ${i}`).join("\n")}\n`);
@@ -379,13 +364,12 @@ test("touch screens get 24 px code lines with a visible comment button, and the 
   await expect(page.locator(".diff-pane")).toContainText("var line0 = 0");
 
   const first = page.locator(".diff-scroll .line.add").filter({ hasText: "var line0 = 0" });
-  await expect(first).toHaveCSS("height", "24px");
+  await expect(first).toHaveCSS("height", "26px");
   const plus = first.getByRole("button", { name: /^Comment on line \d+$/ });
   await expect(plus).toHaveCSS("opacity", "1");
   const box = (await plus.boundingBox())!;
   expect(box.width).toBeGreaterThanOrEqual(24);
   expect(box.height).toBeGreaterThanOrEqual(24);
-  // The button sits inside its own row, so neighbouring rows' buttons can't overlap it.
   const row = (await first.boundingBox())!;
   expect(box.y).toBeGreaterThanOrEqual(row.y - 0.5);
   expect(box.y + box.height).toBeLessThanOrEqual(row.y + row.height + 0.5);
@@ -393,21 +377,24 @@ test("touch screens get 24 px code lines with a visible comment button, and the 
   await expect(page.locator(".diff-scroll .composer").getByRole("textbox", { name: "Comment" })).toBeFocused();
   await page.keyboard.press("Escape");
 
-  // Controls around the diff are at least 24 px, toolbar buttons 32.
   for (const control of [
-    page.getByRole("button", { name: /^☰ Walkthrough/ }),
-    page.getByRole("button", { name: /^Panel/ }),
-    page.getByRole("button", { name: "Details" }),
-    page.locator(".diff-toggles .check").first(),
+    page.getByRole("navigation", { name: "Panels" }).getByRole("button", { name: /^Walkthrough/ }),
+    page.getByRole("navigation", { name: "Panels" }).getByRole("button", { name: "Details" }),
+    page.getByRole("button", { name: "More actions" }),
     page.locator(".file-row .chev").first(),
     page.locator(".file-row .check").first(),
   ]) {
     const b = (await control.boundingBox())!;
     expect(Math.min(b.width, b.height), await control.evaluate((e) => e.outerHTML.slice(0, 80))).toBeGreaterThanOrEqual(24);
   }
-  expect((await page.getByRole("button", { name: /^Panel/ }).boundingBox())!.height).toBeGreaterThanOrEqual(32);
+  expect((await page.getByRole("navigation", { name: "Panels" }).getByRole("button", { name: "Details" }).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await page.getByRole("button", { name: "More actions" }).tap();
+  await page.getByRole("button", { name: "View", exact: true }).tap();
+  const wrapBox = (await page.getByRole("dialog", { name: "View options" }).locator(".check").last().boundingBox())!;
+  expect(Math.min(wrapBox.width, wrapBox.height)).toBeGreaterThanOrEqual(24);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
 
-  // Rows are placed at the 24 px estimate all the way down: none overlap, and the last line is reachable.
   const scroller = page.locator(".diff-scroll");
   const noOverlap = () =>
     page.locator(".diff-scroll").evaluate((scroller) =>
@@ -428,11 +415,10 @@ test("touch screens get 24 px code lines with a visible comment button, and the 
   await expect.poll(noOverlap).toBe(true);
   await shot(page, "touch-lines");
 
-  // A mouse keeps the dense desktop diff: 20 px lines and a comment button that appears on hover.
   await app.signIn(desktop);
   await desktop.goto(`${app.url}/prs/${id}`);
   const deskLine = desktop.locator(".diff-scroll .line.add").filter({ hasText: "var line0 = 0" });
-  await expect(deskLine).toHaveCSS("height", "20px");
+  await expect(deskLine).toHaveCSS("height", "22px");
   await expect(deskLine.getByRole("button", { name: /^Comment on line/ })).toHaveCSS("opacity", "0");
 });
 
@@ -445,21 +431,14 @@ test("in a GitHub outage the phone diff stays readable, and the batch bar leaves
   await app.api(page, "POST", `/api/prs/${pr.id}/comments`, { body: "Written during a GitHub outage." });
   await page.goto(`${app.url}/prs/${pr.id}`);
   await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
-  // The notice says which state the page shows; its explanation waits under Details.
-  const notice = page.locator(".pr-header .gh-notice");
+  const notice = page.locator(".doc-head .gh-notice");
   await expect(notice).toContainText("Working from last known GitHub state.");
-  await expect(notice.getByText(/GitHub isn't answering/)).toBeHidden();
-  expect(await page.locator(".diff-scroll").evaluate((e) => e.getBoundingClientRect().height / innerHeight)).toBeGreaterThan(0.4);
-  await page.getByRole("button", { name: "Details" }).click();
   await expect(notice.getByText(/GitHub isn't answering/)).toBeVisible();
-  await shot(page, "outage-details");
-  await page.getByRole("button", { name: "Fewer details" }).click();
+  expect(await page.locator(".diff-scroll").evaluate((e) => e.getBoundingClientRect().height / innerHeight)).toBeGreaterThan(0.4);
+  await shot(page, "outage-notice");
   await app.setGitHubDown(false);
 
-  // Two suggestions in the batch: the bar spans the screen instead of a narrow column, and
-  // the conversation's own Comment button can still be scrolled clear of it and tapped.
-  await page.getByRole("button", { name: /^Panel/ }).click();
-  await page.getByRole("tab", { name: /^Conversation/ }).click();
+  await openInspector(page, "Conversation");
   const boxes = page.locator(".conversation").getByRole("checkbox", { name: "Add to batch" });
   await boxes.nth(0).check();
   await boxes.nth(1).check();
@@ -475,6 +454,16 @@ test("in a GitHub outage the phone diff stays readable, and the batch bar leaves
   await shot(page, "batch-bar");
   await comment.tap();
   await expect(page.locator(".conversation")).toContainText("Reachable above the batch bar.");
+
+  await page.getByRole("button", { name: "Close panel" }).tap();
+  await page.setViewportSize({ width: 402, height: 681 });
+  const panels = page.getByRole("navigation", { name: "Panels" });
+  await expect(panels).toBeVisible();
+  const raised = (await bar.boundingBox())!;
+  expect(raised.y + raised.height).toBeLessThanOrEqual((await panels.boundingBox())!.y);
+  await page.locator(".diff-scroll .line.add").first().getByRole("button", { name: /^Comment on line/ }).click();
+  await expect(page.locator(".diff-scroll .composer").getByRole("textbox", { name: "Comment" })).toBeFocused();
+  await expect(panels).toBeHidden();
 });
 
 test("the chapter editor and media details fit a phone drawer", async ({ app, browser }, info) => {
@@ -490,20 +479,18 @@ test("the chapter editor and media details fit a phone drawer", async ({ app, br
   const page = await phone(browser, app, 402, 681);
   const pr = await app.createPR(page);
   await page.goto(`${app.url}/prs/${pr.id}`);
-  await page.getByRole("button", { name: /^Panel/ }).click();
-  await page.getByRole("tab", { name: /^Media/ }).click();
+  await openInspector(page, "Media");
   await page.locator('.media-add input[type="file"]').setInputFiles(video);
   await expect(page.locator(".video video")).toBeVisible({ timeout: 30_000 });
-  // "Follow along in code" stays on one line instead of one word per line.
   expect((await page.locator(".media-meta .check").boundingBox())!.height).toBeLessThan(40);
   await page.getByRole("button", { name: "Edit chapters" }).click();
   const editor = page.locator(".chapter-editor");
   await editor.getByRole("button", { name: "+ Add chapter here" }).click();
   const title = editor.getByRole("textbox", { name: "Chapter 1 title" });
   await title.fill("The greeting and why it changed");
-  // The title has room to read what was typed; the row's other controls stay in the drawer.
   expect((await title.boundingBox())!.width).toBeGreaterThan(200);
   const drawer = (await page.locator("aside.side").boundingBox())!;
+  expect(Math.abs(drawer.width - Math.min(420, 0.92 * 402))).toBeLessThanOrEqual(1);
   for (const control of [editor.getByRole("combobox", { name: "Chapter 1 section" }), editor.getByRole("button", { name: "Remove chapter 1" })]) {
     const c = (await control.boundingBox())!;
     expect(c.x + c.width).toBeLessThanOrEqual(drawer.x + drawer.width);
@@ -513,45 +500,28 @@ test("the chapter editor and media details fit a phone drawer", async ({ app, br
   await expect(page.getByRole("list", { name: "Chapters" }).getByRole("button")).toHaveText([/0:00\s+The greeting and why it changed/]);
 });
 
-test("a long PR title shows two lines on a phone and all of it under Details", async ({ app, browser }) => {
+test("a long PR title is shown in full in the document, and scrolls away with it", async ({ app, browser }) => {
   const page = await phone(browser, app, 402, 681);
   const full = "Retry transient payment failures with an idempotency key, capped exponential backoff and jitter, and record every attempt for the reconciliation report";
   const { id } = (await app.api(page, "POST", "/api/prs", { repo: "project", title: full, body: "", baseRef: "main", headRef: "feature/greeting", publish: false })) as { id: number };
   await page.goto(`${app.url}/prs/${id}`);
   await expect(page.locator(".diff-pane")).toContainText("Hello from Unbottle");
-  // Assistive technology gets the whole title whether or not it's cut short on screen.
   const title = page.getByRole("heading", { level: 1, name: full, exact: true });
   await expect(title).toBeVisible();
   const cutShort = () => title.evaluate((e) => e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1);
-  const whole = page.locator(".pr-details-heading p");
-  const shownInFull = async () => {
-    const box = await whole.boundingBox();
-    if (!box || (await whole.textContent()) !== full) return false;
-    const cut = await whole.evaluate((e) => e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1);
-    return !cut && box.y >= 0 && box.y + box.height <= page.viewportSize()!.height;
-  };
-
   const repo = page.getByRole("navigation", { name: "Breadcrumbs" }).getByRole("link", { name: "project" });
-  for (const [width, height] of [[1440, 900], [861, 561], [600, 350]] as const) {
+  const scroller = page.locator(".diff-scroll");
+  for (const [width, height] of [[1440, 900], [861, 561], [600, 350], [402, 681], [320, 568], [756, 352]] as const) {
     await page.setViewportSize({ width, height });
+    await scroller.evaluate((e) => e.scrollTo(0, 0));
     expect((await repo.boundingBox())!.width, `repository link at ${width}x${height}`).toBeGreaterThan(30);
     await repo.click({ trial: true, timeout: 2000 });
-  }
-  for (const [width, height] of [[402, 681], [320, 568], [756, 352]] as const) {
-    await page.setViewportSize({ width, height });
-    // This title is too long for the compact header, which shows only its start...
-    expect(await cutShort(), `cut short at ${width}x${height}`).toBe(true);
-    // ...and Details, reached from the keyboard, shows all of it.
-    const details = page.getByRole("button", { name: "Details" });
-    await details.focus();
-    await page.keyboard.press("Enter");
-    await expect(page.getByRole("button", { name: "Fewer details" })).toHaveAttribute("aria-expanded", "true");
-    await expect.poll(shownInFull, `whole title shown at ${width}x${height}`).toBe(true);
-    await repo.click({ trial: true, timeout: 2000 });
+    expect(await cutShort(), `cut short at ${width}x${height}`).toBe(false);
+    await expect(title).toBeInViewport();
     await expectNoZoomOut(page, width);
-    await shot(page, `long-title-details-${width}x${height}`);
-    await page.getByRole("button", { name: "Fewer details" }).tap();
-    await expect(page.getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "false");
+    await shot(page, `long-title-${width}x${height}`);
+    await scroller.evaluate((e) => e.scrollTo(0, e.scrollHeight));
+    await expect(title).not.toBeInViewport();
   }
 });
 

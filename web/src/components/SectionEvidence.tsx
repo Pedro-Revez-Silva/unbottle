@@ -41,7 +41,7 @@ export function SectionEvidence({ prId, section, media, canPlace, check, open, o
         <Icon name="chevron-right" size={13} />
       </summary>
       {open && (
-        <div className="overview-evidence open">
+        <div className="overview-evidence">
           <EvidenceCheckNote check={check} />
           <div className="evidence-row">
             {media.map((m) => (

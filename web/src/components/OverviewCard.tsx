@@ -48,9 +48,9 @@ export function useDescriptionDraft(prId: number) {
   return { draft, setDraft, save, open, submit };
 }
 
-type Props = { pr: PR; canEdit: boolean; refreshing: boolean; description: ReturnType<typeof useDescriptionDraft>; byline?: ReactNode; actions?: ReactNode; children?: ReactNode };
+type Props = { pr: PR; canEdit: boolean; refreshing: boolean; description: ReturnType<typeof useDescriptionDraft>; children?: ReactNode };
 
-export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard({ pr, canEdit, refreshing, description, byline, actions, children }, ref) {
+export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard({ pr, canEdit, refreshing, description, children }, ref) {
   const { save, setDraft, submit } = description;
   const draft = canEdit ? description.draft : null;
   const [expanded, setExpanded] = useState(false);
@@ -88,9 +88,7 @@ export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard
         <h2 id="overview-title" ref={heading} tabIndex={-1}>
           Overview
         </h2>
-        {byline}
         <span className="spacer" />
-        {actions}
         {mayOpen && (
           <button ref={editButton} className="link small overview-edit" aria-label="Edit title and description" onClick={open}>
             <Icon name="pencil" size={13} />
