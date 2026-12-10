@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { api } from "../lib/api";
+import { Icon } from "./Icons";
 
 // Shows where this PR sits in a stack, bottom (closest to trunk) first.
 export function StackBar({ prId, headSha }: { prId: number; headSha: string }) {
@@ -20,11 +21,19 @@ export function StackBar({ prId, headSha }: { prId: number; headSha: string }) {
             <Link to="/prs/$id" params={{ id: String(l.id) }} title={`${l.title}: ${l.headRef} → ${l.baseRef}`} aria-current={l.current ? "page" : undefined}>
               <span className="stack-num">{i + 1}</span>
               <span className="stack-title">{l.title}</span>
-              {l.approvals > 0 && <span className="good-text small" aria-label="approved">✓</span>}
-              {l.changesRequested > 0 && <span className="del small" aria-label="changes requested">✕</span>}
+              {l.approvals > 0 && (
+                <span className="good-text small" role="img" aria-label="approved">
+                  <Icon name="check" size={13} />
+                </span>
+              )}
+              {l.changesRequested > 0 && (
+                <span className="del small" role="img" aria-label="changes requested">
+                  <Icon name="x" size={13} />
+                </span>
+              )}
               {l.needsRebase && (
-                <span className="warn small" title="The layer below changed; rebase this branch onto it" aria-label="needs rebase">
-                  ⟳
+                <span className="warn small" role="img" title="The layer below changed; rebase this branch onto it" aria-label="needs rebase">
+                  <Icon name="refresh-cw" size={12} />
                 </span>
               )}
               {l.state === "merged" && <span className="muted small">merged</span>}

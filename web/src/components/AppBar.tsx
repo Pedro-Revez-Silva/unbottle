@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, displayName, type Me } from "../lib/api";
 import { announce } from "../lib/identity";
 import { ago, useStoredFlag } from "../lib/util";
+import { Icon } from "./Icons";
 
 export function AppBar({ compact = false, context, children }: { compact?: boolean; context?: ReactNode; children?: ReactNode }) {
   return (
@@ -13,7 +14,7 @@ export function AppBar({ compact = false, context, children }: { compact?: boole
       </a>
       <Link to="/" className="brand">
         <span className="brand-mark" aria-hidden>
-          U
+          <Icon name="brand" size={22} />
         </span>
         <span className="brand-name">Unbottle</span>
       </Link>
@@ -191,7 +192,7 @@ function LinkGitHubNote({ m, onDismiss }: { m: Me; onDismiss: () => void }) {
         </button>
       )}
       <button className="ghost small banner-dismiss" onClick={onDismiss} aria-label="Dismiss the GitHub linking note" title="Dismiss">
-        ×
+        <Icon name="x" size={14} />
       </button>
       {error && (
         <span className="field-error" role="alert">

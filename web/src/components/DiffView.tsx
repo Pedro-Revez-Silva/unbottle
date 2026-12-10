@@ -152,7 +152,12 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
-    return () => ro.disconnect();
+    document.fonts?.ready.then(measure);
+    document.fonts?.addEventListener?.("loadingdone", measure);
+    return () => {
+      ro.disconnect();
+      document.fonts?.removeEventListener?.("loadingdone", measure);
+    };
   }, []);
 
   const files = useMemo(() => new Map(p.manifest.files.map((f) => [f.path, f])), [p.manifest]);

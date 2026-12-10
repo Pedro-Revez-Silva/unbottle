@@ -1,8 +1,7 @@
 /// <reference lib="webworker" />
-import { createHighlighterCore, type HighlighterCore } from "shiki/core";
+import { createCssVariablesTheme, createHighlighterCore, type HighlighterCore } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import { bundledLanguages } from "shiki/langs";
-import { bundledThemes } from "shiki/themes";
 
 // Highlighting runs here so scrolling a huge diff never blocks the main thread.
 // Each hunk is tokenized as two contiguous blocks (old side, new side) so multi-line
@@ -16,10 +15,22 @@ type Res = { id: number; tokens: Token[][] | null };
 
 let hl: Promise<HighlighterCore> | null = null;
 const loaded = new Set<string>();
-const THEME = "github-dark";
+const THEME = "unbottle";
+
+const base = createCssVariablesTheme({ name: THEME, variablePrefix: "--shiki-", fontStyle: false });
+const theme: typeof base = {
+  ...base,
+  tokenColors: [
+    ...(base.tokenColors ?? []),
+    {
+      scope: ["entity.name.type", "entity.other.inherited-class", "support.type.builtin", "support.type.primitive", "support.class", "storage.type.numeric", "storage.type.string", "storage.type.boolean", "storage.type.error"],
+      settings: { foreground: "var(--shiki-token-type)" },
+    },
+  ],
+};
 
 function highlighter() {
-  hl ??= createHighlighterCore({ themes: [bundledThemes[THEME]()], langs: [], engine: createJavaScriptRegexEngine({ forgiving: true }) });
+  hl ??= createHighlighterCore({ themes: [theme], langs: [], engine: createJavaScriptRegexEngine({ forgiving: true }) });
   return hl;
 }
 

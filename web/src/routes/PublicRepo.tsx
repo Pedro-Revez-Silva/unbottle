@@ -3,6 +3,7 @@ import { Link, useParams } from "@tanstack/react-router";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ApiError, type RepoInfo } from "../lib/api";
 import { publicApi } from "../lib/publicApi";
+import { Icon } from "../components/Icons";
 import { CodeBrowser, Command, CopyField, HistoryBrowser, LoadError, RepoSourceProvider, type RepoSource } from "./Repo";
 import "./repo.css";
 
@@ -53,7 +54,7 @@ function PublicBar() {
       </a>
       <span className="brand">
         <span className="brand-mark" aria-hidden>
-          U
+          <Icon name="brand" size={22} />
         </span>
         <span className="brand-name">Unbottle</span>
       </span>

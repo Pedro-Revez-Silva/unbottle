@@ -7,6 +7,7 @@ import type { ContentProblem } from "../lib/revisionBinding";
 import { ago, disambiguatePaths, short, useKey, useMediaQuery, useStoredFlag, useTitle } from "../lib/util";
 import { markdown } from "../lib/markdown";
 import { AppBar } from "../components/AppBar";
+import { Icon } from "../components/Icons";
 import { RecoveryPage } from "../components/NotFound";
 import { CommentView, Composer, DiffView, type DiffViewHandle, type Focus } from "../components/DiffView";
 import { earlierNote, whereabouts, type Whereabouts } from "../lib/placement";
@@ -320,6 +321,8 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
       ))}
     </span>
   );
+  const prState = p.draft && p.state === "open" ? "draft" : p.state;
+  const reviewedHead = p.lastReviewed === p.headSha;
   const sinceRev = since ? p.revisions?.find((r) => r.headSha === since) : undefined;
   const canSinceLast = p.lastReviewed && p.lastReviewed !== p.headSha && !since;
 
@@ -367,8 +370,9 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const currentCode = () => diffRef.current?.codeOnScreen();
 
   const outlineToggle = (
-    <button ref={outlineButton} className="ghost small outline-toggle" aria-expanded={outlineOpen} onClick={() => toggleOutline(!outlineOpen)}>
-      ☰ Walkthrough <span className="muted">{viewedCount}/{allHunks.length}</span>
+    <button ref={outlineButton} className="ghost small outline-toggle" aria-label={`☰ Walkthrough ${viewedCount}/${allHunks.length}`} aria-expanded={outlineOpen} onClick={() => toggleOutline(!outlineOpen)}>
+      <Icon name="panel-left" size={15} />
+      Walkthrough <span className="muted">{viewedCount}/{allHunks.length}</span>
     </button>
   );
   const sideToggle = (
@@ -379,7 +383,8 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
       onClick={() => toggleSide(!sideOpen)}
       title={`${sideOpen ? "Hide" : "Show"} media, details and conversation (s)`}
     >
-      {sideOpen ? "Hide panel" : `Panel${mediaItems?.length ? ` · ${mediaItems.length} media` : ""}`}
+      <Icon name="panel-right" size={15} />
+      <span className="side-toggle-text">{sideOpen ? "Hide panel" : `Panel${mediaItems?.length ? ` · ${mediaItems.length} media` : ""}`}</span>
     </button>
   );
 
@@ -451,7 +456,10 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                 </li>
               </ol>
             </nav>
-            <span className={`state state-${p.draft && p.state === "open" ? "draft" : p.state}`}>{p.draft && p.state === "open" ? "draft" : p.state}</span>
+            <span className={`state state-${prState}`}>
+              <Icon name={prState === "merged" ? "git-merge" : prState === "draft" ? "git-pull-request-draft" : prState === "closed" ? "git-pull-request-closed" : "git-pull-request"} size={13} />
+              {prState}
+            </span>
             <h1 title={p.title}>{p.title}</h1>
             {labels}
           </div>
@@ -460,8 +468,8 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
         <button className="link small details-toggle" aria-expanded={details} onClick={() => setDetails(!details)} title="Full title, branches, compare and refresh">
           {details ? "Fewer details" : "Details"}
         </button>
-        <button className="ghost small help-toggle" onClick={() => setHelp(true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
-          ?
+        <button className="ghost small icon help-toggle" onClick={() => setHelp(true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
+          <Icon name="keyboard" />
         </button>
       </AppBar>
       <div className={`pr-header ${details ? "details-open" : ""}`}>
@@ -469,17 +477,19 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           <p aria-hidden>{p.title}</p>
           {labels}
         </div>
+        <ReviewBar pr={p} me={myId} comments={comments.data ?? []} canMerge={canWrite} content={{ revision: revisionOnScreen, head: shownHead, problem: contentProblem, wantLines: setLinesWanted }} />
         <div className="pr-meta">
           <span className="pr-who">
             <strong>@{p.author}</strong> wants to merge {p.change ? <ReviewedHead pr={p} change={p.change} /> : <code>{p.headRef.replace(/^refs\/pull\/(\d+)\/head$/, "PR #$1")}</code>} into <code>{p.baseRef}</code> in{" "}
             <strong>{p.repo}</strong>
           </span>
-          <span className="muted">
-            · head {short(p.headSha)} · updated {ago(p.updatedAt)}
+          <span className="muted" title={`Updated ${ago(p.updatedAt)}`}>
+            <span className="pr-head-extra">· </span>head {short(p.headSha)}<span className="pr-head-extra"> · updated {ago(p.updatedAt)}</span>
           </span>
           {p.githubUrl ? (
-            <a href={p.githubUrl} target="_blank" rel="noreferrer">
-              GitHub #{p.githubNumber} ↗
+            <a className="pr-github" href={p.githubUrl} target="_blank" rel="noreferrer">
+              GitHub #{p.githubNumber}
+              <Icon name="arrow-up-right" size={13} />
             </a>
           ) : (
             p.githubLinked &&
@@ -503,27 +513,30 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                 Changes since your review
               </button>
             )}
-            <select
-              value={since ?? ""}
-              aria-label="Compare against an earlier push"
-              onChange={(e) => navigate({ to: "/prs/$id", params: { id: String(id) }, search: e.target.value ? { since: e.target.value } : {} })}
-              title="Compare against an earlier push"
-            >
-              <option value="">All changes</option>
-              {(p.revisions ?? [])
-                .filter((r) => r.headSha !== p.headSha)
-                .reverse()
-                .map((r) => (
-                  <option key={r.headSha} value={r.headSha}>
-                    Since {short(r.headSha)} ({ago(r.seenAt)}){r.headSha === p.lastReviewed ? " · your last review" : ""}
-                  </option>
-                ))}
-            </select>
-            <button onClick={() => refresh.mutate()} disabled={refresh.isPending} title="Fetch the latest pushes">
-              {refresh.isPending ? "Fetching…" : "Refresh"}
+            <span className="select">
+              <select
+                value={since ?? ""}
+                aria-label="Compare against an earlier push"
+                onChange={(e) => navigate({ to: "/prs/$id", params: { id: String(id) }, search: e.target.value ? { since: e.target.value } : {} })}
+                title="Compare against an earlier push"
+              >
+                <option value="">All changes</option>
+                {(p.revisions ?? [])
+                  .filter((r) => r.headSha !== p.headSha)
+                  .reverse()
+                  .map((r) => (
+                    <option key={r.headSha} value={r.headSha}>
+                      Since {short(r.headSha)} ({ago(r.seenAt)}){r.headSha === p.lastReviewed ? " · your last review" : ""}
+                    </option>
+                  ))}
+              </select>
+            </span>
+            <button className="ghost small icon" onClick={() => refresh.mutate()} disabled={refresh.isPending} aria-label={refresh.isPending ? "Fetching…" : "Refresh"} title="Fetch the latest pushes">
+              <Icon name="refresh-cw" className={refresh.isPending ? "spinning" : undefined} />
             </button>
-            <button onClick={() => reviewed.mutate()} disabled={p.lastReviewed === p.headSha || reviewed.isPending} title="Remember this head as reviewed, for “changes since your review”">
-              {p.lastReviewed === p.headSha ? "Reviewed ✓" : reviewed.isPending ? "Saving…" : "Mark reviewed"}
+            <button className="ghost small" onClick={() => reviewed.mutate()} disabled={reviewedHead || reviewed.isPending} title="Remember this head as reviewed, for “changes since your review”">
+              <Icon name={reviewedHead ? "bookmark-check" : "bookmark"} size={14} />
+              {reviewedHead ? "Reviewed" : reviewed.isPending ? "Saving…" : "Mark reviewed"}
             </button>
           </span>
           {(refresh.error || reviewed.error) && (
@@ -533,7 +546,6 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           )}
         </div>
         <GitHubNotice refreshOn={p.id} />
-        <ReviewBar pr={p} me={myId} comments={comments.data ?? []} canMerge={canWrite} content={{ revision: revisionOnScreen, head: shownHead, problem: contentProblem, wantLines: setLinesWanted }} />
         <StackBar prId={id} headSha={p.headSha} />
         {sinceRev && (
           <div className="since-banner">
@@ -808,7 +820,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
               ))}
             </div>
             <button className="close" onClick={() => toggleSide(false)} title="Close panel (s)" aria-label="Close panel">
-              ×
+              <Icon name="x" />
             </button>
           </div>
           <div role="tabpanel" id="side-panel" aria-labelledby={tab ? `side-tab-${tab}` : undefined} className="side-panel">
@@ -1207,20 +1219,29 @@ function PRSkeleton() {
   return (
     <div className="pr-page" aria-busy="true" aria-label="Loading pull request">
       <AppBar compact />
-      <div className="pr-header pr-skeleton">
-        <span className="skeleton" style={{ width: "40%", height: 20 }} />
-        <span className="skeleton" style={{ width: "60%" }} />
+      <div className="pr-header pr-skeleton-head">
+        <span className="skeleton" />
       </div>
       <div className="pr-body side-closed">
-        <div className="outline pr-skeleton">
-          {[70, 55, 80, 45].map((w) => (
-            <span key={w} className="skeleton" style={{ width: `${w}%` }} />
-          ))}
+        <div className="outline">
+          <div className="outline-head">
+            <span className="skeleton" />
+          </div>
+          <div className="pr-skeleton">
+            {[70, 55, 80, 45].map((w) => (
+              <span key={w} className="skeleton" style={{ width: `${w}%` }} />
+            ))}
+          </div>
         </div>
-        <div className="pr-skeleton">
-          {[90, 75, 85, 60, 80, 70, 95, 50].map((w, i) => (
-            <span key={i} className="skeleton" style={{ width: `${w}%` }} />
-          ))}
+        <div className="pr-skeleton-diff">
+          <div className="diff-toolbar">
+            <span className="skeleton" />
+          </div>
+          <div className="pr-skeleton">
+            {[90, 75, 85, 60, 80, 70, 95, 50].map((w, i) => (
+              <span key={i} className="skeleton" style={{ width: `${w}%` }} />
+            ))}
+          </div>
         </div>
       </div>
     </div>
@@ -1281,30 +1302,32 @@ function ShortcutsDialog({ onClose }: { onClose: () => void }) {
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title" tabIndex={-1} ref={ref} onKeyDown={trapTab}>
         <h2 id="shortcuts-title">
           Keyboard shortcuts <span className="spacer" />
-          <button className="ghost small" onClick={onClose} aria-label="Close">
-            ×
+          <button className="ghost small icon" onClick={onClose} aria-label="Close">
+            <Icon name="x" />
           </button>
         </h2>
-        {SHORTCUTS.map(([group, keys]) => (
-          <section key={group}>
-            <h3 className="shortcut-group">{group}</h3>
-            <dl className="shortcut-list">
-              {keys.map(([k, what]) => (
-                <div key={k} style={{ display: "contents" }}>
-                  <dt>
-                    {k.split(" / ").map((part, i) => (
-                      <span key={part}>
-                        {i > 0 && " / "}
-                        <kbd>{part}</kbd>
-                      </span>
-                    ))}
-                  </dt>
-                  <dd>{what}</dd>
-                </div>
-              ))}
-            </dl>
-          </section>
-        ))}
+        <div className="shortcut-groups">
+          {SHORTCUTS.map(([group, keys]) => (
+            <section key={group}>
+              <h3 className="shortcut-group">{group}</h3>
+              <dl className="shortcut-list">
+                {keys.map(([k, what]) => (
+                  <div key={k} style={{ display: "contents" }}>
+                    <dt>
+                      {k.split(" / ").map((part, i) => (
+                        <span key={part}>
+                          {i > 0 && " / "}
+                          <kbd>{part}</kbd>
+                        </span>
+                      ))}
+                    </dt>
+                    <dd>{what}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          ))}
+        </div>
       </div>
     </div>
   );

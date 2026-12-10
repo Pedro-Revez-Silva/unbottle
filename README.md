@@ -479,3 +479,7 @@ In the walkthrough panel, each proposal shows as a banner ("@bot proposed a walk
   with faststart. These and performance work are tracked in the [backlog](docs/backlog.md).
 
 Operational backups, fresh-volume restore and access revalidation are documented in [recovery operations](docs/recovery-operations.md). Complete the [live pilot checklist](docs/pilot-checklist.md) before company testing.
+
+## Acknowledgements
+
+Interface icons are from [Lucide](https://lucide.dev) (ISC licence, with portions from Feather under the MIT licence).

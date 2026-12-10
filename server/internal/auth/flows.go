@@ -127,15 +127,15 @@ func cliParams(r *http.Request) (int, string) {
 // pageStyle gives the server-rendered pages (errors, workspace choice, account claim) the
 // app's dark theme, so sign-in doesn't flip to a different-looking site. Inline only: the
 // pages' CSP allows no other sources.
-const pageStyle = `<style>:root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:1rem;box-sizing:border-box;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:#0d1117;color:#e6edf3}` +
-	`.box{width:100%;max-width:28rem;box-sizing:border-box;border:1px solid #30363d;border-radius:12px;padding:1.5rem;background:#161b22}` +
-	`.brand{display:flex;align-items:center;gap:.5rem;margin:0 0 1rem;font-weight:700}.mark{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:6px;background:linear-gradient(135deg,#4c8dff,#a371f7);color:#fff;font-size:13px;font-weight:800}` +
-	`h1{font-size:1.3rem;margin:0 0 .5rem}p{margin:.5rem 0}.muted{color:#8b949e}form{margin:1rem 0}` +
-	`button{font:inherit;display:flex;align-items:center;justify-content:space-between;gap:.75rem;width:100%;box-sizing:border-box;margin:.4rem 0;padding:.6rem .9rem;border-radius:6px;border:1px solid #2ea043;background:#238636;color:#fff;cursor:pointer;text-align:left}button:hover{background:#2ea043}` +
-	`button.choice{border-color:#30363d;background:#1f2630;color:#e6edf3}button.choice:hover{border-color:#4c8dff;background:#21262d}.slug{color:#8b949e;font-size:.85em}` +
-	`a{color:#4c8dff}:focus-visible{outline:2px solid #4c8dff;outline-offset:2px}</style>`
+const pageStyle = `<style>:root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:1rem;box-sizing:border-box;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:#0c0d10;color:#ecedef}` +
+	`.box{width:100%;max-width:28rem;box-sizing:border-box;border:1px solid #24272e;border-radius:12px;padding:1.5rem;background:#181b21}` +
+	`.brand{display:flex;align-items:center;gap:.5rem;margin:0 0 1rem;font-weight:700}.mark{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:6px;background:#ecedef;color:#0c0d10}` +
+	`h1{font-size:1.3rem;margin:0 0 .5rem}p{margin:.5rem 0}.muted{color:#8a8f99}form{margin:1rem 0}` +
+	`button{font:inherit;display:flex;align-items:center;justify-content:space-between;gap:.75rem;width:100%;box-sizing:border-box;margin:.4rem 0;padding:.6rem .9rem;border-radius:6px;border:1px solid transparent;background:#ecedef;color:#0c0d10;font-weight:600;cursor:pointer;text-align:left}button:hover{background:#fff}` +
+	`button.choice{border-color:#24272e;background:#121419;color:#ecedef;font-weight:400}button.choice:hover{border-color:#7ea6ff;background:#20242c}.slug{color:#8a8f99;font-size:.85em}` +
+	`a{color:#7ea6ff}:focus-visible{outline:2px solid #7ea6ff;outline-offset:2px}</style>`
 
-const pageBrand = `<div class="brand"><span class="mark" aria-hidden="true">U</span>Unbottle</div>`
+const pageBrand = `<div class="brand"><span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M5.5 5h3.8v8.2a2.7 2.7 0 0 0 5.4 0V8h3.8v5.2a6.5 6.5 0 0 1-13 0z"/></svg></span>Unbottle</div>`
 
 // page renders a small self-contained result page (errors, organization choice).
 var pageTmpl = template.Must(template.New("p").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Title}} · Unbottle</title>{{if .Continue}}<meta http-equiv="refresh" content="0;url={{.Continue}}">{{end}}

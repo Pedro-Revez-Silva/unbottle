@@ -19,7 +19,7 @@ func TestSignInPagesUseAppThemeAndEscape(t *testing.T) {
 		t.Fatalf("CSP changed: %q", csp)
 	}
 	for _, want := range []string{
-		"background:#0d1117", `class="brand"`,
+		"background:#0c0d10", `class="brand"`,
 		`<button class="choice" name="tenant" value="acme"><span>Acme &lt;Corp&gt;</span><span class="slug">acme</span></button>`,
 		`<button class="choice" name="tenant" value="beta"><span>beta</span></button>`,
 		`name="flow" value="flow-1"`,
@@ -36,7 +36,7 @@ func TestSignInPagesUseAppThemeAndEscape(t *testing.T) {
 	if err := claimTmpl.Execute(&claim, map[string]any{"Login": "octo<cat>", "Items": 3, "Flow": "flow-2"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"background:#0d1117", "@octo&lt;cat&gt;", `action="/auth/github/claim"`, `value="flow-2"`, "Use my existing account"} {
+	for _, want := range []string{"background:#0c0d10", "@octo&lt;cat&gt;", `action="/auth/github/claim"`, `value="flow-2"`, "Use my existing account"} {
 		if !strings.Contains(claim.String(), want) {
 			t.Fatalf("claim page lacks %q:\n%s", want, claim.String())
 		}

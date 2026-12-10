@@ -11,6 +11,9 @@ import { PageNotFound, RecoveryPage } from "./components/NotFound";
 import { createRoot } from "react-dom/client";
 import { useLiveUpdates } from "./lib/util";
 import { HomePage, NewPRPage } from "./routes/HomePage";
+import "@fontsource-variable/inter";
+import "@fontsource-variable/jetbrains-mono";
+import "./tokens.css";
 import "./styles.css";
 
 const queryClient = new QueryClient({

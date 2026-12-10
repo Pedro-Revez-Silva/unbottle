@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AuthMode } from "../lib/api";
 import { announce } from "../lib/identity";
+import { Icon } from "./Icons";
 import overviewImg from "../assets/showcase/showcase-overview.png";
 import walkthroughImg from "../assets/showcase/showcase-walkthrough.png";
 import videoImg from "../assets/showcase/showcase-video.png";
@@ -81,7 +82,9 @@ export function LandingPage({ mode, reason }: { mode?: AuthMode; reason?: string
     <div className="landing">
       <header className="landing-header">
         <div className="landing-brand">
-          <span className="brand-mark" aria-hidden="true">U</span>
+          <span className="brand-mark" aria-hidden="true">
+            <Icon name="brand" size={22} />
+          </span>
           <span className="landing-name">Unbottle</span>
           <span className="tag">Open source · MIT</span>
         </div>

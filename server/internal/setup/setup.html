@@ -6,33 +6,32 @@
 <meta name="robots" content="noindex">
 <title>Unbottle setup</title>
 <style>
-  /* The app's dark theme (web/src/styles.css tokens). Inline only: the CSP allows nothing else. */
   :root { color-scheme: dark; }
-  body { font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 2.5rem 1rem; background: #0d1117; color: #e6edf3; }
-  main { max-width: 52rem; margin: 0 auto; padding: 1.5rem 1.75rem; border: 1px solid #30363d; border-radius: 12px; background: #161b22; box-sizing: border-box; }
+  body { font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 2.5rem 1rem; background: #0c0d10; color: #ecedef; }
+  main { max-width: 52rem; margin: 0 auto; padding: 1.5rem 1.75rem; border: 1px solid #24272e; border-radius: 12px; background: #181b21; box-sizing: border-box; }
   .brand { display: flex; align-items: center; gap: .5rem; margin-bottom: 1rem; font-weight: 700; }
-  .mark { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: linear-gradient(135deg, #4c8dff, #a371f7); color: #fff; font-size: 13px; font-weight: 800; }
+  .mark { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: #ecedef; color: #0c0d10; }
   h1 { font-size: 1.5rem; margin: 0 0 .75rem; } h2 { font-size: 1.1rem; margin-top: 2rem; }
   label { display: block; margin: 1rem 0 .25rem; font-weight: 600; }
-  input[type=text] { width: 100%; padding: .45rem .6rem; font: inherit; box-sizing: border-box; color: #e6edf3; background: #1f2630; border: 1px solid #30363d; border-radius: 6px; }
-  input[type=text]:focus-visible { outline: none; border-color: #4c8dff; box-shadow: 0 0 0 1px #4c8dff; }
-  button { margin-top: 1.25rem; padding: .5rem 1.1rem; font: inherit; font-weight: 600; cursor: pointer; color: #fff; background: #238636; border: 1px solid #2ea043; border-radius: 6px; }
-  button:hover { background: #2ea043; }
-  :focus-visible { outline: 2px solid #4c8dff; outline-offset: 2px; }
-  pre, textarea { color: #e6edf3; background: #0d1117; border: 1px solid #30363d; border-radius: 6px; padding: .75rem; overflow-x: auto; font: 13px/1.4 ui-monospace, monospace; }
+  input[type=text] { width: 100%; padding: .45rem .6rem; font: inherit; box-sizing: border-box; color: #ecedef; background: #0c0d10; border: 1px solid #24272e; border-radius: 6px; }
+  input[type=text]:focus-visible { outline: none; border-color: #7ea6ff; box-shadow: 0 0 0 1px #7ea6ff; }
+  button { margin-top: 1.25rem; padding: .5rem 1.1rem; font: inherit; font-weight: 600; cursor: pointer; color: #0c0d10; background: #ecedef; border: 1px solid transparent; border-radius: 6px; }
+  button:hover { background: #fff; }
+  :focus-visible { outline: 2px solid #7ea6ff; outline-offset: 2px; }
+  pre, textarea { color: #ecedef; background: #121419; border: 1px solid #24272e; border-radius: 6px; padding: .75rem; overflow-x: auto; font: 13px/1.4 ui-monospace, monospace; }
   textarea { width: 100%; box-sizing: border-box; height: 14rem; resize: vertical; }
-  .hint { color: #8b949e; font-size: .9rem; }
-  .error { color: #ffdcd7; background: rgba(248, 81, 73, .12); border: 1px solid #f85149; padding: .75rem; border-radius: 6px; }
-  .warn { color: #f2cc60; background: rgba(210, 153, 34, .12); border: 1px solid #d29922; padding: .75rem; border-radius: 6px; }
-  code { font: 13px ui-monospace, monospace; background: #1f2630; padding: 1px 5px; border-radius: 4px; }
+  .hint { color: #8a8f99; font-size: .9rem; }
+  .error { color: #f0747c; background: rgba(240, 116, 124, .11); border: 1px solid rgba(240, 116, 124, .45); padding: .75rem; border-radius: 6px; }
+  .warn { color: #e3b65a; background: rgba(227, 182, 90, .11); border: 1px solid rgba(227, 182, 90, .45); padding: .75rem; border-radius: 6px; }
+  code { font: 13px ui-monospace, monospace; background: #121419; padding: 1px 5px; border-radius: 4px; }
   pre code { background: none; padding: 0; }
-  a { color: #4c8dff; }
+  a { color: #7ea6ff; }
   ol { padding-left: 1.25rem; } li { margin: .35rem 0; }
 </style>
 </head>
 <body>
 <main>
-<div class="brand"><span class="mark" aria-hidden="true">U</span>Unbottle</div>
+<div class="brand"><span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M5.5 5h3.8v8.2a2.7 2.7 0 0 0 5.4 0V8h3.8v5.2a6.5 6.5 0 0 1-13 0z"/></svg></span>Unbottle</div>
 <h1>Set up GitHub sign-in</h1>
 {{if eq .Step "forbidden"}}
   <p class="error" role="alert">Setup is only available from the server itself, or with the setup token: open <code>/setup?token=…</code> using the value of <code>UNBOTTLE_SETUP_TOKEN</code>.</p>

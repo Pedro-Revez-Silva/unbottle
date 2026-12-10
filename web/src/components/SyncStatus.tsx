@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { api, owns, type PR, type SyncJob, type SyncState } from "../lib/api";
 import { ago, useFocusDialog, useKeepOnScreen } from "../lib/util";
+import { Icon, type IconName } from "./Icons";
 
 // Unbottle saves review work first and copies it to GitHub in the background. These views
 // say where a change is on that path, without implying it failed or was lost.
@@ -112,9 +113,11 @@ export function PRSyncIndicator({ pr, me }: { pr: PR; me: number }) {
   const pending = s.queued + s.syncing;
   let label: string;
   let cls = "sync-indicator";
+  let icon: IconName = "cloud-upload";
   if (s.blocked > 0) {
     label = `Saved in Unbottle · ${plural(s.blocked, "change")} not copied to GitHub`;
     cls += " sync-blocked";
+    icon = "cloud-alert";
   } else if (pr.githubNumber === 0 && !s.publish) {
     label = `Saved in Unbottle · ${plural(s.held, "review change")} copied when the PR is opened on GitHub`;
   } else if (s.publish && pr.githubNumber === 0) {
@@ -126,6 +129,7 @@ export function PRSyncIndicator({ pr, me }: { pr: PR; me: number }) {
   } else {
     label = "All changes copied to GitHub";
     cls += " sync-ok";
+    icon = "cloud-check";
   }
   // Incoming freshness, only for PRs that exist on GitHub.
   let incoming = "";
@@ -139,7 +143,8 @@ export function PRSyncIndicator({ pr, me }: { pr: PR; me: number }) {
   return (
     <span className="sync-wrap" ref={wrap}>
       <button ref={button} className={`link small ${cls}`} aria-expanded={open} aria-controls={open ? "sync-popover" : undefined} onClick={() => setOpen(!open)} title={detail || undefined}>
-        {label}
+        <Icon name={icon} size={15} />
+        <span className="sync-text">{label}</span>
       </button>
       {incoming && (
         <span className="sync-incoming small" role="status" title={s.pullError || undefined}>

@@ -276,7 +276,7 @@ test("without GitHub linking the inbox, panel and new-PR page offer only working
 
     // The workspace chooser uses the app's dark theme.
     await expect(page.getByRole("heading", { name: "Choose a workspace" })).toBeVisible();
-    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(13, 17, 23)");
+    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(12, 13, 16)");
     await expect(page.locator(".brand")).toContainText("Unbottle");
     await shot(page, "09-workspace-chooser");
     await page.getByRole("button", { name: "acme" }).click();
