@@ -518,7 +518,7 @@ div.field-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 
 .status-deleted { color: var(--del); background: var(--del-bg); }
 .status-renamed { color: var(--warn); background: var(--warn-bg); }
 .hunk-row { display: flex; align-items: center; gap: 10px; height: 26px; padding: 0 var(--s-3) 0 6px; background: color-mix(in srgb, var(--surface-1) 55%, var(--bg)); border-top: 1px dashed var(--line); color: var(--muted); font-size: var(--text-xs); white-space: nowrap; overflow: hidden; }
-.hunk-row code { background: none; padding: 0; color: var(--faint); font-size: 11px; }
+.hunk-row code { background: none; padding: 0; color: var(--muted); font-size: 11px; }
 .hunk-row .hunk-ctx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 400 11.5px/1.4 var(--mono); }
 .hunk-row.viewed { color: var(--faint); }
 .hunk-row .hunk-expand { width: 20px; height: 20px; padding: 0; color: var(--muted); border-radius: var(--r-xs); }

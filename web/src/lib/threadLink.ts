@@ -45,7 +45,11 @@ export function useThreadLinked(id: number | readonly number[] | undefined): Lin
   return useSyncExternalStore(store && ids.length ? store.subscribe : never, () => (store ? linkedTo(store.get(), ids) : undefined));
 }
 
-export function useActiveThread() {
+export function activeFromDiff(state: State, id: number): boolean {
+  return state.active === id && state.from === "diff";
+}
+
+export function useActiveFromDiff(id: number): boolean {
   const store = useThreadLink();
-  return useSyncExternalStore(store?.subscribe ?? never, () => store?.get().active ?? null);
+  return useSyncExternalStore(store?.subscribe ?? never, () => (store ? activeFromDiff(store.get(), id) : false));
 }

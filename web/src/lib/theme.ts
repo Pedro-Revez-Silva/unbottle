@@ -13,8 +13,10 @@ function stored(): Theme {
 }
 
 function show(theme: Theme) {
-  if (theme === "light") document.documentElement.dataset.theme = "light";
-  else delete document.documentElement.dataset.theme;
+  if (typeof document !== "undefined") {
+    if (theme === "light") document.documentElement.dataset.theme = "light";
+    else delete document.documentElement.dataset.theme;
+  }
   if (theme === current) return;
   current = theme;
   for (const notify of listeners) notify();

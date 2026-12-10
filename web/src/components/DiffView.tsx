@@ -634,13 +634,20 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     revealComposer.current = true;
     setComposer(l.k === "-" ? { hunkId, line: l.o!, side: "LEFT" } : { hunkId, line: l.n!, side: "RIGHT" });
   });
+  const dialogOpen = () => Boolean(document.querySelector('[role="dialog"], dialog[open]') || parentRef.current?.closest("[inert]"));
   useEffect(() => {
     const hunkId = pendingComment.current;
-    if (hunkId && p.lines.has(hunkId)) commentOnHunk(hunkId);
+    if (!hunkId || !p.lines.has(hunkId)) return;
+    if (dialogOpen()) {
+      pendingComment.current = null;
+      return;
+    }
+    commentOnHunk(hunkId);
   }, [p.lines, commentOnHunk]);
   useLayoutEffect(() => {
     if (!composer || !revealComposer.current) return;
     revealComposer.current = false;
+    if (dialogOpen()) return;
     const i = rows.findIndex((r) => r.t === "composer");
     const at = v.measurementsCache[i];
     const el = parentRef.current;
@@ -718,11 +725,40 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       }
     },
     commentCurrent: () => {
-      if (!p.canComment || p.readOnly) return;
-      const i = currentHunkIndex();
-      const first = i < 0 ? rows.findIndex((r) => r.t === "hunk") : i;
-      const r = rows[first];
-      if (r?.t !== "hunk" || (i < 0 && v.measurementsCache[first].start > liveOffset() + viewHeight)) setAnnouncement("No hunk on screen to comment on");
+      if (!p.canComment || p.readOnly || dialogOpen()) return;
+      const lead = liveLeadHeight();
+      const off = liveOffset();
+      let found = -1;
+      if (lead > 0 && off + 80 < lead) {
+        const first = rows.findIndex((r) => r.t === "hunk");
+        if (first >= 0 && v.measurementsCache[first] && v.measurementsCache[first].start <= off + viewHeight) found = first;
+      } else {
+        const at = indexAt(off + 80);
+        for (let i = at; i >= 0; i--) {
+          const row = rows[i];
+          if (!row) continue;
+          if (row.t === "hunk") {
+            found = i;
+            break;
+          }
+          if (row.t === "file" || row.t === "section" || row.t === "binary") break;
+        }
+        if (found < 0 && rows[at]?.t === "file") {
+          for (let i = at + 1; i < rows.length; i++) {
+            const row = rows[i];
+            if (!row) continue;
+            const box = v.measurementsCache[i];
+            if (box && box.start > off + viewHeight) break;
+            if (row.t === "hunk") {
+              found = i;
+              break;
+            }
+            if (row.t === "file" || row.t === "section" || row.t === "binary") break;
+          }
+        }
+      }
+      const r = rows[found];
+      if (r?.t !== "hunk") setAnnouncement("No hunk on screen to comment on");
       else if (r.collapsed) setAnnouncement(`The hunk in ${r.file.path} is marked viewed, so its lines are hidden`);
       else commentOnHunk(r.hunk.id);
     },

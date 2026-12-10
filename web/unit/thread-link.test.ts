@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createThreadLink, linkedTo } from "../src/lib/threadLink";
+import { activeFromDiff, createThreadLink, linkedTo } from "../src/lib/threadLink";
 
 function watched() {
   const store = createThreadLink();
@@ -51,6 +51,17 @@ describe("createThreadLink", () => {
     stop();
     store.hover(4);
     expect(calls()).toBe(1);
+  });
+});
+
+describe("activeFromDiff", () => {
+  test("flips from false to true when the same thread is re-activated from the diff", () => {
+    const store = createThreadLink();
+    store.activate(7, "panel");
+    expect(activeFromDiff(store.get(), 7)).toBe(false);
+    store.activate(7, "diff");
+    expect(activeFromDiff(store.get(), 7)).toBe(true);
+    expect(activeFromDiff(store.get(), 8)).toBe(false);
   });
 });
 

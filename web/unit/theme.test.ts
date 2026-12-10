@@ -78,3 +78,12 @@ test("a theme chosen while storage is blocked still applies", () => {
   applyStoredTheme();
   expect(getTheme()).toBe("dark");
 });
+
+test("applying or setting the theme without a document does not throw", () => {
+  install({ document: undefined });
+  expect(() => applyStoredTheme()).not.toThrow();
+  expect(() => setTheme("light")).not.toThrow();
+  expect(getTheme()).toBe("light");
+  expect(() => setTheme("dark")).not.toThrow();
+  expect(getTheme()).toBe("dark");
+});
