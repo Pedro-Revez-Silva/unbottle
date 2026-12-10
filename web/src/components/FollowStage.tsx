@@ -52,9 +52,11 @@ export function FollowStage({ media, at, diffKey, sections, inert, onFocus, onEx
 
   useEffect(() => {
     if (!diffKey || !lastFocus.current || lastSentKey.current === diffKey) return;
-    lastSentKey.current = diffKey;
-    const target = lastFocus.current;
-    const frame = requestAnimationFrame(() => send(target));
+    const frame = requestAnimationFrame(() => {
+      if (!lastFocus.current || lastSentKey.current === diffKey) return;
+      lastSentKey.current = diffKey;
+      send(lastFocus.current);
+    });
     return () => cancelAnimationFrame(frame);
   }, [diffKey, send]);
 

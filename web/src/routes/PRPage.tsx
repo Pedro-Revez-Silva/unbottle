@@ -129,7 +129,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const mainRef = useRef<HTMLElement>(null);
   const drawerOpen = outlineOpen || (narrow && sideOpen);
   useEffect(() => {
-    if (narrow && sideOpen && sideRef.current && !sideRef.current.contains(document.activeElement)) {
+    if (narrow && sideOpen && sideRef.current && !sideRef.current.contains(document.activeElement) && !document.querySelector('[role="dialog"], dialog[open]')) {
       sideRef.current.querySelector<HTMLElement>('[role="tab"][tabindex="0"]')?.focus();
     }
   }, [narrow, sideOpen]);
@@ -650,8 +650,15 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           aria-hidden
           tabIndex={-1}
           onClick={() => {
-            if (outlineOpen) toggleOutline(false);
-            if (narrow && sideOpen) toggleSide(false);
+            if (outlineOpen) {
+              if (narrow && sideOpen) {
+                sideOpener.current = null;
+                setSideOpen(false);
+              }
+              toggleOutline(false);
+            } else if (narrow && sideOpen) {
+              toggleSide(false);
+            }
           }}
         />
         <nav className="outline" id="walkthrough-rail" aria-label="Walkthrough" ref={outlineRef}>
