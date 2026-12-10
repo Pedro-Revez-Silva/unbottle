@@ -19,7 +19,7 @@ export type Row =
   | { t: "lines"; key: string; file: FileDiff; hunk: Hunk; from: number; to: number; pairs?: readonly SplitPair[]; sectionKey: string }
   | { t: "ctx"; key: string; file: FileDiff; hunk: Hunk; start: number; texts: string[]; from: number; to: number; sectionKey: string }
   | { t: "thread"; key: string; file: FileDiff; hunk: Hunk; comments: Comment[]; side: Side; sectionKey: string }
-  | { t: "annotation"; key: string; file: FileDiff; hunk: Hunk; anns: Annotation[]; sectionKey: string }
+  | { t: "annotation"; key: string; file: FileDiff; hunk: Hunk; anns: Annotation[]; side: Side; sectionKey: string }
   | { t: "composer"; key: string; file: FileDiff; hunk: Hunk; line: number; side: Side; sectionKey: string }
   | { t: "binary"; key: string; file: FileDiff; sectionKey: string }
   | { t: "file-end"; key: string; file: FileDiff; sectionKey: string; collapsed: boolean };
@@ -198,7 +198,7 @@ function extrasByLine(p: RowInput, f: FileDiff, h: Hunk, body: Line[] | undefine
     if (!l) continue;
     const extras: Row[] = [];
     const anns = annotationsAt(p.annotations, f, l);
-    if (anns) extras.push({ t: "annotation", key: `a:${hid}:${li}`, file: f, hunk: h, anns, sectionKey });
+    if (anns) extras.push({ t: "annotation", key: `a:${hid}:${li}`, file: f, hunk: h, anns, side: l.k === "-" ? "LEFT" : "RIGHT", sectionKey });
     for (const side of ["LEFT", "RIGHT"] as const) {
       const n = side === "LEFT" ? (l.k === "+" ? undefined : l.o) : l.n;
       if (!n) continue;

@@ -34,6 +34,7 @@ export function pairHunkLines(lines: readonly Line[]): SplitPair[] {
 }
 
 const paired = new WeakMap<readonly Line[], SplitPair[]>();
+const pairLookup = new WeakMap<readonly SplitPair[], Map<number, number>>();
 
 export function pairsFor(lines: readonly Line[]): SplitPair[] {
   let pairs = paired.get(lines);
@@ -41,4 +42,16 @@ export function pairsFor(lines: readonly Line[]): SplitPair[] {
   return pairs;
 }
 
-export const pairOf = (pairs: readonly SplitPair[], index: number) => pairs.findIndex((p) => p.left?.index === index || p.right?.index === index);
+export function pairOf(pairs: readonly SplitPair[], index: number) {
+  let map = pairLookup.get(pairs);
+  if (!map) {
+    map = new Map<number, number>();
+    for (let i = 0; i < pairs.length; i++) {
+      const p = pairs[i];
+      if (p.left) map.set(p.left.index, i);
+      if (p.right) map.set(p.right.index, i);
+    }
+    pairLookup.set(pairs, map);
+  }
+  return map.get(index) ?? -1;
+}

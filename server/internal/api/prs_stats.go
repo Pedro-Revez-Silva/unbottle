@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 )
@@ -10,6 +11,7 @@ const (
 	prStatsTimeout        = 2 * time.Second
 	prStatsBackfillLimit  = 20
 	prStatsBackfillBudget = 5 * time.Second
+	prStatsRetryCooldown  = 2 * time.Minute
 )
 
 type storedPRStats struct {
@@ -58,21 +60,43 @@ func (s *Server) saveFullDiffStats(ctx context.Context, p PR, from, to string, f
 	s.savePRStats(ctx, p.ID, p.MergeBase, p.HeadSHA, files, adds, dels)
 }
 
-func (s *Server) computePRStats(ctx context.Context, p *PR, repo Repo) {
+func statsCooldownKey(prID int64, mergeBase, headSHA string) string {
+	return fmt.Sprintf("%d:%s:%s", prID, mergeBase, headSHA)
+}
+
+func (s *Server) statsCoolingDown(p PR) bool {
+	key := statsCooldownKey(p.ID, p.MergeBase, p.HeadSHA)
+	v, ok := s.statsCooldown.Load(key)
+	if !ok {
+		return false
+	}
+	if until, ok := v.(time.Time); ok && time.Now().Before(until) {
+		return true
+	}
+	s.statsCooldown.Delete(key)
+	return false
+}
+
+func (s *Server) computePRStats(ctx context.Context, p *PR, repo Repo) bool {
+	key := statsCooldownKey(p.ID, p.MergeBase, p.HeadSHA)
 	ctx, cancel := context.WithTimeout(ctx, prStatsTimeout)
 	defer cancel()
 	m, err := s.mirror(repo)
 	if err != nil {
+		s.statsCooldown.Store(key, time.Now().Add(prStatsRetryCooldown))
 		slog.WarnContext(ctx, "counting PR diff stats", "pr", p.ID, "err", err)
-		return
+		return false
 	}
 	files, adds, dels, err := m.DiffNumstat(ctx, p.MergeBase, p.HeadSHA)
 	if err != nil {
+		s.statsCooldown.Store(key, time.Now().Add(prStatsRetryCooldown))
 		slog.WarnContext(ctx, "counting PR diff stats", "pr", p.ID, "err", err)
-		return
+		return false
 	}
+	s.statsCooldown.Delete(key)
 	p.stored = storedPRStats{files, adds, dels, p.HeadSHA}
 	s.savePRStats(ctx, p.ID, p.MergeBase, p.HeadSHA, files, adds, dels)
+	return true
 }
 
 func (s *Server) ensurePRStats(ctx context.Context, id int64) {
@@ -83,6 +107,26 @@ func (s *Server) ensurePRStats(ctx context.Context, id int64) {
 	s.computePRStats(ctx, &p, repo)
 }
 
+func (s *Server) ensurePRStatsBatch(ctx context.Context, ids []int64) {
+	if len(ids) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, prStatsBackfillBudget)
+	defer cancel()
+	tried := 0
+	for _, id := range ids {
+		if ctx.Err() != nil || tried >= prStatsBackfillLimit {
+			return
+		}
+		p, repo, err := s.loadPR(ctx, id)
+		if err != nil || !p.statsMissing() || s.statsCoolingDown(p) {
+			continue
+		}
+		tried++
+		s.computePRStats(ctx, &p, repo)
+	}
+}
+
 func (s *Server) backfillPRStats(ctx context.Context, missing []statsBackfill) {
 	if len(missing) == 0 {
 		return
@@ -90,14 +134,20 @@ func (s *Server) backfillPRStats(ctx context.Context, missing []statsBackfill) {
 	ctx, cancel := context.WithTimeout(ctx, prStatsBackfillBudget)
 	defer cancel()
 	repos := map[int64]Repo{}
-	for _, b := range missing[:min(len(missing), prStatsBackfillLimit)] {
-		if ctx.Err() != nil {
+	tried := 0
+	for _, b := range missing {
+		if ctx.Err() != nil || tried >= prStatsBackfillLimit {
 			return
 		}
+		if s.statsCoolingDown(b.pr) {
+			continue
+		}
+		tried++
 		repo, found := repos[b.repoID]
 		if !found {
 			var err error
 			if repo, err = s.loadRepo(ctx, "id=?", b.repoID); err != nil {
+				s.statsCooldown.Store(statsCooldownKey(b.pr.ID, b.pr.MergeBase, b.pr.HeadSHA), time.Now().Add(prStatsRetryCooldown))
 				slog.WarnContext(ctx, "loading a repository for PR diff stats", "repo", b.repoID, "err", err)
 				continue
 			}

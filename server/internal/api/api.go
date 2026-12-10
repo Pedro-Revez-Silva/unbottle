@@ -72,7 +72,8 @@ type Server struct {
 	syncWG        sync.WaitGroup
 	degradedMu    sync.Mutex
 	degraded      map[int64]degradedAccess
-	viewedPulls   sync.Map // "pr:user" -> time.Time of the last pull of GitHub's viewed files
+	viewedPulls   sync.Map
+	statsCooldown sync.Map
 	repoChecked   sync.Map // repo ID -> time.Time its GitHub identity was last confirmed
 	reach         reachCache
 	verifiedSnaps sync.Map

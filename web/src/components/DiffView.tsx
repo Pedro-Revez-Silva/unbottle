@@ -458,7 +458,14 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     let delta = offset - top.start;
     if (isSpan(row) && (row.to - row.from > 1 || (row.t === "lines" && row.pairs))) {
       const down = Math.min(row.to - row.from - 1, Math.max(0, Math.floor(delta / lineH)));
-      const li = lineIndexAt(row, down);
+      const prev = anchor.current;
+      const prevLine = prev ? spanLineKey.exec(prev.keys[0]) : null;
+      const keepPrev =
+        !!prevLine &&
+        prevLine[1] === (row.t === "ctx" ? "c" : "l") &&
+        prevLine[2] === row.hunk.id &&
+        lineOffset(row, Number(prevLine[3])) === down;
+      const li = keepPrev ? Number(prevLine[3]) : lineIndexAt(row, down);
       key = spanKey(row.t === "ctx" ? "c" : "l", row.hunk.id, li, li + 1);
       if (row.to - row.from > 1) delta -= down * lineH;
     }
@@ -820,16 +827,16 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     v.scrollToOffset(v.getOffsetForAlignment(placed.start + at.line * lineH - dockH, "start"));
   });
 
-  const focusedControl = useRef<{ el: Element; line: string; control: string } | null>(null);
+  const focusedControl = useRef<{ el: Element; lineId: string; control: string } | null>(null);
   const active = typeof document === "undefined" ? null : document.activeElement;
-  const activeLine = active instanceof HTMLButtonElement && parentRef.current?.contains(active) ? active.closest<HTMLElement>("[data-line]")?.dataset.line : undefined;
-  focusedControl.current = active && activeLine ? { el: active, line: activeLine, control: active.className } : null;
+  const activeLineId = active instanceof HTMLButtonElement && parentRef.current?.contains(active) ? active.closest<HTMLElement>("[data-line-id]")?.dataset.lineId : undefined;
+  focusedControl.current = active && activeLineId ? { el: active, lineId: activeLineId, control: active.className } : null;
   useLayoutEffect(() => {
     const was = focusedControl.current;
     if (!was || was.el.isConnected) return;
     focusedControl.current = null;
     if (document.activeElement && document.activeElement !== document.body) return;
-    const line = [...(parentRef.current?.querySelectorAll<HTMLElement>("[data-line]") ?? [])].find((l) => l.dataset.line === was.line);
+    const line = [...(parentRef.current?.querySelectorAll<HTMLElement>("[data-line-id]") ?? [])].find((l) => l.dataset.lineId === was.lineId);
     [...(line?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.className === was.control)?.focus({ preventScroll: true });
   });
   const reportCodeOnScreen = useEvent(() => p.onCodeOnScreen?.(!!codeOnScreen()));
@@ -1019,7 +1026,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
               {items.map((it) => {
                 const r = rows[it.index];
                 return (
-                  <div key={it.key} data-index={it.index} ref={variable(r) ? v.measureElement : undefined} className={isInCard(r) ? "vrow in-card" : "vrow"} data-t={r.t} data-side={r.t === "thread" || r.t === "composer" ? r.side : undefined} style={{ transform: `translateY(${it.start - listTop}px)` }}>
+                  <div key={it.key} data-index={it.index} ref={variable(r) ? v.measureElement : undefined} className={isInCard(r) ? "vrow in-card" : "vrow"} data-t={r.t} data-side={r.t === "thread" || r.t === "composer" || r.t === "annotation" ? r.side : undefined} style={{ transform: `translateY(${it.start - listTop}px)` }}>
                     {r.t === "section" && <SectionRow r={r} />}
                     {r.t === "evidence" && p.renderSectionEvidence?.(r.sectionKey)}
                     {r.t === "file" && <FileRow r={r} viewed={fileViewed(r)} onToggle={toggleFile} onViewed={onViewed} readOnly={p.readOnly} earlier={earlierCounts.get(r.file.path)} />}
@@ -1391,7 +1398,7 @@ const LineRow = memo(function LineRow({
   const moveLink = mv && num === mv.start;
   const cut = !open && cols > 0 && l.t.length * 4 > cols && textCols(l.t) > cols - (moveLink ? 30 : 0) - (l.noeol ? 2 : 0);
   return (
-    <div className={`line ${cls}${moveCls} ${hl ? "focus" : ""} ${open ? "open" : ""}${mark ? ` has-thread thread-${mark.state}` : ""}${linked || (hl && highlighted.linked) ? " linked" : ""}`} data-line={half ? `${rowKey}:${half}` : rowKey}>
+    <div className={`line ${cls}${moveCls} ${hl ? "focus" : ""} ${open ? "open" : ""}${mark ? ` has-thread thread-${mark.state}` : ""}${linked || (hl && highlighted.linked) ? " linked" : ""}`} data-line={half ? `${rowKey}:${half}` : rowKey} data-line-id={`${hunkId}:${side}:${num}`}>
       {!half && (
         <span className="ln" onClick={() => onComment?.(hunkId, num, side)}>
           {l.o ?? ""}

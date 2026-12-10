@@ -131,6 +131,7 @@ func (s *Server) requestReviewFor(ctx context.Context, c changeCtx, st *changes.
 		return reviewRequestOut{}, 0, err
 	}
 	if res.Created || res.Updated {
+		s.ensurePRStats(ctx, res.PR)
 		s.publishChanges(c.repo)
 		s.Events.Publish(Event{Type: "pr", PR: res.PR})
 	}

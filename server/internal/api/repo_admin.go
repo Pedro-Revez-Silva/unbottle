@@ -223,7 +223,14 @@ func (s *Server) applyRefChanges(ctx context.Context, repo Repo, m *gitx.Mirror,
 		return nil, errReason(409, "read_only_mirror", nil, "%s mirrors %s; change it there", repo.Name, repoLabel(repo))
 	}
 	unlock := s.refLock.lock(repo.ID)
-	defer unlock()
+	locked := true
+	release := func() {
+		if locked {
+			locked = false
+			unlock()
+		}
+	}
+	defer release()
 	out := make([]refOutcome, len(changes))
 	typeOf := func(oid string) string {
 		if q != nil {
@@ -478,8 +485,13 @@ func (s *Server) applyRefChanges(ctx context.Context, repo Repo, m *gitx.Mirror,
 			return out, err
 		}
 	}
+	var refreshIDs []int64
 	if len(applied) > 0 {
-		s.afterRefsChanged(repo, applied)
+		refreshIDs = s.afterRefsChanged(repo, applied)
+	}
+	release()
+	if len(refreshIDs) > 0 {
+		s.ensurePRStatsBatch(auth.System(context.Background(), "PR diff stats after ref update"), refreshIDs)
 	}
 	return out, nil
 }
@@ -523,7 +535,7 @@ func (s *Server) fixHEAD(ctx context.Context, m *gitx.Mirror, applied []gitx.Ref
 }
 
 // afterRefsChanged refreshes open PRs that use a changed branch and tells open pages.
-func (s *Server) afterRefsChanged(repo Repo, applied []gitx.RefUpdate) {
+func (s *Server) afterRefsChanged(repo Repo, applied []gitx.RefUpdate) []int64 {
 	branches := map[string]bool{}
 	for _, a := range applied {
 		if b, ok := strings.CutPrefix(a.Ref, "refs/heads/"); ok {
@@ -531,6 +543,7 @@ func (s *Server) afterRefsChanged(repo Repo, applied []gitx.RefUpdate) {
 		}
 	}
 	ctx := auth.System(context.Background(), "refresh after ref update")
+	var updated []int64
 	rows, err := s.DB.QueryContext(ctx, `SELECT id, base_ref, head_ref FROM prs WHERE repo_id=? AND state='open'`, repo.ID)
 	if err == nil {
 		var ids []int64
@@ -545,13 +558,14 @@ func (s *Server) afterRefsChanged(repo Repo, applied []gitx.RefUpdate) {
 		rows.Close()
 		for _, id := range ids {
 			if changed, err := s.refreshLocked(ctx, id); err == nil && changed {
-				s.ensurePRStats(ctx, id)
+				updated = append(updated, id)
 				s.Events.Publish(Event{Type: "pr", PR: id})
 			}
 		}
 	}
 	s.DB.Exec(`UPDATE repos SET last_fetched=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, repo.ID)
 	s.Events.Publish(Event{Type: "repos", Tenant: repo.TenantID})
+	return updated
 }
 
 // refusal turns refused ref outcomes into one API error.

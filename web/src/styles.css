@@ -595,8 +595,8 @@ button.panel-trigger[aria-expanded="true"] { color: var(--fg); background: var(-
 .split-row > :first-child { border-right: 1px solid var(--line); }
 .split-row > .split-empty { background: var(--card-quiet); }
 .split-row.open, .wrap-lines .split-row { height: auto; }
-.split-active .vrow[data-side] > :is(.thread, .composer) { max-width: min(760px, calc(50% - var(--gutter-w) - 20px)); }
-.split-active .vrow[data-side="RIGHT"] > :is(.thread, .composer) { margin-left: calc(50% + var(--gutter-w)); }
+.split-active .vrow[data-side] > :is(.thread, .composer, .annotations) { max-width: min(760px, calc(50% - var(--gutter-w) - 20px)); }
+.split-active .vrow[data-side="RIGHT"] > :is(.thread, .composer, .annotations) { margin-left: calc(50% + var(--gutter-w)); }
 .split-active .line.placeholder { background-size: 50% 100%; }
 .line-more { flex: none; align-self: center; height: 18px; min-height: 0; margin: 0 6px 0 -6px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface-3); color: var(--fg-2); font: 12px/12px var(--sans); cursor: pointer; }
 .line-more:hover:not(:disabled) { border-color: var(--accent-line); background: var(--accent-soft); }
