@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
 import type { AuthMode } from "../lib/api";
 import { announce } from "../lib/identity";
-import { ThemeButton } from "./ThemeToggle";
+import { ThemeButton, ThemeHint, useTheme } from "./ThemeToggle";
 import { Icon } from "./Icons";
-import overviewImg from "../assets/showcase/showcase-overview.png";
-import walkthroughImg from "../assets/showcase/showcase-walkthrough.png";
-import videoImg from "../assets/showcase/showcase-video.png";
+import overviewDark from "../assets/showcase/showcase-overview-dark.png";
+import overviewLight from "../assets/showcase/showcase-overview-light.png";
+import walkthroughDark from "../assets/showcase/showcase-walkthrough-dark.png";
+import walkthroughLight from "../assets/showcase/showcase-walkthrough-light.png";
+import videoDark from "../assets/showcase/showcase-video-dark.png";
+import videoLight from "../assets/showcase/showcase-video-light.png";
 
 const GITHUB_URL = "https://github.com/Pedro-Revez-Silva/unbottle";
 
@@ -13,21 +16,21 @@ const PREVIEWS = [
   {
     id: "overview",
     label: "Overview & comparisons",
-    src: overviewImg,
+    src: { dark: overviewDark, light: overviewLight },
     alt: "Unbottle PR Overview showing authored walkthrough sections, a before-and-after comparison slider, checks, and an interactive Mermaid diagram",
     caption: "Authored walkthrough sections paired with an interactive before/after comparison slider and linked Mermaid diagram.",
   },
   {
     id: "walkthrough",
     label: "Moved code & walkthroughs",
-    src: walkthroughImg,
+    src: { dark: walkthroughDark, light: walkthroughLight },
     alt: "Unbottle diff viewer showing moved code blocks highlighted in purple with links back to their original file and line",
     caption: "Moved code blocks are detected across files, highlighted in purple, and linked directly to their source lines.",
   },
   {
     id: "video",
     label: "Video chapters & follow-along",
-    src: videoImg,
+    src: { dark: videoDark, light: videoLight },
     alt: "Unbottle PR media panel playing a chaptered walkthrough recording that highlights the corresponding code line in the diff",
     caption: "Video chapters and diagram steps follow along in code, highlighting the exact file and line as they play.",
   },
@@ -77,6 +80,7 @@ export function LandingPage({ mode, reason }: { mode?: AuthMode; reason?: string
   useEffect(() => announce(), []);
   const workos = mode === "workos";
   const [activePreview, setActivePreview] = useState(0);
+  const theme = useTheme();
   const preview = PREVIEWS[activePreview] ?? PREVIEWS[0];
 
   return (
@@ -87,7 +91,7 @@ export function LandingPage({ mode, reason }: { mode?: AuthMode; reason?: string
             <Icon name="brand" size={22} />
           </span>
           <span className="landing-name">Unbottle</span>
-          <span className="tag">Open source · MIT</span>
+          <span className="pill">Open source · MIT</span>
         </div>
         <nav className="landing-nav" aria-label="Links">
           <a href={GITHUB_URL} target="_blank" rel="noreferrer">
@@ -100,6 +104,7 @@ export function LandingPage({ mode, reason }: { mode?: AuthMode; reason?: string
 
       <main className="landing-main">
         <section className="landing-hero">
+          <p className="eyebrow landing-eyebrow">Code review, told as a story</p>
           <h1>Code review and Git hosting built for humans and agents.</h1>
           <p className="landing-lead">
             Connect GitHub repositories to review large pull requests as structured walkthroughs with
@@ -130,32 +135,24 @@ export function LandingPage({ mode, reason }: { mode?: AuthMode; reason?: string
         </section>
 
         <section className="landing-section" aria-labelledby="landing-preview-heading">
-          <div className="landing-preview-head">
-            <h2 id="landing-preview-heading" className="landing-section-title">
-              Inside a pull request
-            </h2>
-            <div className="segmented landing-tabs" role="tablist" aria-label="Product screenshots">
-              {PREVIEWS.map((item, idx) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={idx === activePreview}
-                  onClick={() => setActivePreview(idx)}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          </div>
+          <h2 id="landing-preview-heading" className="landing-section-title">
+            Inside a pull request
+          </h2>
           <figure className="landing-shot">
-            <img
-              src={preview.src}
-              alt={preview.alt}
-              width={1440}
-              height={900}
-            />
-            <figcaption className="muted small">{preview.caption}</figcaption>
+            <div className="landing-frame">
+              <div className="landing-frame-bar">
+                <div className="landing-tabs" role="tablist" aria-label="Product screenshots">
+                  {PREVIEWS.map((item, idx) => (
+                    <button key={item.id} type="button" role="tab" aria-selected={idx === activePreview} onClick={() => setActivePreview(idx)}>
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+                <ThemeHint />
+              </div>
+              <img src={preview.src[theme]} alt={preview.alt} width={1440} height={900} />
+            </div>
+            <figcaption className="muted">{preview.caption}</figcaption>
           </figure>
         </section>
 
@@ -166,9 +163,7 @@ export function LandingPage({ mode, reason }: { mode?: AuthMode; reason?: string
           <div className="landing-grid">
             {FEATURES.map((f) => (
               <article className="landing-feature" key={f.badge}>
-                <span className={f.icon === "move-right" ? "landing-tile move" : "landing-tile"}>
-                  <Icon name={f.icon} size={15} />
-                </span>
+                <Icon name={f.icon} size={20} />
                 <span className="eyebrow">{f.badge}</span>
                 <h3>{f.title}</h3>
                 <p>{f.body}</p>

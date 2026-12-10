@@ -272,3 +272,94 @@ test("nothing on the PR page scrolls sideways, in either theme, on a desktop or 
     }
   }
 });
+
+const themes = ["dark", "light"] as const;
+const useTheme = (page: Page, theme: (typeof themes)[number]) => page.evaluate((t) => localStorage.setItem("unbottle.theme", t), theme);
+const sideways = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
+test("the Inbox lists pull requests as cards under a row of view pills that drives the address", async ({ app, page }) => {
+  await app.signIn(page);
+  await app.createPR(page);
+  await page.route("**/api/inbox", async (route) => {
+    const response = await route.fetch();
+    const inbox = await response.json();
+    Object.assign(inbox.mine[0], { approvals: 2, changesRequested: 0, openThreads: 3, waitingOn: "me", reason: "Unresolved threads" });
+    Object.assign(inbox.mine[0].stats, { adds: 144, dels: 1, media: 4 });
+    await route.fulfill({ response, json: inbox });
+  });
+  await page.goto(app.url);
+  const card = page.locator(".pr-list li").filter({ hasText: "A clearer greeting" });
+  await expect(card).toHaveCSS("border-radius", "12px");
+  await expect(card).toContainText(/project #\d+ · @author · .* · Unresolved threads/);
+  for (const label of ["144 additions, 1 deletion", "2 approvals", "3 unresolved threads", "4 media attachments"]) await expect(card.getByLabel(label, { exact: true })).toBeVisible();
+  await expect(card.getByLabel("2 approvals")).toHaveText("Approved 2");
+  await expect(page.locator(".home-load")).toHaveText("1 waiting on you");
+  expect(parseFloat(await page.getByRole("heading", { level: 1 }).evaluate((e) => getComputedStyle(e).fontSize))).toBe(30);
+
+  const views = page.getByRole("group", { name: "Show" });
+  await expect(views.getByRole("button")).toHaveText(["Inbox", "Open", "Merged", "Closed", "All"]);
+  await expect(views.getByRole("button", { pressed: true })).toHaveText("Inbox");
+  await views.getByRole("button", { name: "Open" }).click();
+  await expect(page).toHaveURL(`${app.url}/?view=open`);
+  await expect(views.getByRole("button", { pressed: true })).toHaveText("Open");
+  await expect(page.locator(".home-load")).toHaveText("1 open pull request");
+  await views.getByRole("button", { name: "Merged" }).click();
+  await expect(page).toHaveURL(`${app.url}/?view=merged`);
+  await expect(page.locator(".empty-card")).toContainText("No merged pull requests");
+  await views.getByRole("button", { name: "Inbox" }).click();
+  await expect(page).toHaveURL(`${app.url}/`);
+  await expect(card).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 400 });
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(400);
+  expect((await page.locator(".top-bar").boundingBox())!.y, "the top bar stays on a page taller than the window").toBe(0);
+});
+
+test("no page outside a review scrolls sideways on a phone, in either theme", async ({ app, page }) => {
+  await app.signIn(page);
+  await app.createPR(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const theme of themes) {
+    await useTheme(page, theme);
+    for (const path of ["/", "/?view=all", "/new", "/repos", "/repos/project", "/repos/project/history", "/repos/project/branches", "/repos/project/settings", "/repos/project/access", "/settings", "/nowhere"]) {
+      await page.goto(app.url + path);
+      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+      await expect(page.locator('.spinner, [aria-busy="true"]')).toHaveCount(0);
+      if (path.startsWith("/?") || path === "/") await expect(page.locator(".pr-list li").first()).toBeVisible();
+      expect(await sideways(page), `${path} in ${theme}`).toBe(0);
+    }
+  }
+});
+
+test("the landing page shows each screenshot in the visitor's theme, and switching moves nothing", async ({ app, page }) => {
+  await page.goto(app.url);
+  const shot = page.locator(".landing-frame img");
+  const source = () => shot.evaluate((e: HTMLImageElement) => e.currentSrc);
+  const place = () =>
+    shot.evaluate((e) => {
+      const r = e.getBoundingClientRect();
+      return { left: r.left, top: r.top + window.scrollY, width: r.width, height: r.height, page: document.documentElement.scrollHeight };
+    });
+  await expect(page.locator(".landing-header").getByRole("button", { name: "Switch to light theme", exact: true })).toBeVisible();
+  for (const [scene, file] of [["Overview", "overview"], ["Moved code", "walkthrough"], ["Video chapters", "video"]]) {
+    await page.getByRole("tab", { name: scene }).click();
+    await expect.poll(source).toMatch(new RegExp(`showcase-${file}-dark`));
+    await expect.poll(() => shot.evaluate((e: HTMLImageElement) => e.complete && e.naturalWidth)).toBe(1440);
+    const before = await place();
+    await page.getByRole("button", { name: "Switch to light theme", exact: true }).click();
+    await expect.poll(source).toMatch(new RegExp(`showcase-${file}-light`));
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    expect(await place()).toEqual(before);
+    await page.getByRole("button", { name: /^Dark · Light/ }).click();
+    await expect.poll(source).toMatch(new RegExp(`showcase-${file}-dark`));
+    expect(await place()).toEqual(before);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const theme of themes) {
+    await useTheme(page, theme);
+    await page.reload();
+    await expect.poll(source).toMatch(new RegExp(`showcase-overview-${theme}`));
+    expect(await sideways(page), theme).toBe(0);
+  }
+});

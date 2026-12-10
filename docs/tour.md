@@ -104,19 +104,34 @@ the directory holds only the one repository file the agent asked for.
 
 ## 2. Understanding a change quickly
 
-Go to **Inbox** and open **Measure every river in kilometres**, Carol's change
-under review.
+Go to **Inbox**, where each pull request is a card and the pills above the list
+switch between your inbox and the open, merged, closed or all pull requests.
+Open **Measure every river in kilometres**, Carol's change under review.
 
-The header says which change it reviews and into which branch. The first thing
-on the page is the change's description, under **Overview**, before any code;
-the walkthrough on the left orders the diff. The checks button reads **1/2
-checks · 1 failing**: open it to see that `tests` passed and `survey-lint`
-failed, both on the exact commit under review. The failure's finding,
-"Unchecked length", is drawn in the diff under line 4 of `src/rivers.ts`, the
-line it is about. Because `tests` passed on that commit, this is the change the
-Changes page called **Ready to land**: `survey-lint` isn't a required check. If
-someone saved the description while you were editing it, your Save doesn't
-overwrite theirs: the editor keeps your text and shows both versions.
+The review reads like a document. A single bar stays at the top, with the way
+back to `atlas` on the left; on the right are **Media**, **Details** and
+**Conversation**, which open the inspector, and a sun or moon that switches
+between the dark and light themes. The page itself starts with a header that
+scrolls away: which change this reviews and into which branch, the commit under
+review, and the title in full. Below it is the dock, the strip that carries the
+checks, **Review** and **Land…**. The dock sticks under the bar as you scroll
+and names the chapter and file you are reading.
+
+The first thing after the dock is the change's description, under
+**Overview**, before any code; the walkthrough on the left orders the diff, and
+each file is a card. The checks button in the dock reads **1/2 checks · 1
+failing**: open it to see that `tests` passed and `survey-lint` failed, both on
+the exact commit under review. The failure's finding, "Unchecked length", is
+drawn in the diff under line 4 of `src/rivers.ts`, the line it is about. Because
+`tests` passed on that commit, this is the change the Changes page called
+**Ready to land**: `survey-lint` isn't a required check. If someone saved the
+description while you were editing it, your Save doesn't overwrite theirs: the
+editor keeps your text and shows both versions.
+
+This change has no recording or diagram. When one has a video with chapters, or
+a diagram whose steps name code, **Follow along in split view** puts the player
+on a stage beside the diff: each chapter or step brings the lines it is about
+into view, and Escape returns you to where you were reading.
 
 The same checks from the CLI:
 

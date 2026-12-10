@@ -892,7 +892,11 @@ dock sticks under the bar; the stuck dock naming the chapter and file being read
 Review and Merge buttons; file cards whose cap, lines and foot share their edges, 14 px apart;
 the rail's `\` toggle and the inspector's triggers, Escape, pin and reload; the theme button
 and the stored theme painted before the app runs, under the app's content security policy; and
-no sideways scrolling in either theme on a desktop or a phone. `web/unit/contrast.test.ts`
+no sideways scrolling in either theme on a desktop or a phone. It also holds the other pages:
+the Inbox's cards, with their size, verdict, thread and media counts, and the view pills that
+drive `?view=`; a top bar that stays on a page taller than the window; no sideways scrolling on a
+phone in either theme; and the landing page's screenshots following the theme without moving
+anything. `web/unit/contrast.test.ts`
 checks the contrast of both themes' tokens, and `web/unit/diff-rows.test.ts` the order, cards
 and estimated heights of the diff's rows.
 

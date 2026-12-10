@@ -10,14 +10,26 @@ import { GitHubRepoPicker } from "../components/GitHubRepoPicker";
 import { VisibilityBadge } from "./Publications";
 import { ago, useTitle } from "../lib/util";
 
+type View = "inbox" | "open" | "merged" | "closed" | "all";
+
+const VIEWS: { value: View; label: string }[] = [
+  { value: "inbox", label: "Inbox" },
+  { value: "open", label: "Open" },
+  { value: "merged", label: "Merged" },
+  { value: "closed", label: "Closed" },
+  { value: "all", label: "All" },
+];
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
 export function HomePage() {
   const navigate = useNavigate();
-  const search = useSearch({ strict: false }) as { view?: "inbox" | "open" | "closed" | "merged" | "all"; repo?: string; q?: string };
+  const search = useSearch({ strict: false }) as { view?: View; repo?: string; q?: string };
   const state = search.view ?? "inbox";
   useTitle(state === "inbox" ? "Inbox · Unbottle" : "Pull requests · Unbottle");
   const repoFilter = search.repo ?? "";
   const query = search.q ?? "";
-  const setSearch = (patch: Partial<{ view?: "inbox" | "open" | "closed" | "merged" | "all"; repo?: string; q?: string }>) => {
+  const setSearch = (patch: Partial<{ view?: View; repo?: string; q?: string }>) => {
     const next = { view: state, repo: repoFilter || undefined, q: query || undefined, ...patch };
     void navigate({
       to: "/",
@@ -29,7 +41,6 @@ export function HomePage() {
       replace: true,
     });
   };
-  // The GitHub repository picker, opened from the Repositories panel or the empty inbox.
   const [picking, setPicking] = useState(false);
   const inbox = useQuery({ queryKey: ["prs", "inbox"], queryFn: api.inbox, enabled: state === "inbox" });
   const prs = useQuery({ queryKey: ["prs", "list", state], queryFn: () => api.prs(state), enabled: state !== "inbox" });
@@ -52,6 +63,10 @@ export function HomePage() {
   const importingRepos = (repos.data ?? []).filter((r) => r.importState === "importing");
   const list = state === "inbox" ? inbox : prs;
   const filtering = !!(repoFilter || qLower);
+  const onYou = fReview.length + fMine.filter((p) => p.waitingOn === "me").length;
+  const waiting = [onYou && `${onYou} waiting on you`, fUpdated.length && `${fUpdated.length} updated since your review`].filter(Boolean).join(" · ");
+  const listed = fPRs.length ? plural(fPRs.length, state === "all" ? "pull request" : `${state} pull request`) : "";
+  const summary = state !== "inbox" ? listed : shownTotal > 0 ? waiting || "Nothing is waiting on you." : "";
   const showFilters = (repos.data?.length ?? 0) > 1 || rawTotal > 0 || (prs.data?.length ?? 0) > 0 || filtering;
 
   return (
@@ -60,8 +75,20 @@ export function HomePage() {
       <div className="home">
         <main className="home-main" id="main-content" tabIndex={-1}>
           <div className="home-head">
-            <h1>{state === "inbox" ? "Inbox" : "Pull requests"}</h1>
+            <div className="home-title">
+              <h1>{state === "inbox" ? "Inbox" : "Pull requests"}</h1>
+              <p className="home-load muted" aria-live="polite">
+                {summary}
+              </p>
+            </div>
             <div className="home-filters">
+              <div className="pills" role="group" aria-label="Show">
+                {VIEWS.map((v) => (
+                  <button key={v.value} type="button" className="pill" aria-pressed={state === v.value} onClick={() => setSearch({ view: v.value })}>
+                    {v.label}
+                  </button>
+                ))}
+              </div>
               {showFilters && (
                 <span className="home-search">
                   <Icon name="search" size={14} />
@@ -80,15 +107,6 @@ export function HomePage() {
                   </select>
                 </span>
               )}
-              <span className="select">
-                <select value={state} aria-label="Show" onChange={(e) => setSearch({ view: e.target.value as "inbox" | "open" | "closed" | "merged" | "all" })}>
-                  <option value="inbox">Inbox</option>
-                  <option value="open">All open</option>
-                  <option value="closed">Closed</option>
-                  <option value="merged">Merged</option>
-                  <option value="all">All</option>
-                </select>
-              </span>
             </div>
           </div>
           <GitHubNotice refreshOn={list.dataUpdatedAt || undefined} />
@@ -197,13 +215,15 @@ function Group({ title, items, accent }: { title: string; items: InboxItem[]; ac
 const STATE_ICON: Record<string, IconName> = { draft: "git-pull-request-draft", closed: "git-pull-request-closed", merged: "git-merge" };
 
 function PRRow({ p, item }: { p: PR; item?: InboxItem }) {
-  const stateLabel = p.draft && p.state === "open" ? "draft" : p.state;
+  const draft = p.draft && p.state === "open";
+  const stateLabel = draft ? "draft" : p.state;
   const stateIcon = STATE_ICON[stateLabel] ?? "git-pull-request";
+  const { adds = 0, dels = 0, media = 0 } = p.stats ?? {};
   return (
     <li>
       <Link to="/prs/$id" params={{ id: String(p.id) }}>
         <span className={`state-dot state-${stateLabel}`} aria-hidden>
-          <Icon name={stateIcon} />
+          <Icon name={stateIcon} size={18} />
         </span>
         <span className="sr-only">{stateLabel} pull request: </span>
         <div className="pr-row-main">
@@ -213,37 +233,42 @@ function PRRow({ p, item }: { p: PR; item?: InboxItem }) {
               <LabelChip key={l.name} l={l} />
             ))}
           </div>
-          <span className="muted small">
+          <span className="pr-row-meta">
             {p.repo}
             {p.githubNumber > 0 && ` #${p.githubNumber}`} · @{p.author} · {ago(p.updatedAt)}
             {item?.reason && <> · <span className={`reason waiting-${item.waitingOn ?? ""}`}>{item.reason}</span></>}
           </span>
         </div>
-        <span className="spacer" />
         <span className="pr-row-side">
-          {p.draft && p.state === "open" && <span className="tag">Draft</span>}
+          {adds + dels > 0 && (
+            <span className="pr-size" title="Lines added and deleted" aria-label={`${plural(adds, "addition")}, ${plural(dels, "deletion")}`}>
+              <span className="add">+{adds}</span>
+              <span className="del">−{dels}</span>
+            </span>
+          )}
+          {draft && <span className="pill">Draft</span>}
           {item && item.approvals > 0 && (
-            <span className="pr-count good" title={`${item.approvals} approval${item.approvals > 1 ? "s" : ""}`} aria-label={`${item.approvals} approval${item.approvals > 1 ? "s" : ""}`}>
+            <span className="pill pr-verdict good" title={plural(item.approvals, "approval")} aria-label={plural(item.approvals, "approval")}>
               <Icon name="check" size={13} />
-              {item.approvals}
+              Approved{item.approvals > 1 && ` ${item.approvals}`}
             </span>
           )}
           {item && item.changesRequested > 0 && (
-            <span className="pr-count bad" title="Changes requested" aria-label={`${item.changesRequested} changes requested`}>
+            <span className="pill pr-verdict bad" title="Changes requested" aria-label={`${item.changesRequested} changes requested`}>
               <Icon name="x" size={13} />
-              {item.changesRequested}
+              Changes requested{item.changesRequested > 1 && ` ${item.changesRequested}`}
             </span>
           )}
           {item && item.openThreads > 0 && (
-            <span className="pr-count" title="Unresolved threads" aria-label={`${item.openThreads} unresolved thread${item.openThreads > 1 ? "s" : ""}`}>
+            <span className="pill pr-count" title="Unresolved threads" aria-label={plural(item.openThreads, "unresolved thread")}>
               <Icon name="message-square" size={13} />
               {item.openThreads}
             </span>
           )}
-          {!!p.stats?.media && (
-            <span className="pr-count" title="Videos, images and diagrams" aria-label={`${p.stats.media} media attachment${p.stats.media > 1 ? "s" : ""}`}>
+          {media > 0 && (
+            <span className="pill pr-count" title="Videos, images and diagrams" aria-label={plural(media, "media attachment")}>
               <Icon name="film" size={13} />
-              {p.stats.media}
+              {media}
             </span>
           )}
         </span>
@@ -257,11 +282,9 @@ function PRRow({ p, item }: { p: PR; item?: InboxItem }) {
   );
 }
 
-// Matches the server's repository name rule (repoName in the API).
 const repoNameOK = /^[A-Za-z0-9._-]+$/;
 const repoNameRule = "Use letters, numbers, dots, hyphens or underscores, without spaces.";
 
-// Server refusals are lower-case phrases; show them as sentences.
 function sentence(msg: string) {
   return msg ? msg[0].toUpperCase() + msg.slice(1) : msg;
 }
@@ -272,7 +295,6 @@ function focusHostedName() {
   input?.focus();
 }
 
-// The GitHub link redirect; the server sends the person back here afterwards.
 function useLinkGitHub() {
   return useMutation({
     mutationFn: () => api.linkGitHub(location.pathname + location.search),
@@ -280,8 +302,6 @@ function useLinkGitHub() {
   });
 }
 
-// What an empty inbox can offer depends on how this person can get a repository: from
-// GitHub (linked, or linking possible), by an administrator's grant, or by creating one.
 function EmptyInbox({ hasRepos, importing, me, onPick }: { hasRepos: boolean; importing: boolean; me?: Me; onPick: () => void }) {
   const link = useLinkGitHub();
   if (hasRepos && importing)
@@ -386,8 +406,6 @@ function Repos({ github, picking, setPicking }: { github: boolean; picking: bool
     mutationFn: (name: string) => api.fetchRepo(name),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["repos"] }),
   });
-  // WorkOS members add GitHub repositories with their linked GitHub account; without one
-  // the server refuses, so offer linking (or say it isn't possible) instead of the form.
   const workos = m?.mode === "workos";
   const ghUsable = !workos || !!m?.githubLink.linked;
   const pickable = !!m?.github && m.mode !== "dev";
@@ -585,15 +603,12 @@ export function NewPRPage() {
     if (!b) return;
     if (!b.includes(base)) setBase(b.includes("main") ? "main" : b.includes("master") ? "master" : b[0] ?? "");
     if (!head) setHead(b.find((x) => x !== "main" && x !== "master") ?? "");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [branches.data]);
   useEffect(() => {
     if (head && !title) setTitle(head.replace(/^[^/]+\//, "").replace(/[-_]/g, " ").replace(/^./, (c) => c.toUpperCase()));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [head]);
 
   const repoInfo = repos.data?.find((r) => r.name === repo);
-  // Through the bot, members without a linked GitHub account can open the GitHub copy too.
   const canPublish = (!!me.data?.github || repoInfo?.transport === "bot") && !!repoInfo?.githubOwner;
   const create = useMutation({
     mutationFn: () =>
@@ -616,7 +631,7 @@ export function NewPRPage() {
     return (
       <>
         <AppBar />
-        <main className="new-pr" id="main-content" tabIndex={-1}>
+        <main className="new-pr open-pr" id="main-content" tabIndex={-1}>
           <h1>Open a pull request</h1>
           {repos.isPending && <span className="spinner" aria-label="Loading repositories" />}
           {repos.error && (
@@ -642,7 +657,7 @@ export function NewPRPage() {
   return (
     <>
     <AppBar />
-    <main className="new-pr" id="main-content" tabIndex={-1}>
+    <main className="new-pr open-pr" id="main-content" tabIndex={-1}>
       <h1>Open a pull request</h1>
       <p className="muted">
         {repoInfo?.native
@@ -652,82 +667,84 @@ export function NewPRPage() {
             : "Push your branch first. "}
         Add a walkthrough, video and diagrams once it's created.
       </p>
-      <div className="form-grid">
-        <label htmlFor="pr-repo">Repository</label>
-        <select id="pr-repo" value={repo} onChange={(e) => (setRepo(e.target.value), setHead(""))}>
-          {repos.data?.map((r) => (
-            <option key={r.id}>{r.name}</option>
-          ))}
-        </select>
-        <label htmlFor="pr-head">Merge</label>
-        <div className="row">
-          <select id="pr-head" value={head} onChange={(e) => setHead(e.target.value)}>
-            <option value="">Choose branch…</option>
-            {branches.data?.map((b) => (
-              <option key={b}>{b}</option>
+      <div className="card open-pr-form">
+        <div className="form-grid">
+          <label htmlFor="pr-repo">Repository</label>
+          <select id="pr-repo" value={repo} onChange={(e) => (setRepo(e.target.value), setHead(""))}>
+            {repos.data?.map((r) => (
+              <option key={r.id}>{r.name}</option>
             ))}
           </select>
-          <span>into</span>
-          <select aria-label="Base branch" value={base} onChange={(e) => setBase(e.target.value)}>
-            {branches.data?.map((b) => (
-              <option key={b}>{b}</option>
-            ))}
-          </select>
+          <label htmlFor="pr-head">Merge</label>
+          <div className="row">
+            <select id="pr-head" value={head} onChange={(e) => setHead(e.target.value)}>
+              <option value="">Choose branch…</option>
+              {branches.data?.map((b) => (
+                <option key={b}>{b}</option>
+              ))}
+            </select>
+            <span>into</span>
+            <select aria-label="Base branch" value={base} onChange={(e) => setBase(e.target.value)}>
+              {branches.data?.map((b) => (
+                <option key={b}>{b}</option>
+              ))}
+            </select>
+          </div>
+          {(branches.error || (branches.data && otherBranches.length === 0)) && (
+            <>
+              <span />
+              <p className={branches.error ? "field-error" : "muted small field-hint"} role={branches.error ? "alert" : undefined}>
+                {branches.error ? (
+                  <>Couldn't list branches: {branches.error.message}</>
+                ) : repoInfo?.native ? (
+                  <>
+                    {repo} has no branch to merge yet.{" "}
+                    <Link to="/repos/$name" params={{ name: repo }}>
+                      Push one with Git
+                    </Link>{" "}
+                    or{" "}
+                    <Link to="/repos/$name/access" params={{ name: repo }}>
+                      import branches
+                    </Link>
+                  </>
+                ) : (
+                  <>{repo} has no branch to merge yet. Push one, then use Fetch in the Repositories panel.</>
+                )}
+              </p>
+            </>
+          )}
+          <label htmlFor="pr-title">Title</label>
+          <input id="pr-title" value={title} onChange={(e) => setTitle(e.target.value)} />
+          <label htmlFor="pr-description">Description</label>
+          <textarea id="pr-description" rows={8} value={body} placeholder="Why this change? What should reviewers focus on? (Markdown)" onChange={(e) => setBody(e.target.value)} />
+          <label htmlFor="pr-reviewers">Reviewers</label>
+          <input
+            id="pr-reviewers"
+            value={reviewers}
+            placeholder={repoInfo?.native ? "@alice, @bob" : "@alice, @bob, org/team"}
+            disabled={!repoInfo?.native && (!publish || !canPublish)}
+            onChange={(e) => setReviewers(e.target.value)}
+          />
+          <label />
+          <div className="row">
+            <label className="check" title={canPublish ? "" : repoInfo?.native ? "Hosted by Unbottle: there's no GitHub copy" : "Needs a linked GitHub account or the Unbottle bot"}>
+              <input type="checkbox" checked={publish && canPublish} disabled={!canPublish} onChange={(e) => setPublish(e.target.checked)} /> Open on GitHub
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={draft} disabled={!repoInfo?.native && (!publish || !canPublish)} onChange={(e) => setDraft(e.target.checked)} /> Draft
+            </label>
+            <span className="spacer" />
+            <button className="primary" disabled={!repo || !head || !title.trim() || head === base || create.isPending} onClick={() => create.mutate()}>
+              {create.isPending ? "Creating…" : "Create PR"}
+            </button>
+          </div>
         </div>
-        {(branches.error || (branches.data && otherBranches.length === 0)) && (
-          <>
-            <span />
-            <p className={branches.error ? "field-error" : "muted small field-hint"} role={branches.error ? "alert" : undefined}>
-              {branches.error ? (
-                <>Couldn't list branches: {branches.error.message}</>
-              ) : repoInfo?.native ? (
-                <>
-                  {repo} has no branch to merge yet.{" "}
-                  <Link to="/repos/$name" params={{ name: repo }}>
-                    Push one with Git
-                  </Link>{" "}
-                  or{" "}
-                  <Link to="/repos/$name/access" params={{ name: repo }}>
-                    import branches
-                  </Link>
-                </>
-              ) : (
-                <>{repo} has no branch to merge yet. Push one, then use Fetch in the Repositories panel.</>
-              )}
-            </p>
-          </>
+        {create.error && (
+          <p className="warn" role="alert">
+            {create.error.message}
+          </p>
         )}
-        <label htmlFor="pr-title">Title</label>
-        <input id="pr-title" value={title} onChange={(e) => setTitle(e.target.value)} />
-        <label htmlFor="pr-description">Description</label>
-        <textarea id="pr-description" rows={8} value={body} placeholder="Why this change? What should reviewers focus on? (Markdown)" onChange={(e) => setBody(e.target.value)} />
-        <label htmlFor="pr-reviewers">Reviewers</label>
-        <input
-          id="pr-reviewers"
-          value={reviewers}
-          placeholder={repoInfo?.native ? "@alice, @bob" : "@alice, @bob, org/team"}
-          disabled={!repoInfo?.native && (!publish || !canPublish)}
-          onChange={(e) => setReviewers(e.target.value)}
-        />
-        <label />
-        <div className="row">
-          <label className="check" title={canPublish ? "" : repoInfo?.native ? "Hosted by Unbottle: there's no GitHub copy" : "Needs a linked GitHub account or the Unbottle bot"}>
-            <input type="checkbox" checked={publish && canPublish} disabled={!canPublish} onChange={(e) => setPublish(e.target.checked)} /> Open on GitHub
-          </label>
-          <label className="check">
-            <input type="checkbox" checked={draft} disabled={!repoInfo?.native && (!publish || !canPublish)} onChange={(e) => setDraft(e.target.checked)} /> Draft
-          </label>
-          <span className="spacer" />
-          <button className="primary" disabled={!repo || !head || !title.trim() || head === base || create.isPending} onClick={() => create.mutate()}>
-            {create.isPending ? "Creating…" : "Create PR"}
-          </button>
-        </div>
       </div>
-      {create.error && (
-        <p className="warn" role="alert">
-          {create.error.message}
-        </p>
-      )}
     </main>
     </>
   );

@@ -8,7 +8,7 @@ const THEMES = [
   { value: "light", label: "Light", icon: "sun" },
 ] as const;
 
-const useTheme = () => useSyncExternalStore(subscribeTheme, getTheme);
+export const useTheme = () => useSyncExternalStore(subscribeTheme, getTheme);
 
 function switchTheme(next: Theme) {
   if (!document.startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return setTheme(next);
@@ -21,6 +21,17 @@ export function ThemeButton() {
   return (
     <button type="button" className="ghost small icon theme-toggle" aria-label={action} title={action} onClick={() => switchTheme(next)}>
       <Icon name={next === "light" ? "sun" : "moon"} />
+    </button>
+  );
+}
+
+export function ThemeHint() {
+  const theme = useTheme();
+  return (
+    <button type="button" className="ghost small theme-hint" aria-label={`Dark · Light, showing ${theme}`} title="Switch theme" onClick={() => switchTheme(theme === "dark" ? "light" : "dark")}>
+      <span className={theme === "dark" ? "on" : undefined}>Dark</span>
+      <span aria-hidden>·</span>
+      <span className={theme === "light" ? "on" : undefined}>Light</span>
     </button>
   );
 }
