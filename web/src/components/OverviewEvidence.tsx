@@ -1,15 +1,15 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, type Media, type MediaList, type Section, type SectionPlacement } from "../lib/api";
-import { chapterLink, placedInOverview, stepLink, withPlacement, withSectionPlacement, type CodeShown, type CodeTarget } from "../lib/evidence";
+import { canFollow, chapterLink, followKey, placedInOverview, stepLink, withPlacement, withSectionPlacement, type CodeShown, type CodeTarget, type FollowAlong } from "../lib/evidence";
 import { clock } from "../lib/util";
 import { CompareSlider } from "./CompareSlider";
 import { DiagramPlayer } from "./DiagramPlayer";
+import { StagedNote } from "./follow";
 import { Icon, MEDIA_ICON } from "./Icons";
 import { VideoPlayer } from "./VideoPlayer";
 
 export type EvidenceCheck = "current" | "confirming" | "checking" | "failed";
-
 
 type Props = {
   prId: number;
@@ -18,6 +18,7 @@ type Props = {
   check: EvidenceCheck;
   shown: () => CodeShown;
   onGo: (target: CodeTarget) => void;
+  follow?: FollowAlong;
 };
 
 const KIND_BADGE: Record<string, string> = {
@@ -26,22 +27,36 @@ const KIND_BADGE: Record<string, string> = {
   video: "Video",
 };
 
-export function OverviewEvidence({ prId, media, canPlace, check, shown, onGo }: Props) {
+export function OverviewEvidence({ prId, media, canPlace, check, shown, onGo, follow }: Props) {
   const placed = placedInOverview(media);
   const rowRef = useRef<HTMLDivElement>(null);
+  const navRef = useRef<HTMLDivElement>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const heading = useRef<number | null>(null);
+  const letGo = () => {
+    heading.current = null;
+  };
 
   useEffect(() => {
     if (activeIndex >= placed.length && placed.length > 0) setActiveIndex(placed.length - 1);
   }, [activeIndex, placed.length]);
+
+  useEffect(() => {
+    const nav = navRef.current;
+    const pill = nav?.children.item(activeIndex) as HTMLElement | null | undefined;
+    if (nav && pill) nav.scrollTo({ left: pill.offsetLeft - (nav.clientWidth - pill.offsetWidth) / 2 });
+  }, [activeIndex]);
 
   if (!placed.length || check === "confirming") return null;
 
   const jumpTo = (index: number) => {
     const clamped = Math.max(0, Math.min(index, placed.length - 1));
     setActiveIndex(clamped);
-    const card = rowRef.current?.children.item(clamped) as HTMLElement | null;
-    card?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "start" });
+    const row = rowRef.current;
+    const card = row?.children.item(clamped) as HTMLElement | null | undefined;
+    if (!row || !card) return;
+    heading.current = Math.abs(card.offsetLeft - row.offsetLeft - row.scrollLeft) < 2 ? null : clamped;
+    card.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "start" });
   };
 
   return (
@@ -49,7 +64,7 @@ export function OverviewEvidence({ prId, media, canPlace, check, shown, onGo }: 
       <EvidenceCheckNote check={check} />
       {placed.length > 1 && (
         <div className="evidence-bar" role="group" aria-label="Attached evidence">
-          <div className="evidence-nav">
+          <div className="evidence-nav" ref={navRef}>
             {placed.map((m, idx) => (
               <button
                 key={m.id}
@@ -82,6 +97,10 @@ export function OverviewEvidence({ prId, media, canPlace, check, shown, onGo }: 
       <div
         ref={rowRef}
         className="evidence-row"
+        onWheel={letGo}
+        onTouchStart={letGo}
+        onPointerDown={letGo}
+        onFocus={letGo}
         onScroll={(e) => {
           const el = e.currentTarget;
           const left = el.scrollLeft;
@@ -95,14 +114,16 @@ export function OverviewEvidence({ prId, media, canPlace, check, shown, onGo }: 
               best = idx;
             }
           }
+          if (heading.current !== null && (best !== heading.current || dist >= 2)) return;
+          heading.current = null;
           if (best !== activeIndex) setActiveIndex(best);
         }}
       >
         {placed.map((m) => (
           <EvidenceFigure key={m.id} prId={prId} media={m} removal={canPlace ? { from: "overview", focusAfter: focusAfterRemoval } : undefined}>
             {m.kind === "compare" && <CompareSlider media={m} loading="lazy" />}
-            {m.kind === "diagram" && <PlacedDiagram media={m} shown={shown} onGo={onGo} />}
-            {m.kind === "video" && <PlacedVideo media={m} shown={shown} onGo={onGo} />}
+            {m.kind === "diagram" && <PlacedDiagram media={m} shown={shown} onGo={onGo} follow={follow} from="overview" />}
+            {m.kind === "video" && <PlacedVideo media={m} shown={shown} onGo={onGo} follow={follow} from="overview" />}
           </EvidenceFigure>
         ))}
       </div>
@@ -138,34 +159,40 @@ function useSeen() {
   return { holder, seen };
 }
 
-type PlacedProps = { media: Media; shown: () => CodeShown; onGo: (target: CodeTarget) => void };
+type PlacedProps = { media: Media; shown: () => CodeShown; onGo: (target: CodeTarget) => void; follow?: FollowAlong; from: string };
 type PlacedDiagramProps = PlacedProps & { within?: Section };
 
-function PlacedVideo({ media, shown, onGo }: PlacedProps) {
+function PlacedVideo({ media, shown, onGo, follow, from }: PlacedProps) {
   const { holder, seen } = useSeen();
   const chapters = media.chapters.length;
   if (!seen)
     return (
       <div ref={holder} className="video video-waiting">
-        <div className="video-frame" />
+        <div className="video-well">
+          <div className="video-frame" />
+        </div>
         <p className="muted small">
           {[media.duration > 0 && clock(media.duration), chapters > 0 && `${chapters} ${chapters === 1 ? "chapter" : "chapters"}`].filter(Boolean).join(" · ")}
         </p>
       </div>
     );
+  if (follow?.staged === media.id) return <StagedNote onExit={follow.exit} />;
   return (
     <VideoPlayer
       media={media}
       follow={false}
       onFocus={() => {}}
-      inline
+      variant="inline"
+      followId={followKey(media, from)}
+      onFollowAlong={follow && canFollow(media) ? (at) => follow.start(media, at, from) : undefined}
       chapterLink={(i) => <StepLinkLine link={chapterLink(media, i, shown())} onGo={onGo} />}
     />
   );
 }
 
-export function PlacedDiagram({ media, shown, onGo, within }: PlacedDiagramProps) {
+export function PlacedDiagram({ media, shown, onGo, within, follow, from }: PlacedDiagramProps) {
   const { holder, seen } = useSeen();
+  const step = useRef(0);
   const steps = media.diagram?.steps ?? [];
   if (!seen)
     return (
@@ -174,11 +201,17 @@ export function PlacedDiagram({ media, shown, onGo, within }: PlacedDiagramProps
         <p className="muted small">{`${steps.length} ${steps.length === 1 ? "step" : "steps"}`}</p>
       </div>
     );
+  if (follow?.staged === media.id) return <StagedNote onExit={follow.exit} />;
   return (
     <DiagramPlayer
       steps={steps}
       follow={false}
       onFocus={() => {}}
+      variant="inline"
+      initialStep={step.current}
+      onStep={(i) => (step.current = i)}
+      followId={followKey(media, from)}
+      onFollowAlong={follow && canFollow(media) ? (at) => follow.start(media, at, from) : undefined}
       stepLink={(i) => <StepLinkLine link={stepLink(media, i, shown(), within)} onGo={onGo} />}
     />
   );
@@ -242,7 +275,7 @@ export function EvidenceFigure({ prId, media, removal, children }: { prId: numbe
   });
   return (
     <figure ref={figure} className={`evidence ${large ? "large" : ""}`} aria-labelledby={titleId}>
-      {children}
+      <div className={`evidence-stage stage-${media.kind}`}>{children}</div>
       <figcaption>
         <strong id={titleId}>{media.title}</strong>
         {media.stale && (

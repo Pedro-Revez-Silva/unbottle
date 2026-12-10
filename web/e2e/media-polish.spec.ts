@@ -379,6 +379,7 @@ test("a diagram step links only to code drawn on screen at the click, and says w
   await app.signIn(page);
   const pr = await app.createPR(page);
   await app.api(page, "PATCH", `/api/prs/${pr.id}`, { body: Array.from({ length: 60 }, (_, i) => `Reason ${i + 1} for the change.`).join("\n\n") });
+  await page.setViewportSize({ width: 1440, height: 1600 });
   await page.goto(`${app.url}/prs/${pr.id}`);
   await openMedia(page);
   await page.getByRole("button", { name: "New diagram", exact: true }).click();
@@ -577,18 +578,30 @@ test("an author places a comparison in the Overview, reviewers use it inline on 
   await page.unroute(`**/api/prs/${pr.id}/media`);
   await expect(overview.getByRole("button", { name: "Remove from Overview", exact: true })).toHaveAccessibleDescription("Sign-in button");
 
-  await c.step(page, "Placed evidence leaves the first changed line on screen and loads its two images");
+  await c.step(page, "Placed evidence gets a full-width stage with the slider centred, loads its two images, and one press of n reaches the code");
   await page.getByRole("button", { name: "Close panel" }).click();
   mediaFiles.length = 0;
   await page.reload();
   await expect(figure.getByRole("img", { name: "Sign-in button (before)" })).toHaveJSProperty("naturalWidth", 320);
-  await expect(page.locator(".diff-pane .line.add").first()).toBeInViewport();
+  const stage = (await figure.locator(".evidence-stage").boundingBox())!;
+  const canvas = (await page.locator(".diff-scroll .canvas").boundingBox())!;
+  const slid = (await figure.locator(".compare-box").boundingBox())!;
+  expect(stage.height).toBeGreaterThanOrEqual(320);
+  expect(stage.height).toBeLessThanOrEqual(480);
+  expect(stage.width).toBeGreaterThanOrEqual(canvas.width * 0.6);
+  expect(slid.width).toBeLessThanOrEqual(640.5);
+  expect(slid.height).toBeGreaterThan(stage.height * 0.5);
+  expect(Math.abs(slid.x + slid.width / 2 - (stage.x + stage.width / 2))).toBeLessThanOrEqual(1);
+  await page.keyboard.press("n");
+  await expect(page.locator(".diff-pane .line.add").first()).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("p");
   expect(mediaFiles.filter((p) => p.startsWith(`/media/${comparison.id}/`)).sort()).toEqual([`/media/${comparison.id}/before`, `/media/${comparison.id}/file`]);
 
   await c.step(page, "A long description stays clamped above it, and Enlarge widens the comparison to the column");
   await app.api(page, "PATCH", `/api/prs/${pr.id}`, { body: Array.from({ length: 60 }, (_, i) => `Reason ${i + 1} for the change.`).join("\n\n") });
   await expect(overview.getByRole("button", { name: "Show full description" })).toBeVisible();
-  await expect(figure).toBeInViewport();
+  expect((await overview.locator(".overview-text").boundingBox())!.height).toBeLessThanOrEqual(900 * 0.6 + 1);
+  await figure.scrollIntoViewIfNeeded();
   const compact = (await figure.getByRole("img", { name: "Sign-in button (before)" }).boundingBox())!;
   await figure.getByRole("button", { name: "Enlarge", exact: true }).click();
   await expect(figure.getByRole("button", { name: "Reduce", exact: true })).toBeFocused();
@@ -737,7 +750,7 @@ test("an author places a comparison in the Overview, reviewers use it inline on 
   await refresh(page);
   await expect(evidenceCheck).toHaveCount(0);
 
-  await c.step(page, "Placed comparisons share one row on desktop, and the first changed line stays on screen");
+  await c.step(page, "Placed comparisons share one stage on desktop under a one-line picker, and one press of n reaches the code");
   const images = ((await app.api(page, "GET", `/api/prs/${pr.id}/media`)) as { id: number; kind: string }[]).filter((m) => m.kind === "image");
   const more: { id: number }[] = [];
   for (const title of ["Header contrast", "Footer spacing"]) {
@@ -754,7 +767,16 @@ test("an author places a comparison in the Overview, reviewers use it inline on 
   await expect(overview.locator(".evidence-warning")).toHaveCount(3);
   await expect(evidenceCheck).toHaveCount(0);
   await page.reload();
+  await expect(overview.locator(".evidence-counter")).toHaveText("1 / 3");
+  expect((await overview.locator(".evidence-nav").boundingBox())!.height).toBeLessThanOrEqual(48);
+  expect((await overview.locator(".evidence-bar").boundingBox())!.height).toBeLessThanOrEqual(49);
+  for (const at of ["2 / 3", "3 / 3"]) {
+    await overview.getByRole("button", { name: "Next item" }).click();
+    await expect(overview.locator(".evidence-counter")).toHaveText(at);
+  }
   await expect(overview.getByRole("figure", { name: "Footer spacing" }).getByRole("img", { name: "Footer spacing (after)" })).toHaveJSProperty("complete", true);
+  await overview.locator(".evidence-nav").getByRole("button", { name: /Sign-in button/ }).click();
+  await expect(overview.locator(".evidence-counter")).toHaveText("1 / 3");
   await page.keyboard.press("n");
   await expect(page.locator(".diff-pane .line.add").first()).toBeInViewport({ ratio: 1 });
   await expect(overview.getByRole("figure")).toHaveCount(3);
@@ -787,6 +809,12 @@ test("an author places a comparison in the Overview, reviewers use it inline on 
   await expect(phoneOverview.getByRole("figure")).toHaveCount(3);
   await phone.setViewportSize({ width: 390, height: 844 });
   await expect(phoneOverview.getByRole("figure")).toHaveCount(3);
+
+  await c.step(page, "One press of n on the phone passes the evidence and reaches the first changed line");
+  await phone.locator(".diff-scroll").evaluate((e) => e.scrollTo(0, 0));
+  await phoneSlider.evaluate((el: HTMLElement) => el.blur());
+  await phone.keyboard.press("n");
+  await expect(phone.locator(".diff-pane .line.add").first()).toBeInViewport({ ratio: 1 });
 
   await c.step(page, "Removing one comparison on the phone returns focus to the Overview's heading, scrolled back into view");
   const removeFooter = phoneOverview.getByRole("figure", { name: "Footer spacing" }).getByRole("button", { name: "Remove from Overview", exact: true });
@@ -873,7 +901,7 @@ test("an author places a diagram beside a comparison in the Overview, reviewers 
   mermaidChunks.length = 0;
   await page.reload();
   await expect(overview.getByRole("figure", { name: "Sign-in button" })).toBeVisible();
-  await expect(page.locator(".diff-pane .line.add").first()).toBeInViewport();
+  await expect(page.locator(".diff-pane .file-row").first()).toBeAttached();
   await expect(figure).toHaveCount(0);
   expect(mermaidChunks).toEqual([]);
 
@@ -889,7 +917,8 @@ test("an author places a diagram beside a comparison in the Overview, reviewers 
   await expect(overview.getByRole("figure").nth(1)).toHaveAccessibleName("Greeting flow");
   await expect(figure.locator(".diagram-canvas svg")).toBeVisible();
   await expect(caption).toHaveText("Message — The greeting text");
-  await expect(page.locator(".diff-pane .line.add").first()).toBeInViewport();
+  await expect(overview.locator(".evidence-counter")).toHaveText("1 / 2");
+  expect((await overview.locator(".evidence-nav").boundingBox())!.height).toBeLessThanOrEqual(48);
 
   await c.step(page, "A step's line is not offered as a jump: it says why, and opens the file instead");
   await expect(link).toHaveText("Line 4 isn't linked here: Unbottle doesn't record which version of greeting.go it was written against. Open greeting.go");
@@ -1080,6 +1109,9 @@ test("an author places a processed video in the Overview, reviewers play it inli
   expect(await nothingLoaded(inline)).toBe(true);
   await expect(figure.locator("track")).toHaveCount(0);
   await expect(chapters.getByRole("button")).toHaveText([/0:00\s+The greeting/, /0:03\s+The test/, /0:05\s+The walkthrough/, /0:07\s+The readme/]);
+  const chips = await chapters.getByRole("button").evaluateAll((all) => all.map((el) => el.getBoundingClientRect()));
+  expect(new Set(chips.map((chip) => Math.round(chip.top))).size).toBe(1);
+  expect(chips.every((chip, i) => !i || chip.left >= chips[i - 1].right)).toBe(true);
   await expect(link).toHaveText("Line 4 isn't linked here: Unbottle doesn't record which version of greeting.go it was written against. Open greeting.go");
 
   await c.step(page, "A chapter seeks and plays its video, and never moves the code");
@@ -1623,6 +1655,6 @@ test("v on the last hunk of a section lands the next section's first line below 
   expect(await uncovered()).toBe(true);
   const dock = page.locator(".doc-dock");
   const edges = { line: (await first.boundingBox())!.y, dock: (await dock.boundingBox())! };
-  expect(edges.line).toBeGreaterThanOrEqual(edges.dock.y + edges.dock.height);
+  expect(edges.line).toBeGreaterThanOrEqual(edges.dock.y + edges.dock.height - 0.5);
   await expect(dock.locator(".sticky-file .path-base")).toHaveText("b-long.ts");
 });

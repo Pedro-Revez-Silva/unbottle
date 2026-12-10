@@ -82,9 +82,6 @@ export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard
   return (
     <section ref={ref} className="overview-card" aria-labelledby="overview-title" tabIndex={-1}>
       <div className="section-title overview-head">
-        <span className="section-num overview-mark" aria-hidden>
-          <Icon name="file-text" size={13} />
-        </span>
         <h2 id="overview-title" ref={heading} tabIndex={-1}>
           Overview
         </h2>
@@ -99,7 +96,7 @@ export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard
       {draft ? (
         <div className="overview-form">
           <input className="title-input" aria-label="Title" autoFocus value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
-          <textarea rows={12} aria-label="Description (Markdown)" value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
+          <textarea rows={14} aria-label="Description (Markdown)" value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
           {conflict && <ChangedWhileEditing current={conflict} onReplace={() => replaceCurrent(draft, conflict)} disabled={save.isPending || !draft.title.trim()} />}
           <div className="row-end">
             {save.error && !conflict && (
@@ -151,7 +148,7 @@ function ChangedWhileEditing({ current, onReplace, disabled }: { current: TitleA
 }
 
 const CLIPPED = "data-clipped";
-const CLAMP_SHARE_OF_VIEWPORT = 0.33;
+const CLAMP_SHARE_OF_VIEWPORT = 0.6;
 
 function concealBelow(container: Element, visibleBottom: number) {
   for (const el of container.children) {

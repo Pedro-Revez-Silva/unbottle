@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, uploadMedia, type Chapter, type DiagramStep, type Media, type MediaList, type Section, type SectionPlacement } from "../lib/api";
-import { authoredSections, sectionStatus, withPlacement, withSectionPlacement } from "../lib/evidence";
+import { authoredSections, canFollow, followKey, sectionStatus, withPlacement, withSectionPlacement, type FollowAlong, type FollowAt } from "../lib/evidence";
 import { bytes, clock, sectionLabel } from "../lib/util";
 import { CompareSlider } from "./CompareSlider";
 import { DiagramPlayer } from "./DiagramPlayer";
 import type { Focus } from "./DiffView";
+import { FollowButton, StagedNote } from "./follow";
 import { Icon, MEDIA_ICON } from "./Icons";
 import { VideoPlayer } from "./VideoPlayer";
 import "./media.css";
@@ -20,16 +21,18 @@ type Props = {
   codeOnScreen: boolean;
   onLinkingCode?: (active: boolean) => void;
   canPlace: boolean;
+  follow?: FollowAlong;
+  initial?: number;
 };
 
 type Upload = { id: number; name: string; file: Blob; progress: number; error?: string };
 
 type SectionChange = { media: Media; sectionId: number } | { media: Media; remove: SectionPlacement };
 
-export function MediaPanel({ prId, media, sections, onFocus, storage, currentCode, codeOnScreen, onLinkingCode, canPlace }: Props) {
+export function MediaPanel({ prId, media, sections, onFocus, storage, currentCode, codeOnScreen, onLinkingCode, canPlace, follow: along, initial }: Props) {
   const qc = useQueryClient();
-  // The media shown; null (or an item not listed yet) falls back to the first one.
-  const [selected, setSelected] = useState<number | null>(null);
+  const [selected, setSelected] = useState<number | null>(initial ?? null);
+  const position = useRef<FollowAt>({});
   const [follow, setFollow] = useState(true);
   const [mode, setMode] = useState<"view" | "chapters" | "diagram" | "new-diagram" | "new-compare">("view");
   const linkingCode = mode === "chapters" || mode === "diagram" || mode === "new-diagram";
@@ -44,17 +47,13 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
   const [dropRefused, setDropRefused] = useState(false);
   const [recordProblem, setRecordProblem] = useState("");
   const nextUpload = useRef(0);
-  // Read when an upload finishes: it shouldn't pull the author out of an open editor.
   const modeNow = useRef(mode);
   modeNow.current = mode;
   const fileInput = useRef<HTMLInputElement>(null);
-  // Resolves once the list has been refetched, so a newly created item can be selected.
   const invalidate = () => qc.invalidateQueries({ queryKey: ["media", prId] });
 
   const current = media.find((m) => m.id === selected) ?? media[0];
 
-  // Each upload keeps its own id: several files can be in flight, and a failed one keeps its
-  // file so it can be retried.
   const send = async (id: number, file: Blob, name: string) => {
     const patch = (u: Partial<Upload>) => setUploads((us) => us.map((x) => (x.id === id ? { ...x, ...u } : x)));
     try {
@@ -115,6 +114,7 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
 
   const select = (m: Media) => {
     setSelected(m.id);
+    position.current = {};
     setSeekTo(null);
     setMode("view");
     del.reset();
@@ -157,6 +157,7 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
   const facts = current && [current.size > 0 && bytes(current.size), current.duration > 0 && clock(current.duration), current.group, current.headSha?.slice(0, 7)].filter(Boolean).join(" · ");
   const toOverview = current && (current.kind === "compare" || (current.kind === "diagram" && mode !== "diagram") || (current.kind === "video" && current.status === "ready" && mode !== "chapters"));
   const toSection = current && (current.kind === "compare" || (current.kind === "diagram" && mode !== "diagram"));
+  const staged = !!current && mode === "view" && along?.staged === current.id;
   const actionError = (del.error ?? rebase.error ?? placement.error ?? inSection.error)?.message;
 
   return (
@@ -363,8 +364,9 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
             </div>
           )}
 
-          {current.kind === "video" && current.status === "ready" && mode !== "chapters" && (
-            <VideoPlayer key={current.id} media={current} follow={follow} onFocus={onFocus} seekTo={seekTo} />
+          {staged && <StagedNote onExit={() => along?.exit()} />}
+          {!staged && current.kind === "video" && current.status === "ready" && mode !== "chapters" && (
+            <VideoPlayer key={current.id} media={current} follow={follow} onFocus={onFocus} seekTo={seekTo} onTime={({ sec }) => (position.current = { sec })} />
           )}
           {current.kind === "video" && current.status === "ready" && mode === "chapters" && (
             <ChapterEditor
@@ -383,11 +385,10 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
           {current.kind === "image" && current.url && <img className="media-img" src={current.url} alt={current.title} />}
           {current.kind === "compare" && current.url && current.beforeUrl && <CompareSlider key={current.id} media={current} />}
           {current.kind === "html" && current.url && (
-            // Served with a CSP sandbox header too; the iframe sandbox gives it an opaque origin.
             <iframe className="media-html" src={current.url} sandbox="allow-scripts" title={current.title} />
           )}
-          {current.kind === "diagram" && current.diagram && mode !== "diagram" && (
-            <DiagramPlayer key={current.id} steps={current.diagram.steps} onFocus={onFocus} follow={follow} />
+          {!staged && current.kind === "diagram" && current.diagram && mode !== "diagram" && (
+            <DiagramPlayer key={current.id} steps={current.diagram.steps} onFocus={onFocus} follow={follow} onStep={(step) => (position.current = { step })} />
           )}
           {current.kind === "diagram" && current.diagram && mode === "diagram" && (
             <DiagramEditor
@@ -416,9 +417,14 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
               <strong>{current.title}</strong>
               <span className="muted small">{facts}</span>
             </div>
-            <label className="check">
-              <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow along in code
-            </label>
+            <div className="media-follow">
+              <label className="check">
+                <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow along in code
+              </label>
+              {along && !staged && mode === "view" && canFollow(current) && (
+                <FollowButton id={followKey(current, "media")} label="Split view" onClick={() => along.start(current, position.current, "media")} />
+              )}
+            </div>
             {canPlace && (
               <div className="media-actions">
                 {current.kind === "video" && current.status === "ready" && mode !== "chapters" && (
@@ -541,7 +547,6 @@ function SectionPlacementControls({ media, sections, pending, onPlace, onRemove 
 
 type Group = { name: string; items: Media[] };
 
-// Ungrouped media stays in upload order; each group appears once, where its first item was.
 function groupMedia(media: Media[]): (Media | Group)[] {
   const out: (Media | Group)[] = [];
   const groups = new Map<string, Group>();
@@ -561,7 +566,6 @@ function groupMedia(media: Media[]): (Media | Group)[] {
   return out;
 }
 
-// One save at a time, with the failure kept on screen next to the button that caused it.
 function useSave() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -686,15 +690,12 @@ function CompareEditor({
   );
 }
 
-// Records screen (+ optional mic) in the browser and uploads the result as a walkthrough video.
 const canRecord = () => typeof MediaRecorder !== "undefined" && typeof navigator.mediaDevices?.getDisplayMedia === "function";
 
 function Recorder({ onDone, onProblem, disabled }: { onDone: (b: Blob) => void; onProblem: (message: string) => void; disabled: boolean }) {
   const [rec, setRec] = useState<MediaRecorder | null>(null);
   const [starting, setStarting] = useState(false);
   const [secs, setSecs] = useState(0);
-  // The capture in progress, and whether the panel is still open: a ref, so a second click
-  // in the same tick or a picker that resolves after the panel closed sees the current state.
   const capture = useRef<{ recorder?: MediaRecorder; tracks: MediaStreamTrack[] } | null>(null);
   const mounted = useRef(true);
   const supported = canRecord();
@@ -704,8 +705,6 @@ function Recorder({ onDone, onProblem, disabled }: { onDone: (b: Blob) => void; 
     return () => clearInterval(t);
   }, [rec]);
 
-  // Leaving the panel mid-recording (another tab, another PR) discards the recording: nothing
-  // keeps sharing the screen or microphone, and nothing the author didn't finish is uploaded.
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -740,9 +739,7 @@ function Recorder({ onDone, onProblem, disabled }: { onDone: (b: Blob) => void; 
         const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
         c.tracks.push(...mic.getAudioTracks());
       } catch {
-        // Recording without narration is still useful.
       }
-      // The panel closed, or the share ended, while the microphone was being asked for.
       if (capture.current !== c || screen.getVideoTracks().every((t) => t.readyState === "ended")) return release();
       const mime = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"].find((m) => MediaRecorder.isTypeSupported(m));
       const r = new MediaRecorder(new MediaStream(c.tracks), mime ? { mimeType: mime } : undefined);
@@ -757,7 +754,6 @@ function Recorder({ onDone, onProblem, disabled }: { onDone: (b: Blob) => void; 
         if (blob.size) onDone(blob);
         else onProblem("The recording was empty, so nothing was uploaded.");
       };
-      // Ending the share from the browser's own controls finishes the recording.
       screen.getVideoTracks()[0]?.addEventListener("ended", () => r.state === "recording" && r.stop());
       r.start(1000);
       c.recorder = r;
@@ -767,7 +763,6 @@ function Recorder({ onDone, onProblem, disabled }: { onDone: (b: Blob) => void; 
       release();
       if (!mounted.current) return;
       const err = e as DOMException;
-      // Closing the picker is a choice, not an error (Chrome reports it as "Permission denied").
       if (err.name === "AbortError" || (err.name === "NotAllowedError" && !/system/i.test(err.message))) return;
       onProblem(
         err.name === "NotAllowedError"

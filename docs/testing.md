@@ -879,6 +879,13 @@ at once, edits, the stale warning, removal and recreation of its section, stale 
 removal and deletion; `web/unit/evidence.test.ts` covers each section-scoped step link.
 Evidence and demonstrations use synthetic data.
 
+`follow-along.spec.ts` holds split follow-along: it is offered only on chaptered, processed
+videos and on diagrams whose steps name code; on a desktop the player takes 42% of the page and
+the diff 58%, without the rail or the inspector, on the step or second it was showing; choosing a
+step, arrowing through the list or seeking into a chapter lands the diff on the line it names,
+below the dock; Escape and Exit bring back the rail, the scroll position and focus; on a phone
+the player sits above the diff; and the inline Overview player still offers only file links.
+
 `studio-shell.spec.ts` holds the pull request page's shell: one 48 px bar, a 240 px rail and
 a centred canvas with no inspector on load; a document title that scrolls away while the 48 px
 dock sticks under the bar; the stuck dock naming the chapter and file being read, with working

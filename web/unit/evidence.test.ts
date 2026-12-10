@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Media, Section } from "../src/lib/api";
-import { authoredSections, chapterLink, placedCount, placedInOverview, placedInSections, sectionStatus, stepLink, withPlacement, withSectionPlacement } from "../src/lib/evidence";
+import { authoredSections, canFollow, chapterLink, placedCount, placedInOverview, placedInSections, sectionStatus, stepLink, withPlacement, withSectionPlacement } from "../src/lib/evidence";
 
 const HEAD = "f".repeat(40);
 const media = (m: Partial<Media>): Media => ({
@@ -267,5 +267,29 @@ describe("placed videos", () => {
     expect(chapterLink(video(), 4, shown)).toEqual({ kind: "unavailable", reason: "b.go isn't in the changes shown." });
     expect(chapterLink(video(), -1, shown)).toEqual({ kind: "none" });
     expect(chapterLink(video({ chapters: [] }), 0, shown)).toEqual({ kind: "none" });
+  });
+});
+
+describe("what can be followed along in split view", () => {
+  const chapter = { id: 1, startSec: 0, title: "Start" };
+  const diagram = (steps: NonNullable<Media["diagram"]>["steps"]) => media({ kind: "diagram", contentType: "", url: undefined, diagram: { steps } });
+
+  test("a processed video with chapters, and nothing short of that", () => {
+    expect(canFollow(media({ kind: "video", chapters: [chapter] }))).toBe(true);
+    expect(canFollow(media({ kind: "video" }))).toBe(false);
+    expect(canFollow(media({ kind: "video", chapters: [chapter], status: "processing" }))).toBe(false);
+    expect(canFollow(media({ kind: "video", chapters: [chapter], url: undefined }))).toBe(false);
+  });
+
+  test("a diagram with a step that names a file or a section", () => {
+    expect(canFollow(diagram([{ title: "A", source: "" }, { title: "B", source: "", filePath: "a.go" }]))).toBe(true);
+    expect(canFollow(diagram([{ title: "A", source: "", sectionKey: "s:1" }]))).toBe(true);
+    expect(canFollow(diagram([{ title: "A", source: "" }]))).toBe(false);
+    expect(canFollow(diagram([]))).toBe(false);
+  });
+
+  test("never a comparison or an image, even one whose chapters name code", () => {
+    expect(canFollow(media({ kind: "compare", chapters: [{ ...chapter, filePath: "a.go" }] }))).toBe(false);
+    expect(canFollow(media({ kind: "image", chapters: [chapter] }))).toBe(false);
   });
 });

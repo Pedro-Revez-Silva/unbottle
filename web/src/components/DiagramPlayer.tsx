@@ -2,7 +2,9 @@ import DOMPurify from "dompurify";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { DiagramStep } from "../lib/api";
 import { getTheme, subscribeTheme, type Theme } from "../lib/theme";
+import { useEvent } from "../lib/util";
 import type { Focus } from "./DiffView";
+import { FollowButton, rove, type Variant } from "./follow";
 import { Icon } from "./Icons";
 import "./media.css";
 
@@ -12,13 +14,13 @@ function diagramColors() {
   const tokens = getComputedStyle(document.documentElement);
   const read = (name: string) => tokens.getPropertyValue(name).trim();
   const wheel = (prefix: string, from: number, count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`${prefix}${from + i}`, read(WHEEL[i % WHEEL.length])]));
-  const [bg, chrome, node, raised, pressed] = [read("--bg"), read("--surface-1"), read("--surface-2"), read("--surface-3"), read("--surface-4")];
+  const [bg, chrome, node, raised, pressed] = [read("--well"), read("--well"), read("--surface-2"), read("--surface-3"), read("--surface-4")];
   const [fg, muted, line, accent] = [read("--fg"), read("--muted"), read("--line-solid"), read("--accent")];
   return {
     darkMode: false,
     useGradient: false,
     dropShadow: "none",
-    fontSize: "13px",
+    fontSize: "14px",
     background: chrome,
     primaryColor: node,
     primaryTextColor: fg,
@@ -98,7 +100,7 @@ async function loadMermaid(theme: Theme) {
       fontFamily: "inherit",
       layout: "dagre",
       htmlLabels: false,
-      flowchart: { htmlLabels: false },
+      flowchart: { htmlLabels: false, nodeSpacing: 56, rankSpacing: 60, padding: 14 },
     });
   }
   return mermaid;
@@ -121,20 +123,31 @@ export function DiagramPlayer({
   onFocus,
   follow,
   stepLink,
+  variant = "panel",
+  initialStep = 0,
+  onStep,
+  onFollowAlong,
+  followId,
 }: {
   steps: DiagramStep[];
   onFocus: (f: Focus) => void;
   follow: boolean;
   stepLink?: (step: number) => ReactNode;
+  variant?: Variant;
+  initialStep?: number;
+  onStep?: (step: number) => void;
+  onFollowAlong?: (at: { step: number }) => void;
+  followId?: string;
 }) {
   const theme = useSyncExternalStore(subscribeTheme, getTheme);
-  const [i, setI] = useState(0);
+  const [i, setI] = useState(initialStep);
   const [playing, setPlaying] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [rendered, setRendered] = useState(false);
   const host = useRef<HTMLDivElement>(null);
   const prevKeys = useRef<Set<string>>(new Set());
   const prevStep = useRef(-1);
+  const reportStep = useEvent((step: number) => void onStep?.(step));
 
   useEffect(() => {
     let live = true;
@@ -155,6 +168,8 @@ export function DiagramPlayer({
         setRendered(true);
         const el = host.current.querySelector("svg");
         if (!el) return;
+        el.style.removeProperty("max-width");
+        el.style.setProperty("--dw", String(el.viewBox.baseVal.width || 480));
         const keys = elementKeys(el);
         const forward = i === prevStep.current + 1;
         if (forward && prevKeys.current.size) {
@@ -188,8 +203,11 @@ export function DiagramPlayer({
   useEffect(() => {
     const step = steps[i];
     if (follow && step && (step.filePath || step.sectionKey)) onFocus({ sectionKey: step.sectionKey, filePath: step.filePath, line: step.line });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [i, steps]);
+
+  useEffect(() => {
+    reportStep(i);
+  }, [i, reportStep]);
 
   useEffect(() => {
     if (!playing) return;
@@ -206,8 +224,14 @@ export function DiagramPlayer({
 
   const step = steps[i];
   const last = steps.length - 1;
+  const staged = variant === "stage";
+  const count = (
+    <span className="muted small steps-count">
+      {i + 1}/{steps.length}
+    </span>
+  );
   return (
-    <div className="diagram">
+    <div className={`diagram diagram-${variant}`}>
       <div className={`diagram-canvas ${err ? "failed" : ""}`} ref={host} aria-busy={!rendered} />
       {!rendered && <p className="muted small diagram-loading">Loading diagram…</p>}
       {err && (
@@ -221,11 +245,18 @@ export function DiagramPlayer({
           <pre>{err}</pre>
         </div>
       )}
-      <div className="diagram-caption" aria-live="polite">
-        <strong>{step?.title}</strong>
-        {step?.caption && <span> — {step.caption}</span>}
+      <div className={staged ? "sr-only" : "diagram-band"}>
+        <div className="diagram-caption" aria-live="polite">
+          <strong>{step?.title}</strong>
+          {step?.caption && (
+            <>
+              <span className="caption-dash"> — </span>
+              <span className="caption-text">{step.caption}</span>
+            </>
+          )}
+        </div>
+        {stepLink?.(i)}
       </div>
-      {stepLink?.(i)}
       <div className="diagram-controls">
         <button className="ghost small icon" onClick={() => setI(Math.max(0, i - 1))} disabled={i === 0} aria-label="Previous step" title="Previous step">
           <Icon name="arrow-left" size={14} />
@@ -248,22 +279,42 @@ export function DiagramPlayer({
         <button className="ghost small icon" onClick={() => setI(Math.min(last, i + 1))} disabled={i >= last} aria-label="Next step" title="Next step">
           <Icon name="arrow-right" size={14} />
         </button>
-        <div className="steps-dots">
-          {steps.map((s, j) => (
-            <button
-              key={j}
-              className={`dot ${j === i ? "active" : ""}`}
-              title={s.title}
-              aria-label={`Step ${j + 1}: ${s.title}`}
-              aria-current={j === i ? "step" : undefined}
-              onClick={() => setI(j)}
-            />
-          ))}
-        </div>
-        <span className="muted small">
-          {i + 1}/{steps.length}
-        </span>
+        {staged ? (
+          <span className="spacer" />
+        ) : (
+          <div className="steps-dots">
+            {steps.map((s, j) => (
+              <button
+                key={j}
+                className={`dot ${j === i ? "active" : ""}`}
+                title={s.title}
+                aria-label={`Step ${j + 1}: ${s.title}`}
+                aria-current={j === i ? "step" : undefined}
+                onClick={() => setI(j)}
+              />
+            ))}
+          </div>
+        )}
+        {count}
+        {onFollowAlong && <FollowButton id={followId} onClick={() => onFollowAlong({ step: i })} />}
       </div>
+      {staged && (
+        <ol className="stage-steps" aria-label="Steps" onKeyDown={rove}>
+          {steps.map((s, j) => (
+            <li key={j} className={j === i ? "active" : ""}>
+              <button className="list-button" aria-label={`Step ${j + 1}: ${s.title}`} aria-current={j === i ? "step" : undefined} onClick={() => setI(j)}>
+                <span className="stage-step-num" aria-hidden>
+                  {j + 1}
+                </span>
+                <span className="stage-step-text">
+                  <span className="stage-step-title">{s.title}</span>
+                  {s.caption && <span className="stage-step-caption">{s.caption}</span>}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ol>
+      )}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { ApiError, api, owns, type Comment, type DiffManifest, type Line, type PR, type Proposal, type Review, type Range, type Section, type Walkthrough } from "../lib/api";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { ApiError, api, owns, type Comment, type DiffManifest, type Line, type Media, type PR, type Proposal, type Review, type Range, type Section, type Walkthrough } from "../lib/api";
 import { useHunkLines } from "../lib/hunks";
 import type { ContentProblem } from "../lib/revisionBinding";
 import { ago, disambiguatePaths, sectionLabel, short, useKey, useMediaQuery, useStoredFlag, useTitle } from "../lib/util";
@@ -23,7 +23,9 @@ import { GitHubNotice, PRSyncIndicator, SyncBadge } from "../components/SyncStat
 import { OverviewCard, useDescriptionDraft } from "../components/OverviewCard";
 import { OverviewEvidence, type EvidenceCheck } from "../components/OverviewEvidence";
 import { SectionEvidence } from "../components/SectionEvidence";
-import { placedInSections } from "../lib/evidence";
+import { FollowStage } from "../components/FollowStage";
+import { focusFollowButton } from "../components/follow";
+import { canFollow, followKey, placedInSections, type FollowAlong, type FollowAt } from "../lib/evidence";
 
 export function PRPage({ id, since }: { id: number; since?: string }) {
   const qc = useQueryClient();
@@ -102,9 +104,12 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const viewedQueue = useRef<Promise<unknown>>(Promise.resolve());
   const viewedSeq = useRef(0);
   const diffRef = useRef<DiffViewHandle>(null);
-  const docks = useMediaQuery(DOCKS);
+  const [stage, setStage] = useState<Stage | null>(null);
+  const staged = stage ? mediaItems?.find((m) => m.id === stage.media.id && canFollow(m)) : undefined;
+  const following = !!staged;
+  const docks = useMediaQuery(DOCKS) && !following;
   const narrow = !docks;
-  const railDrawer = useMediaQuery("(max-width: 860px), (max-height: 560px)");
+  const railDrawer = useMediaQuery("(max-width: 860px), (max-height: 560px)") || following;
   const phone = useMediaQuery("(max-width: 860px) and (min-height: 561px)");
   const [pinned, setPinned] = useStoredFlag("unbottle.inspector.pinned", false);
   const [sideOpen, setSideOpen] = useState(() => pinned && window.matchMedia(DOCKS).matches);
@@ -149,6 +154,40 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
     if (!open && from && (narrow || leaving)) requestAnimationFrame(() => focusTrigger(from));
   };
   const [help, setHelp] = useState(false);
+  const leftStage = useRef<Stage | null>(null);
+  const [mediaShown, setMediaShown] = useState<number | undefined>();
+  const followAlong: FollowAlong = {
+    staged: staged?.id,
+    start: (m, at, from) => {
+      setStage({ media: m, at, from, scrollTop: stage?.scrollTop ?? diffRef.current?.scrollTop() ?? 0, side: stage?.side ?? sideOpen });
+      setSideOpen(false);
+      setOutlineOpen(false);
+      diffRef.current?.announce("Follow-along on");
+    },
+    exit: () => {
+      leftStage.current = stage;
+      setMediaShown(stage?.media.id);
+      setOutlineOpen(false);
+      setSideOpen(!!stage?.side);
+      setStage(null);
+      diffRef.current?.announce("Follow-along off");
+    },
+  };
+  useEffect(() => {
+    if (stage && mediaItems && !staged) followAlong.exit();
+  }, [stage, mediaItems, staged]);
+  useLayoutEffect(() => {
+    const left = leftStage.current;
+    if (stage || !left) return;
+    leftStage.current = null;
+    let frames = RESTORE_FRAMES;
+    const restore = () => {
+      diffRef.current?.scrollTo(left.scrollTop);
+      if (--frames > 0) requestAnimationFrame(restore);
+      else focusFollowButton(followKey(left.media, left.from));
+    };
+    restore();
+  }, [stage]);
   const published = comments.data?.filter((c) => !c.pending).length ?? 0;
   const drafts = (comments.data?.length ?? 0) - published;
   const tab: SideTab | undefined =
@@ -283,6 +322,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
         if (help) setHelp(false);
         else if (outlineOpen) toggleOutline(false);
         else if (sideOpen && !popoverOpen.current && (narrow || !pinned)) toggleSide(false);
+        else if (following && !popoverOpen.current && !document.fullscreenElement) followAlong.exit();
         else return;
       } else if (help) return;
       else if (e.key === "j") diffRef.current?.next("hunk", 1);
@@ -302,7 +342,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
       else return;
       e.preventDefault();
     },
-    [help, outlineOpen, narrow, sideOpen, pinned, rail, railDrawer, tab],
+    [help, outlineOpen, narrow, sideOpen, pinned, rail, railDrawer, tab, stage, following],
   );
 
   if (pr.isPending) return <PRSkeleton />;
@@ -524,6 +564,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           check={evidenceCheck}
           shown={() => ({ files: manifest.data?.files ?? [], sections: hasFiles ? sections : [] })}
           onGo={(target) => setFocus({ ...target })}
+          follow={followAlong}
         />
       </OverviewCard>
       {manifest.isLoading && (
@@ -591,7 +632,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
         </button>
       </AppBar>
 
-      <div className={["pr-body", sideOpen && "side-open", sideOpen && docks && "side-docked", !rail && !railDrawer && "rail-closed", outlineOpen && "outline-open"].filter(Boolean).join(" ")}>
+      <div className={["pr-body", sideOpen && "side-open", sideOpen && docks && "side-docked", !rail && !railDrawer && "rail-closed", outlineOpen && "outline-open", following && "following"].filter(Boolean).join(" ")}>
         <button
           className="drawer-backdrop"
           aria-hidden
@@ -762,6 +803,10 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           )}
         </nav>
 
+        {staged && stage && (
+          <FollowStage key={staged.id} media={staged} at={stage.at} sections={sections} inert={drawerOpen} onFocus={(f) => setFocus({ ...f, linked: true })} onExit={followAlong.exit} />
+        )}
+
         <main className="diff-pane" id="main-content" tabIndex={-1} ref={mainRef} inert={drawerOpen || undefined}>
           <DiffView
             ref={diffRef}
@@ -788,6 +833,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                     }
                     shown={() => ({ files: manifest.data?.files ?? [], sections })}
                     onGo={(target) => setFocus({ ...target })}
+                    follow={followAlong}
                   />
                 )
               );
@@ -899,6 +945,8 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                   codeOnScreen={codeOnScreen}
                   onLinkingCode={setLinkingCode}
                   canPlace={canWrite}
+                  follow={followAlong}
+                  initial={mediaShown}
                 />
               )
             )}
@@ -948,7 +996,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
         )}
       </div>
       <BatchBar />
-      {phone && (
+      {phone && !following && (
         <nav className="bottom-bar" aria-label="Panels">
           <button className="panel-trigger" data-panel="walkthrough" aria-expanded={outlineOpen} aria-controls="walkthrough-rail" onClick={() => toggleOutline(!outlineOpen)}>
             <Icon name="panel-left" size={18} />
@@ -986,6 +1034,9 @@ function SectionMarker({ ordinal, done, total }: { ordinal: number; done: number
     </span>
   );
 }
+
+type Stage = { media: Media; at: FollowAt; from: string; scrollTop: number; side: boolean };
+const RESTORE_FRAMES = 4;
 
 type SideTab = "media" | "details" | "conversation";
 const SIDE_TABS: SideTab[] = ["media", "details", "conversation"];

@@ -1,14 +1,12 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type CSSProperties } from "react";
 import type { Media } from "../lib/api";
 import "./media.css";
 
-// Before/after comparison: the "after" image sits on top, clipped to the slider position,
-// so dragging (or the arrow keys) reveals one over the other.
 export function CompareSlider({ media, loading }: { media: Media; loading?: "lazy" }) {
   const [pos, setPos] = useState(50);
   const [broken, setBroken] = useState(false);
-  // Remounting the images retries them after a failed load.
   const [attempt, setAttempt] = useState(0);
+  const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
 
@@ -35,8 +33,9 @@ export function CompareSlider({ media, loading }: { media: Media; loading?: "laz
     );
 
   const shown = Math.round(pos);
+  const size = natural && ({ "--ar": natural.width / natural.height, "--nw": natural.width } as CSSProperties);
   return (
-    <div className="compare">
+    <div className="compare" style={size ?? undefined}>
       <div
         ref={box}
         className="compare-box"
@@ -49,7 +48,18 @@ export function CompareSlider({ media, loading }: { media: Media; loading?: "laz
         onPointerUp={() => (dragging.current = false)}
         onPointerCancel={() => (dragging.current = false)}
       >
-        <img key={`b${attempt}`} loading={loading} src={media.beforeUrl} alt={`${media.title} (before)`} draggable={false} onError={() => setBroken(true)} />
+        <img
+          key={`b${attempt}`}
+          loading={loading}
+          src={media.beforeUrl}
+          alt={`${media.title} (before)`}
+          draggable={false}
+          onLoad={(e) => {
+            const { naturalWidth: width, naturalHeight: height } = e.currentTarget;
+            if (width && height) setNatural({ width, height });
+          }}
+          onError={() => setBroken(true)}
+        />
         <img
           key={`a${attempt}`}
           loading={loading}

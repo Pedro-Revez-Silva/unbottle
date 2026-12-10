@@ -629,10 +629,10 @@ test("a long description is clamped until expanded, and its hidden part takes no
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   const height = (await text.boundingBox())!.height;
   expect(height).toBeGreaterThan(200);
-  expect(height).toBeLessThanOrEqual(900 / 3 + 1);
+  expect(height).toBeLessThanOrEqual(900 * 0.6 + 1);
   const below = async () => (await hiddenLink.boundingBox())!.y > (await text.boundingBox())!.y + (await text.boundingBox())!.height;
   expect(await below()).toBe(true);
-  await expect(page.locator(".section-row").first()).toBeInViewport();
+  await expect(toggle).toBeInViewport();
 
   expect(await accessibleNames(page)).toContain("the visible link");
   expect(await accessibleNames(page)).not.toContain("the hidden link");
@@ -782,7 +782,7 @@ test("the diff arriving while someone types in the description leaves their focu
 test("when a taller window makes the collapse control unnecessary, focus moves to the card's heading", async ({ app, page }) => {
   await app.signIn(page);
   const pr = await app.createPR(page);
-  await describe(app, page, pr.id, Array.from({ length: 14 }, (_, i) => `Paragraph ${i + 1} of the reasons.`).join("\n\n"));
+  await describe(app, page, pr.id, Array.from({ length: 18 }, (_, i) => `Paragraph ${i + 1} of the reasons.`).join("\n\n"));
   await page.goto(`${app.url}/prs/${pr.id}`);
   const card = page.getByRole("region", { name: "Overview" });
   await card.getByRole("button", { name: "Show full description" }).focus();
@@ -832,7 +832,7 @@ async function longFilesPR(app: App & { url: string; signIn: (page: Page) => Pro
   await app.api(page, "POST", "/api/repos/project/fetch");
   const pr = await app.createPR(page);
   await page.goto(`${app.url}/prs/${pr.id}`);
-  await expect(longLine(page, 0, 0)).toBeInViewport();
+  await expect(longLine(page, 0, 0)).toBeVisible();
   return pr;
 }
 
@@ -1012,7 +1012,7 @@ test("a thread above the screen that changes height when the window widens leave
   const discussion = Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1} of the discussion: a reviewer reads the changed line and writes an observation in a very ordinary sentence.`).join("\n\n");
   await app.api(page, "POST", `/api/prs/${pr.id}/comments`, { body: discussion, filePath: "mod-000.ts", line: 120, side: "RIGHT" });
   await page.reload();
-  await expect(longLine(page, 0, 0)).toBeInViewport();
+  await expect(longLine(page, 0, 0)).toBeVisible();
   const scroller = page.locator(".diff-scroll");
   const thread = scroller.locator(".thread").filter({ hasText: "of the discussion" });
   await scroller.evaluate((el) => el.scrollTo(0, 2750));

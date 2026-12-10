@@ -1,4 +1,4 @@
-import { useVirtualizer, type Range, type Virtualizer } from "@tanstack/react-virtual";
+import { elementScroll, useVirtualizer, type Range, type Virtualizer } from "@tanstack/react-virtual";
 import { flushSync } from "react-dom";
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { api, owns, type Annotation, type Comment, type DiffManifest, type FileDiff, type Hunk, type Line, type MoveRef, type Section } from "../lib/api";
@@ -13,7 +13,7 @@ import { useThreadLink, useThreadLinked } from "../lib/threadLink";
 import { Icon } from "./Icons";
 import { SyncBadge } from "./SyncStatus";
 
-export type Focus = { sectionKey?: string; filePath?: string; line?: number; side?: "LEFT" | "RIGHT"; hunkId?: string };
+export type Focus = { sectionKey?: string; filePath?: string; line?: number; side?: "LEFT" | "RIGHT"; hunkId?: string; linked?: boolean };
 
 export type DiffViewHandle = {
   focus: (f: Focus) => void;
@@ -23,6 +23,9 @@ export type DiffViewHandle = {
   commentCurrent: () => void;
   toggleWrap: () => void;
   scrollToTop: () => void;
+  scrollTop: () => number;
+  scrollTo: (top: number) => void;
+  announce: (text: string) => void;
   codeOnScreen: () => { sectionKey: string; filePath: string } | undefined;
 };
 
@@ -66,10 +69,16 @@ const SPAN_STEP_LINES = 10;
 const PAGE_END = 80;
 const LOOKAHEAD_LINES = 430;
 
+const scrollNow: typeof elementScroll<HTMLDivElement> = (offset, options, instance) => {
+  elementScroll(offset, options, instance);
+  if (options.adjustments === undefined && options.behavior !== "smooth" && instance.scrollElement) instance.scrollOffset = instance.scrollElement.scrollTop;
+};
+
 type FileRowT = RowOf<"file">;
 type HunkRowT = RowOf<"hunk">;
 type CtxRowT = RowOf<"ctx">;
 type ThreadRowT = RowOf<"thread">;
+type Highlight = { file: string; line: number; left?: boolean; linked?: boolean };
 type ThreadMark = { roots: number[]; state: "open" | "resolved" | "pending" };
 
 export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, ref) {
@@ -78,7 +87,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   const [expandedGenerated, setExpandedGenerated] = useState<Set<string>>(() => new Set());
   const [composer, setComposer] = useState<{ hunkId: string; line: number; side: "LEFT" | "RIGHT" } | null>(null);
   const [extraCtx, setExtraCtx] = useState<Map<string, { start: number; lines: string[] }>>(() => new Map());
-  const [highlightLine, setHighlightLine] = useState<{ file: string; line: number; left?: boolean } | null>(null);
+  const [highlightLine, setHighlightLine] = useState<Highlight | null>(null);
   const [showViewed, setShowViewed] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   const [dimMoved, setDimMoved] = useState(true);
@@ -280,6 +289,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     estimateSize: (i) => estimateRow(rows[i], lineH),
     getItemKey,
     rangeExtractor,
+    scrollToFn: scrollNow,
     scrollMargin: listTop,
     scrollPaddingStart: dockH,
     paddingEnd: embedded ? roomAfterLastSection : Math.max(roomAfterLastSection, PAGE_END),
@@ -488,7 +498,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
           p.requestLines([h.id]);
         }
       }
-      setHighlightLine({ file: f.filePath, line: f.line, left });
+      setHighlightLine({ file: f.filePath, line: f.line, left, linked: f.linked });
     }
     if (idx < 0 && f.hunkId) idx = rows.findIndex((r) => r.t === "hunk" && r.hunk.id === f.hunkId);
     const fileRowIn = (sectionKey?: string) => rows.findIndex((r) => r.t === "file" && r.file.path === f.filePath && (!sectionKey || r.sectionKey === sectionKey));
@@ -670,6 +680,9 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     },
     toggleWrap: () => hasFiles && setWrap(!wrap),
     scrollToTop: () => v.scrollToOffset(0),
+    scrollTop: liveOffset,
+    scrollTo: (top) => v.scrollToOffset(top),
+    announce: setAnnouncement,
   }));
 
   const codeOnScreen = () => {
@@ -1174,7 +1187,7 @@ const LineRow = memo(function LineRow({
   i: number;
   lines?: Line[];
   moves?: MoveRef[];
-  highlighted: { file: string; line: number; left?: boolean } | null;
+  highlighted: Highlight | null;
   onComment?: (hunkId: string, line: number, side: "LEFT" | "RIGHT") => void;
   onJump: (f: Focus) => void;
   cols: number;
@@ -1199,7 +1212,7 @@ const LineRow = memo(function LineRow({
   const moveLink = mv && num === mv.start;
   const cut = !open && cols > 0 && l.t.length * 4 > cols && textCols(l.t) > cols - (moveLink ? 30 : 0) - (l.noeol ? 2 : 0);
   return (
-    <div className={`line ${cls}${moveCls} ${hl ? "focus" : ""} ${open ? "open" : ""}${mark ? ` has-thread thread-${mark.state}` : ""}${linked ? " linked" : ""}`} data-line={rowKey}>
+    <div className={`line ${cls}${moveCls} ${hl ? "focus" : ""} ${open ? "open" : ""}${mark ? ` has-thread thread-${mark.state}` : ""}${linked || (hl && highlighted.linked) ? " linked" : ""}`} data-line={rowKey}>
       <span className="ln" onClick={() => onComment?.(hunkId, num, side)}>
         {l.o ?? ""}
       </span>

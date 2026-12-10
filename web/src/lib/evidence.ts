@@ -14,6 +14,16 @@ const diagramShown = (m: Media) => m.kind === "diagram" && !!m.diagram?.steps.le
 const videoShown = (m: Media) => m.kind === "video" && !!m.url;
 const inOverview = (m: Media) => m.placement?.place === "overview" && (compareShown(m) || diagramShown(m) || videoShown(m));
 
+export type FollowAt = { sec?: number; step?: number };
+export type FollowAlong = { staged?: number; start: (media: Media, at: FollowAt, from: string) => void; exit: () => void };
+
+export function canFollow(m: Media) {
+  if (m.kind === "video") return videoShown(m) && m.status === "ready" && m.chapters.length > 0;
+  return m.kind === "diagram" && !!m.diagram?.steps.some((s) => s.filePath || s.sectionKey);
+}
+
+export const followKey = (m: Media, from: string) => `${from}:${m.id}`;
+
 export function withPlacement(list: MediaList | undefined, id: number, placement: MediaPlacement | undefined): MediaList | undefined {
   return list && { ...list, media: list.media.map((m) => (m.id === id ? { ...m, placement } : m)) };
 }

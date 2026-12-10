@@ -107,7 +107,22 @@ test("every file is a card with its cap, lines and foot in one column, 14 px fro
   await app.signIn(page);
   await chapteredPR(app, page);
   await page.setViewportSize({ width: 1440, height: 2400 });
-  await expect.poll(() => page.locator(".vlist .file-row").count()).toBeGreaterThanOrEqual(4);
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const kinds = [...document.querySelectorAll<HTMLElement>(".vlist > .vrow")].sort((x, y) => Number(x.dataset.index) - Number(y.dataset.index));
+        let open = false;
+        let whole = 0;
+        let lines = 0;
+        for (const row of kinds) {
+          if (row.dataset.t === "file") [open, lines] = [true, 0];
+          else if (row.dataset.t === "file-end" && open && lines) [open, whole] = [false, whole + 1];
+          else lines += row.querySelectorAll(".line").length;
+        }
+        return whole;
+      }),
+    )
+    .toBeGreaterThanOrEqual(4);
   const cards = await page.evaluate(() => {
     const rows = [...document.querySelectorAll<HTMLElement>(".vlist > .vrow")].sort((a, b) => Number(a.dataset.index) - Number(b.dataset.index));
     const starts = rows.flatMap((row, i) => (row.dataset.t === "file" ? [i] : []));

@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import type { Media, Section } from "../lib/api";
-import { placedCount, type CodeShown, type CodeTarget } from "../lib/evidence";
+import { placedCount, type CodeShown, type CodeTarget, type FollowAlong } from "../lib/evidence";
 import { CompareSlider } from "./CompareSlider";
 import { Icon, MEDIA_ICON } from "./Icons";
 import { EvidenceCheckNote, EvidenceFigure, PlacedDiagram, type EvidenceCheck } from "./OverviewEvidence";
@@ -15,6 +15,7 @@ type Props = {
   onOpen: (open: boolean) => void;
   shown: () => CodeShown;
   onGo: (target: CodeTarget) => void;
+  follow?: FollowAlong;
 };
 
 const SUMMARY_NOUN: Partial<Record<Media["kind"], string>> = { compare: "Before/after", diagram: "Diagram" };
@@ -26,19 +27,21 @@ function focusSectionHeading(sectionKey: string) {
   heading.focus({ preventScroll: true });
 }
 
-export function SectionEvidence({ prId, section, media, canPlace, check, open, onOpen, shown, onGo }: Props) {
+export function SectionEvidence({ prId, section, media, canPlace, check, open, onOpen, shown, onGo, follow }: Props) {
   const details = useRef<HTMLDetailsElement>(null);
   const changed = media.some((m) => m.stale);
   const summary = media.length === 1 ? `${SUMMARY_NOUN[media[0].kind]}: ${media[0].title}` : placedCount(media);
   return (
     <details ref={details} className="section-evidence" open={open} onToggle={(e) => e.currentTarget.open !== open && onOpen(e.currentTarget.open)}>
       <summary className={changed ? "warn" : undefined}>
-        <Icon name={MEDIA_ICON[media[0].kind]} size={13} />
-        <span>
+        <span className="section-evidence-tile">
+          <Icon name={MEDIA_ICON[media[0].kind]} size={16} />
+        </span>
+        <span className="section-evidence-name">
           {summary}
           {changed && " · changed since attached"}
         </span>
-        <Icon name="chevron-right" size={13} />
+        <Icon name="chevron-right" size={16} />
       </summary>
       {open && (
         <div className="overview-evidence">
@@ -59,7 +62,7 @@ export function SectionEvidence({ prId, section, media, canPlace, check, open, o
                     : undefined
                 }
               >
-                {m.kind === "diagram" ? <PlacedDiagram media={m} shown={shown} onGo={onGo} within={section} /> : <CompareSlider media={m} />}
+                {m.kind === "diagram" ? <PlacedDiagram media={m} shown={shown} onGo={onGo} within={section} follow={follow} from={`section:${section.key}`} /> : <CompareSlider media={m} />}
               </EvidenceFigure>
             ))}
           </div>
