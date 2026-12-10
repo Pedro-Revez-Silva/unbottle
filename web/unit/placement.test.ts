@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Comment, DiffManifest, Hunk } from "../src/lib/api";
-import { earlierByFile, earlierNote, whereabouts, writtenOn } from "../src/lib/placement";
+import { anchorOf, earlierByFile, earlierNote, whereabouts, writtenOn } from "../src/lib/placement";
 
 const H = "f".repeat(40);
 const A = "a".repeat(40);
@@ -78,5 +78,31 @@ describe("where a line comment from an earlier revision is drawn", () => {
     const c = comment({ placement: { revision: H, path: "b.go", reason: "changed" } });
     expect(earlierByFile([c], manifest).get("b.go")).toBe(1);
     expect(earlierByFile([c], manifest).get("a.go")).toBeUndefined();
+  });
+});
+
+describe("the diff line a comment is anchored to", () => {
+  const files = new Map(manifest.files.map((f) => [f.path, f]));
+  const hunks = new Set(["h1", "h2"]);
+  const at = (c: Comment, where = whereabouts(c, manifest)) => anchorOf(c, where, files, hunks);
+
+  test("a comment on the revision on screen keeps its own hunk, side and line", () => {
+    expect(at(comment({ commitSha: H, side: "LEFT" }))).toEqual({ hunkId: "h1", side: "LEFT", line: 4 });
+  });
+
+  test("without a known hunk, the hunk covering its line in that file is used", () => {
+    expect(at(comment({ commitSha: H, hunkId: undefined, line: 34 }))).toEqual({ hunkId: "h2", side: "RIGHT", line: 34 });
+    expect(at(comment({ commitSha: H, hunkId: "gone", line: 35 }))).toBeUndefined();
+    expect(at(comment({ commitSha: H, hunkId: undefined, filePath: "other.go" }))).toBeUndefined();
+  });
+
+  test("a followed comment is anchored where its line is now, on the new side", () => {
+    const c = comment({ placement: { revision: H, path: "a.go", line: 31, side: "RIGHT" } });
+    expect(at(c)).toEqual({ hunkId: "h2", side: "RIGHT", line: 31 });
+  });
+
+  test("a comment left on an earlier version, or on the whole PR, has no line", () => {
+    expect(at(comment({ placement: { revision: H, reason: "changed" } }))).toBeUndefined();
+    expect(at(comment({ commitSha: H, filePath: undefined }))).toBeUndefined();
   });
 });

@@ -3,11 +3,13 @@ import { flushSync } from "react-dom";
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, owns, type Annotation, type Comment, type DiffManifest, type FileDiff, type Hunk, type Line, type MoveRef, type Section } from "../lib/api";
 import { useHighlight, type Token } from "../lib/highlight";
-import { ago, useEvent, useMediaQuery, useStoredFlag } from "../lib/util";
+import { ago, sectionLabel, useEvent, useMediaQuery, useStoredFlag } from "../lib/util";
 import { markdown } from "../lib/markdown";
 import { annotationsAt, indexAnnotations } from "../lib/annotations";
 import { useCommentActions, useCommentCtx } from "../lib/comments";
-import { earlierByFile, rootOf, whereabouts, writtenOn } from "../lib/placement";
+import { anchorOf, earlierByFile, rootOf, whereabouts, writtenOn } from "../lib/placement";
+import { useThreadLink, useThreadLinked } from "../lib/threadLink";
+import { Icon } from "./Icons";
 import { SyncBadge } from "./SyncStatus";
 
 // side "LEFT" makes line an old-file line number (a deleted line), as for comments.
@@ -30,6 +32,7 @@ export type DiffViewHandle = {
   next: (kind: "hunk" | "section" | "file", dir: 1 | -1) => void;
   nextThread: (dir: 1 | -1) => boolean;
   toggleViewedCurrent: () => void;
+  commentCurrent: () => void;
   toggleWrap: () => void;
   codeOnScreen: () => { sectionKey: string; filePath: string } | undefined;
 };
@@ -84,10 +87,13 @@ const isCodeRow = (r: Row): r is CodeRow => r.t === "file" || r.t === "hunk" || 
 type HunkRowT = Extract<Row, { t: "hunk" }>;
 type LinesRowT = Extract<Row, { t: "lines" }>;
 type CtxRowT = Extract<Row, { t: "ctx" }>;
+type ThreadRowT = Extract<Row, { t: "thread" }>;
 type SpanRowT = LinesRowT | CtxRowT;
 const isSpan = (r: Row): r is SpanRowT => r.t === "lines" || r.t === "ctx";
 const spanKey = (kind: "l" | "c", hunkId: string, from: number, to: number) => (to - from === 1 ? `${kind}:${hunkId}:${from}` : `${kind}:${hunkId}:${from}-${to}`);
 const spanLineKey = /^([lc]):(.+):(\d+)$/;
+type ThreadMark = { roots: number[]; state: "open" | "resolved" | "pending" };
+const threadRoots = (comments: Comment[]) => comments.filter((c) => !c.parentId || !comments.some((x) => x.id === c.parentId));
 const lineRows = (r: Row) => (isSpan(r) ? r.to - r.from : 1);
 const lineRowAt = (rows: Row[], target: number) => {
   for (let i = 0, at = 0; i < rows.length; at += lineRows(rows[i]), i++) if (target < at + lineRows(rows[i])) return { i, line: target - at };
@@ -168,32 +174,13 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     return m;
   }, [p.manifest]);
 
-  // Threads attach to the hunk they were written on; GitHub-imported comments are matched by file+line.
   const threads = useMemo(() => {
     const byHunkLine = new Map<string, Comment[]>();
-    // Replies inherit their root's anchor server-side, so they land in the same thread.
     const byId = new Map(p.comments.map((c) => [c.id, c]));
     for (const c of p.comments) {
-      if (!c.filePath || !c.line) continue;
-      const where = whereabouts(rootOf(c, byId), p.manifest);
-      if (where.kind === "earlier") continue;
-      if (where.kind === "followed") {
-        const k = `${where.hunkId}:RIGHT:${where.line}`;
-        byHunkLine.set(k, [...(byHunkLine.get(k) ?? []), c]);
-        continue;
-      }
-      let hid = c.hunkId && hunks.has(c.hunkId) ? c.hunkId : "";
-      if (!hid) {
-        const f = files.get(c.filePath);
-        const h = f?.hunks.find((h) =>
-          c.side === "LEFT"
-            ? c.line! >= h.oldStart && c.line! < h.oldStart + Math.max(h.oldLines, 1)
-            : c.line! >= h.newStart && c.line! < h.newStart + Math.max(h.newLines, 1),
-        );
-        if (!h) continue;
-        hid = h.id;
-      }
-      const k = `${hid}:${c.side ?? "RIGHT"}:${c.line}`;
+      const at = anchorOf(c, whereabouts(rootOf(c, byId), p.manifest), files, hunks);
+      if (!at) continue;
+      const k = `${at.hunkId}:${at.side}:${at.line}`;
       byHunkLine.set(k, [...(byHunkLine.get(k) ?? []), c]);
     }
     return byHunkLine;
@@ -202,19 +189,30 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
 
   const annsByLine = useMemo(() => indexAnnotations(p.annotations), [p.annotations]);
   const annotatedPaths = useMemo(() => new Set(p.annotations.map((a) => a.path)), [p.annotations]);
-  const threadHunks = useMemo(() => new Set([...threads.keys()].map((k) => k.slice(0, k.lastIndexOf(":", k.lastIndexOf(":") - 1)))), [threads]);
+  const threadMarks = useMemo(() => {
+    const byHunk = new Map<string, Map<string, ThreadMark>>();
+    for (const [key, comments] of threads) {
+      const at = key.lastIndexOf(":", key.lastIndexOf(":") - 1);
+      const hid = key.slice(0, at);
+      const roots = threadRoots(comments);
+      const state = roots.some((c) => !c.resolved && !c.pending) ? "open" : roots.some((c) => c.pending) ? "pending" : "resolved";
+      const marks = byHunk.get(hid) ?? new Map<string, ThreadMark>();
+      byHunk.set(hid, marks.set(key.slice(at + 1), { roots: roots.map((c) => c.id), state }));
+    }
+    return byHunk;
+  }, [threads]);
   const scanned = useRef(new Map<string, Line[]>());
   const placingBodies = useMemo(() => {
     const next = new Map<string, Line[]>();
     for (const [hid, body] of p.lines) {
       const file = hunks.get(hid)?.file;
-      if (threadHunks.has(hid) || composer?.hunkId === hid || (file && (annotatedPaths.has(file.path) || (!!file.oldPath && annotatedPaths.has(file.oldPath))))) next.set(hid, body);
+      if (threadMarks.has(hid) || composer?.hunkId === hid || (file && (annotatedPaths.has(file.path) || (!!file.oldPath && annotatedPaths.has(file.oldPath))))) next.set(hid, body);
     }
     const prev = scanned.current;
     if (next.size === prev.size && [...next].every(([hid, body]) => prev.get(hid) === body)) return prev;
     scanned.current = next;
     return next;
-  }, [p.lines, hunks, threadHunks, composer, annotatedPaths]);
+  }, [p.lines, hunks, threadMarks, composer, annotatedPaths]);
   const ownRows = useMemo(() => {
     const m = new Map<string, Set<number>>();
     const own = (hid: string, line: number) => m.set(hid, (m.get(hid) ?? new Set()).add(line));
@@ -308,7 +306,8 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     return out;
   }, [p.sections, p.sectionEvidence, p.viewed, placingBodies, p.readOnly, p.canComment, files, hunks, threads, annsByLine, ownRows, wrap, composer, collapsedFiles, expandedGenerated, extraCtx, showViewed]);
 
-  const lineH = useMediaQuery("(pointer: coarse)") ? LINE_H_COARSE : LINE_H;
+  const coarse = useMediaQuery("(pointer: coarse)");
+  const lineH = coarse ? LINE_H_COARSE : LINE_H;
   const getItemKey = useCallback((i: number) => rows[i].key, [rows]);
   const virtualizer = useRef<Virtualizer<HTMLDivElement, Element> | null>(null);
   const [, setScrolled] = useState("");
@@ -619,8 +618,40 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     }
   }, [p.lines, jump]);
 
+  const threadLink = useThreadLink();
+  const pendingComment = useRef<string | null>(null);
+  const revealComposer = useRef(false);
+  const commentOnHunk = useEvent((hunkId: string) => {
+    const body = p.lines.get(hunkId);
+    if (!body) {
+      pendingComment.current = hunkId;
+      p.requestLines([hunkId]);
+      return;
+    }
+    pendingComment.current = null;
+    const l = body.find((x) => x.k !== " ") ?? body[0];
+    if (!l) return;
+    revealComposer.current = true;
+    setComposer(l.k === "-" ? { hunkId, line: l.o!, side: "LEFT" } : { hunkId, line: l.n!, side: "RIGHT" });
+  });
+  useEffect(() => {
+    const hunkId = pendingComment.current;
+    if (hunkId && p.lines.has(hunkId)) commentOnHunk(hunkId);
+  }, [p.lines, commentOnHunk]);
+  useLayoutEffect(() => {
+    if (!composer || !revealComposer.current) return;
+    revealComposer.current = false;
+    const i = rows.findIndex((r) => r.t === "composer");
+    const at = v.measurementsCache[i];
+    const el = parentRef.current;
+    if (!el || !at) return;
+    if (at.start < el.scrollTop + FILE_H || at.end > el.scrollTop + el.clientHeight) v.scrollToIndex(i, { align: "center" });
+    el.querySelector<HTMLTextAreaElement>(".vrow > .composer textarea")?.focus({ preventScroll: true });
+  }, [composer]);
+
   useEffect(() => {
     pendingFocus.current = null;
+    pendingComment.current = null;
   }, [p.diffKey]);
 
   useImperativeHandle(ref, () => ({
@@ -646,12 +677,17 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     nextThread: (dir) => {
       const lead = liveLeadHeight();
       const start = lead > 0 && liveOffset() < lead - 1 ? -1 : indexAt(liveOffset() + 1);
-      const isOpenThread = (r: Row) => r.t === "thread" && !r.comments.every((c) => c.resolved);
+      const isOpenThread = (r: Row): r is ThreadRowT => r.t === "thread" && !r.comments.every((c) => c.resolved);
+      const landOnThread = (i: number, r: ThreadRowT) => {
+        v.scrollToIndex(i, { align: "center" });
+        setAnnouncement(`Unresolved thread on ${r.file.path}`);
+        const roots = threadRoots(r.comments);
+        threadLink?.activate((roots.find((c) => !c.resolved) ?? roots[0]).id, "diff");
+      };
       for (let i = start + dir; i >= 0 && i < rows.length; i += dir) {
         const r = rows[i];
         if (isOpenThread(r)) {
-          v.scrollToIndex(i, { align: "center" });
-          if (r.t === "thread") setAnnouncement(`Unresolved thread on ${r.file.path}`);
+          landOnThread(i, r);
           return true;
         }
       }
@@ -659,8 +695,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       for (let i = dir > 0 ? 0 : rows.length - 1; i >= 0 && i < rows.length && i !== start; i += dir) {
         const r = rows[i];
         if (isOpenThread(r)) {
-          v.scrollToIndex(i, { align: "center" });
-          if (r.t === "thread") setAnnouncement(`Unresolved thread on ${r.file.path}`);
+          landOnThread(i, r);
           return true;
         }
       }
@@ -681,6 +716,15 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
         const target = Math.max(0, lineRowsBefore(j) - (showViewed ? 0 : r.hunk.count));
         requestAnimationFrame(() => landOnLineRow(target));
       }
+    },
+    commentCurrent: () => {
+      if (!p.canComment || p.readOnly) return;
+      const i = currentHunkIndex();
+      const first = i < 0 ? rows.findIndex((r) => r.t === "hunk") : i;
+      const r = rows[first];
+      if (r?.t !== "hunk" || (i < 0 && v.measurementsCache[first].start > liveOffset() + viewHeight)) setAnnouncement("No hunk on screen to comment on");
+      else if (r.collapsed) setAnnouncement(`The hunk in ${r.file.path} is marked viewed, so its lines are hidden`);
+      else commentOnHunk(r.hunk.id);
     },
     toggleWrap: () => hasFiles && setWrap(!wrap),
   }));
@@ -734,7 +778,10 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
 
   // Stable handlers for the memoized rows; they read the latest state when called.
   const onViewed = useEvent((ids: string[], val: boolean) => p.onViewed(ids, val));
-  const commentAt = useEvent((hunkId: string, line: number, side: "LEFT" | "RIGHT") => setComposer({ hunkId, line, side }));
+  const commentAt = useEvent((hunkId: string, line: number, side: "LEFT" | "RIGHT") => {
+    pendingComment.current = null;
+    setComposer({ hunkId, line, side });
+  });
 
   // When the diff gets shorter while a comment is being written (a phone rotating, a
   // foldable folding, a keyboard resizing the page), bring the comment box back into view.
@@ -808,7 +855,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
                 <input type="checkbox" checked={showViewed} onChange={(e) => setShowViewed(e.target.checked)} /> Show viewed
               </label>
             )}
-            <label className="check" title="De-emphasise code moved without changes, so real changes stand out">
+            <label className="check move-toggle" title="De-emphasise code moved without changes, so real changes stand out">
               <input type="checkbox" checked={dimMoved} onChange={(e) => setDimMoved(e.target.checked)} /> Dim moved code
             </label>
             <label className="check" title="Wrap long lines instead of cutting them off (w)">
@@ -827,7 +874,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
           <FileRow r={fileRow} viewed={fileRow.hunkIds.length > 0 && fileRow.hunkIds.every((id) => p.viewed.has(id))} onToggle={toggleStickyFile} onViewed={onViewed} readOnly={p.readOnly} earlier={earlierCounts.get(fileRow.file.path)} />
         </div>
       )}
-      <div className={`diff-scroll ${dimMoved ? "dim-moved" : ""} ${wrap ? "wrap-lines" : ""}`} ref={parentRef}>
+      <div className={`diff-scroll ${dimMoved ? "dim-moved" : ""} ${wrap ? "wrap-lines" : ""} ${p.canComment ? "can-comment" : ""}`} ref={parentRef}>
         {p.lead && <div ref={leadRef}>{p.lead}</div>}
         <div style={{ height: v.getTotalSize(), position: "relative" }}>
           <div className="line-probe" ref={probeRef} aria-hidden>
@@ -867,6 +914,8 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
                           open={openLines.has(spanKey("l", r.hunk.id, i, i + 1))}
                           onOpen={openLine}
                           rowKey={spanKey("l", r.hunk.id, i, i + 1)}
+                          marks={threadMarks.get(r.hunk.id)}
+                          coarse={coarse}
                         />
                       )
                     }
@@ -904,7 +953,7 @@ const SectionRow = memo(function SectionRow({ r }: { r: Extract<Row, { t: "secti
     <div className={`section-row ${r.section.auto ? "auto" : ""} ${total && r.viewed === total ? "done" : ""}`} id={`section-${r.section.key}`}>
       <div className="section-title">
         <span className="section-num">{r.index + 1}</span>
-        <h2>{r.section.title}</h2>
+        <h2>{sectionLabel(r.section.title, r.index + 1)}</h2>
         <span className="muted">
           {r.viewed}/{total} viewed
         </span>
@@ -930,6 +979,7 @@ const FileRow = memo(function FileRow({
   earlier?: number;
 }) {
   const f = r.file;
+  const base = f.path.lastIndexOf("/") + 1;
   return (
     <div className={`file-row ${viewed ? "viewed" : ""}`} onClick={() => onToggle(r)}>
       <button
@@ -941,14 +991,20 @@ const FileRow = memo(function FileRow({
           onToggle(r);
         }}
       >
-        {r.collapsed ? "▸" : "▾"}
+        <Icon name="chevron-right" size={14} />
       </button>
       <span className={`file-status status-${f.status}`} title={f.status}>
         {f.status[0].toUpperCase()}
       </span>
       <span className="path" title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}>
-        {f.oldPath && <span className="muted">{f.oldPath} → </span>}
-        {f.path}
+        {f.oldPath && (
+          <>
+            <span className="path-old">{f.oldPath}</span>
+            <span className="muted"> → </span>
+          </>
+        )}
+        {base > 0 && <span className="path-dir">{f.path.slice(0, base)}</span>}
+        <span className="path-base">{f.path.slice(base)}</span>
         {r.part > 1 && <span className="muted"> (continued)</span>}
       </span>
       {f.generated && <span className="tag">generated</span>}
@@ -985,8 +1041,8 @@ const HunkRow = memo(function HunkRow({
   return (
     <div className={`hunk-row ${r.viewed ? "viewed" : ""}`}>
       {!readOnly && (
-        <button className="link" title="Show 20 more lines above" aria-label="Show 20 more lines above" onClick={() => onExpand(r)}>
-          ↥
+        <button className="link hunk-expand" title="Show 20 more lines above" aria-label="Show 20 more lines above" onClick={() => onExpand(r)}>
+          <Icon name="unfold-vertical" size={14} />
         </button>
       )}
       <code>
@@ -1054,6 +1110,8 @@ const LineRow = memo(function LineRow({
   open,
   onOpen,
   rowKey,
+  marks,
+  coarse,
 }: {
   hunkId: string;
   path: string;
@@ -1063,26 +1121,29 @@ const LineRow = memo(function LineRow({
   highlighted: { file: string; line: number; left?: boolean } | null;
   onComment?: (hunkId: string, line: number, side: "LEFT" | "RIGHT") => void;
   onJump: (f: Focus) => void;
-  cols: number; // characters that fit in the code column; 0 while wrapping
+  cols: number;
   open: boolean;
   onOpen: (rowKey: string) => void;
   rowKey: string;
+  marks?: ReadonlyMap<string, ThreadMark>;
+  coarse: boolean;
 }) {
   const tokens = useHighlight(hunkId, path, lines);
   const l = lines?.[i];
+  const side = l?.k === "-" ? "LEFT" : "RIGHT";
+  const mark = l && marks?.get(`${side}:${l.k === "-" ? l.o : l.n}`);
+  const linked = useThreadLinked(mark?.roots);
   if (!l) return <div className="line placeholder" />;
   const cls = l.k === "+" ? "add" : l.k === "-" ? "del" : "ctx";
   const hl =
     highlighted && highlighted.file === path && (highlighted.left ? l.k === "-" && l.o === highlighted.line : l.n === highlighted.line);
-  const side = l.k === "-" ? "LEFT" : "RIGHT";
   const num = l.k === "-" ? l.o! : l.n!;
   const mv = l.m ? moves?.find((m) => m.id === l.m) : undefined;
   const moveCls = mv ? ` moved moved-${mv.dir} ${mv.exact ? "exact" : ""}` : "";
   const moveLink = mv && num === mv.start;
-  // The move link takes about 30 columns of the row.
   const cut = !open && cols > 0 && l.t.length * 4 > cols && textCols(l.t) > cols - (moveLink ? 30 : 0) - (l.noeol ? 2 : 0);
   return (
-    <div className={`line ${cls}${moveCls} ${hl ? "focus" : ""} ${open ? "open" : ""}`} data-line={rowKey}>
+    <div className={`line ${cls}${moveCls} ${hl ? "focus" : ""} ${open ? "open" : ""}${mark ? ` has-thread thread-${mark.state}` : ""}${linked ? " linked" : ""}`} data-line={rowKey}>
       <span className="ln" onClick={() => onComment?.(hunkId, num, side)}>
         {l.o ?? ""}
       </span>
@@ -1097,7 +1158,7 @@ const LineRow = memo(function LineRow({
               onComment(hunkId, num, side);
             }}
           >
-            +
+            <Icon name={coarse ? "message-square-plus" : "plus"} size={14} strokeWidth={2.25} />
           </button>
         )}
       </span>
@@ -1129,13 +1190,15 @@ function MoveLink({ m, onJump }: { m: MoveRef; onJump: (f: Focus) => void }) {
   const kind = m.reindent ? " (reindented)" : m.exact ? "" : " (edited)";
   return (
     <button
-      className="move-link"
-      title="Jump to the other side of this move"
-      // Counterpart lines are new-file lines for "to" moves and old-file (deleted) lines for "from" moves.
+      className={`move-link move-${m.dir}`}
+      title={`Jump to the other side of this move, ${m.path}:${m.line}`}
       onClick={() => onJump({ filePath: m.path, line: m.line, side: m.dir === "to" ? "RIGHT" : "LEFT", hunkId: m.hunk })}
     >
-      {m.dir === "to" ? "Moved to" : "Moved from"} {m.path}:{m.line}
-      {kind}
+      <Icon name="move-right" size={11} />
+      <span className="move-target">
+        {m.dir === "to" ? "Moved to" : "Moved from"} {m.path}:{m.line}
+        {kind}
+      </span>
     </button>
   );
 }
@@ -1149,6 +1212,23 @@ function Tokens({ t }: { t: Token[] }) {
         </span>
       ))}
     </>
+  );
+}
+
+function ThreadCard({ id, className, children }: { id: number; className: string; children: ReactNode }) {
+  const link = useThreadLink();
+  const linked = useThreadLinked(id);
+  return (
+    <div
+      className={["thread", className, linked && "linked", linked === "active" && "active"].filter(Boolean).join(" ")}
+      data-thread={id}
+      onPointerEnter={() => link?.hover(id)}
+      onPointerLeave={() => link?.hover(null)}
+      onPointerDown={() => link?.activate(id, "diff")}
+      onFocusCapture={() => link?.activate(id, "diff")}
+    >
+      {children}
+    </div>
   );
 }
 
@@ -1170,22 +1250,22 @@ function Thread({
   // A reply still being written reopens when the thread scrolls back into view.
   const drafts = useCommentCtx()?.drafts;
   const [replying, setReplying] = useState(() => comments.some((c) => drafts?.has(`reply:${c.id}`)));
-  // A line can host several threads (e.g. one imported from GitHub, one from Unbottle).
-  const roots = comments.filter((c) => !c.parentId || !comments.some((x) => x.id === c.parentId));
+  const roots = threadRoots(comments);
   if (!open)
     return (
-      <div className="thread resolved">
+      <ThreadCard id={roots[0].id} className="resolved collapsed">
         <button className="link" onClick={() => setOpen(true)}>
+          <Icon name="check" size={13} />
           {comments.length} resolved comment{comments.length > 1 ? "s" : ""}
         </button>
-      </div>
+      </ThreadCard>
     );
   return (
     <>
       {roots.map((root) => {
         const replies = comments.filter((c) => c.parentId === root.id);
         return (
-          <div key={root.id} className={`thread ${root.resolved ? "resolved" : ""} ${root.pending ? "pending" : ""}`}>
+          <ThreadCard key={root.id} id={root.id} className={root.resolved ? "resolved" : root.pending ? "pending" : ""}>
             {root.placement?.line !== undefined && <div className="muted small written-on">{writtenOn(root)}</div>}
             <CommentView c={root} onResolve={onResolve} me={me} onDeletePending={onDeletePending} />
             {replies.map((c) => (
@@ -1211,7 +1291,7 @@ function Thread({
                 )}
               </>
             )}
-          </div>
+          </ThreadCard>
         );
       })}
     </>
@@ -1223,7 +1303,7 @@ function Annotations({ anns }: { anns: Annotation[] }) {
     <div className="annotations">
       {anns.map((a, i) => (
         <div key={i} className={`annotation level-${a.level}`}>
-          <strong>{a.level === "failure" ? "✕" : a.level === "warning" ? "!" : "i"}</strong>
+          <Icon name={a.level === "failure" ? "circle-x" : a.level === "warning" ? "triangle-alert" : "info"} size={14} />
           <span>
             {a.title && <strong>{a.title}: </strong>}
             {a.message}
@@ -1261,13 +1341,15 @@ export function CommentView({
   return (
     <div className="comment" id={`comment-${c.id}`}>
       <div className="comment-head">
+        <span className="avatar" data-initial={c.author.slice(0, 1).toUpperCase()} aria-hidden />
         <strong>@{c.author}</strong>
         <span className="muted">{ago(c.createdAt)}</span>
         {c.editedAt && <span className="muted small" title={`Edited ${ago(c.editedAt)}`}>(edited)</span>}
         {c.pending && <span className="tag pending-tag">Pending</span>}
         {c.githubUrl && (
-          <a href={c.githubUrl} target="_blank" rel="noreferrer" className="muted" title="Synced with GitHub">
-            GitHub ↗
+          <a href={c.githubUrl} target="_blank" rel="noreferrer" className="muted comment-github" title="Synced with GitHub">
+            GitHub
+            <Icon name="arrow-up-right" size={12} />
           </a>
         )}
         {c.syncError && !c.sync?.job && (
@@ -1278,24 +1360,25 @@ export function CommentView({
         {ctx && <SyncBadge s={c.sync} prId={ctx.prId} mine={mine} />}
         <span className="spacer" />
         {mine && editing === null && (
-          <button className="link" onClick={() => setEditing(c.body)}>
+          <button className="link comment-quiet" onClick={() => setEditing(c.body)}>
             Edit
           </button>
         )}
         {c.pending && mine && onDeletePending ? (
-          <button className="link danger" onClick={() => onDeletePending(c.id)}>
+          <button className="link danger comment-quiet" onClick={() => onDeletePending(c.id)}>
             Delete
           </button>
         ) : (
           mine &&
           !c.pending && (
-            <button className="link danger" onClick={() => confirm(c.githubId || c.sync ? "Delete this comment here and on GitHub?" : "Delete this comment?") && del.mutate(c.id)}>
+            <button className="link danger comment-quiet" onClick={() => confirm(c.githubId || c.sync ? "Delete this comment here and on GitHub?" : "Delete this comment?") && del.mutate(c.id)}>
               Delete
             </button>
           )
         )}
         {!c.pending && canResolve && (
           <button className="link" onClick={() => onResolve!(c.id, !c.resolved)}>
+            <Icon name={c.resolved ? "rotate-ccw" : "check"} size={13} />
             {c.resolved ? "Unresolve" : "Resolve"}
           </button>
         )}
@@ -1330,7 +1413,10 @@ export function CommentView({
       {(c.suggestions?.length ?? 0) > 0 && ctx && (
         <div className="suggestion-actions">
           {c.appliedSha ? (
-            <span className="good-text small">✓ Applied in {c.appliedSha.slice(0, 7)}</span>
+            <span className="good-text small applied">
+              <Icon name="check" size={13} />
+              Applied in {c.appliedSha.slice(0, 7)}
+            </span>
           ) : ctx.canApply ? (
             c.suggestions!.map((sg) => {
               const k = `${c.id}:${sg.index}`;
@@ -1370,7 +1456,10 @@ function CommentBody({ c }: { c: Comment }) {
           {p.trim() && <div dangerouslySetInnerHTML={{ __html: markdown(p) }} />}
           {i < c.suggestions!.length && (
             <div className="suggestion">
-              <div className="suggestion-head">Suggested change{c.line ? ` to line ${c.line}` : ""}</div>
+              <div className="suggestion-head">
+                <Icon name="diff" size={13} />
+                <span>Suggested change{c.line ? ` to line ${c.line}` : ""}</span>
+              </div>
               {(c.suggestions![i].text === "" ? [] : c.suggestions![i].text.split("\n")).map((l, j) => (
                 <div key={j} className="line add">
                   <span className="sign">+</span>
@@ -1461,7 +1550,8 @@ export function Composer({
               ref.current?.focus();
             }}
           >
-            ± Suggest change
+            <Icon name="diff" size={14} />
+            Suggest change
           </button>
         )}
         <button onClick={cancel}>Cancel</button>

@@ -1,16 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { ApiError, api, owns, type DiffManifest, type PR, type Proposal, type Range, type Section, type Walkthrough } from "../lib/api";
+import { ApiError, api, owns, type Comment, type DiffManifest, type Line, type PR, type Proposal, type Review, type Range, type Section, type Walkthrough } from "../lib/api";
 import { useHunkLines } from "../lib/hunks";
 import type { ContentProblem } from "../lib/revisionBinding";
-import { ago, disambiguatePaths, short, useKey, useMediaQuery, useStoredFlag, useTitle } from "../lib/util";
+import { ago, disambiguatePaths, sectionLabel, short, useKey, useMediaQuery, useStoredFlag, useTitle } from "../lib/util";
 import { markdown } from "../lib/markdown";
 import { AppBar } from "../components/AppBar";
-import { Icon } from "../components/Icons";
+import { Icon, type IconName } from "../components/Icons";
 import { RecoveryPage } from "../components/NotFound";
 import { CommentView, Composer, DiffView, type DiffViewHandle, type Focus } from "../components/DiffView";
-import { earlierNote, whereabouts, type Whereabouts } from "../lib/placement";
+import { anchorOf, earlierNote, whereabouts, type Anchor, type Whereabouts } from "../lib/placement";
+import { ThreadLinkContext, createThreadLink, useActiveThread, useThreadLink, useThreadLinked } from "../lib/threadLink";
 import { MediaPanel } from "../components/MediaPanel";
 import { WalkthroughEditor, draftFrom, type DraftSection } from "../components/WalkthroughEditor";
 import { ReviewBar } from "../components/ReviewBar";
@@ -71,6 +72,11 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const proposals = useQuery({ queryKey: ["proposals", id], queryFn: () => api.proposals(id) });
   const diffKey = `${head}:${rangeKey}`;
   const { lines, request, failed: failedLines, absent: absentLines, retry: retryLines } = useHunkLines(id, range, diffKey);
+  const [threadLink] = useState(createThreadLink);
+  useEffect(() => {
+    threadLink.hover(null);
+    threadLink.activate(null, "panel");
+  }, [threadLink, diffKey]);
   const [visibleHunks, setVisibleHunks] = useState<{ key: string | undefined; ids: string[] }>({ key: undefined, ids: [] });
   const handleVisibleHunks = useCallback((key: string | undefined, ids: string[]) => {
     setVisibleHunks((prev) => (prev.key === key && prev.ids.length === ids.length && prev.ids.every((v, i) => v === ids[i]) ? prev : { key, ids }));
@@ -294,6 +300,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
       else if (e.key === "u") diffRef.current?.nextThread(1);
       else if (e.key === "U") diffRef.current?.nextThread(-1);
       else if (e.key === "v") diffRef.current?.toggleViewedCurrent();
+      else if (e.key === "c" && !drawerOpen) diffRef.current?.commentCurrent();
       else if (e.key === "w") diffRef.current?.toggleWrap();
       else if (e.key === "s") toggleSide(!sideOpen);
       else if (e.key === "?") setHelp(true);
@@ -329,6 +336,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   // Hunk IDs hash content, so these totals stay meaningful across pushes.
   const allHunks = sections.flatMap((s) => s.hunks.map((h) => h.hunkId));
   const viewedCount = allHunks.filter((h) => viewed.has(h)).length;
+  const viewedPercent = allHunks.length ? (viewedCount / allHunks.length) * 100 : 0;
 
   const hasFiles = !!manifest.data && manifest.data.files.length > 0;
   const hasTextHunks = !!manifest.data && manifest.data.files.some((f) => f.hunks.some((h) => !h.id.startsWith("file:")));
@@ -442,6 +450,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
     <CommentProvider prId={id} me={myId} isAuthor={isAuthor} canApply={!applyHint} applyHint={applyHint} canResolveAny={canWrite} drafts={unsent}>
     <BatchBar />
     {help && <ShortcutsDialog onClose={() => setHelp(false)} />}
+    <ThreadLinkContext.Provider value={threadLink}>
     <div className="pr-page">
       <AppBar
         compact
@@ -477,7 +486,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           <p aria-hidden>{p.title}</p>
           {labels}
         </div>
-        <ReviewBar pr={p} me={myId} comments={comments.data ?? []} canMerge={canWrite} content={{ revision: revisionOnScreen, head: shownHead, problem: contentProblem, wantLines: setLinesWanted }} />
+        <ReviewBar pr={p} me={myId} comments={comments.data ?? []} canMerge={canWrite} onUnresolved={() => diffRef.current?.nextThread(1) || openTab("conversation")} content={{ revision: revisionOnScreen, head: shownHead, problem: contentProblem, wantLines: setLinesWanted }} />
         <div className="pr-meta">
           <span className="pr-who">
             <strong>@{p.author}</strong> wants to merge {p.change ? <ReviewedHead pr={p} change={p.change} /> : <code>{p.headRef.replace(/^refs\/pull\/(\d+)\/head$/, "PR #$1")}</code>} into <code>{p.baseRef}</code> in{" "}
@@ -575,6 +584,17 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
               </button>
             )}
           </div>
+          <div className="outline-progress">
+            <div className="progress" role="progressbar" aria-label="Hunks viewed" aria-valuemin={0} aria-valuemax={allHunks.length} aria-valuenow={viewedCount}>
+              <div style={{ width: `${viewedPercent}%` }} />
+            </div>
+            <span>
+              {viewedCount}/{allHunks.length} viewed
+            </span>
+            <span className="outline-pct" aria-hidden>
+              {Math.round(viewedPercent)}%
+            </span>
+          </div>
           {!editing && !since &&
             (proposals.data ?? []).map((x) => (
               <ProposalBanner
@@ -595,21 +615,6 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                 }}
               />
             ))}
-          <div className="outline-progress">
-            <div
-              className="progress"
-              role="progressbar"
-              aria-label="Hunks viewed"
-              aria-valuemin={0}
-              aria-valuemax={allHunks.length}
-              aria-valuenow={viewedCount}
-            >
-              <div style={{ width: `${allHunks.length ? (viewedCount / allHunks.length) * 100 : 0}%` }} />
-            </div>
-            <span>
-              {viewedCount}/{allHunks.length} viewed
-            </span>
-          </div>
           {viewedError && (
             <p className="warn small" role="alert">
               Couldn't save viewed state: {viewedError}
@@ -631,14 +636,10 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           ) : (
             <>
               {hasFiles && (manifest.data?.files.length ?? 0) > 1 && (
-                <input
-                  type="search"
-                  className="outline-filter"
-                  aria-label="Filter files"
-                  placeholder="Filter files…"
-                  value={outlineFilter}
-                  onChange={(e) => setOutlineFilter(e.target.value)}
-                />
+                <div className="outline-filter">
+                  <Icon name="search" size={14} />
+                  <input type="search" aria-label="Filter files" placeholder="Filter files…" value={outlineFilter} onChange={(e) => setOutlineFilter(e.target.value)} />
+                </div>
               )}
               <ol className="outline-list">
                 <li className={`outline-overview ${readingOverview ? "active" : ""}`}>
@@ -653,10 +654,11 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                       });
                     }}
                   >
+                    <Icon name="file-text" />
                     <span className="title">Overview</span>
                   </button>
                 </li>
-                {sections.map((s) => {
+                {sections.map((s, i) => {
                   const ids = s.hunks.map((h) => h.hunkId);
                   const done = ids.filter((h) => viewed.has(h)).length;
                   const files = [...new Set(s.hunks.map((h) => h.file))];
@@ -666,8 +668,9 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                   if (query && shownFiles.length === 0) return null;
                   const active = s.key === activeSection && !readingOverview;
                   const showFiles = active || !!query;
+                  const complete = ids.length > 0 && done === ids.length;
                   return (
-                    <li key={s.key} className={`${active ? "active" : ""} ${done === ids.length && ids.length ? "done" : ""}`}>
+                    <li key={s.key} className={`${active ? "active" : ""} ${complete ? "done" : ""} ${s.auto ? "auto" : ""}`}>
                       <button
                         className="outline-section"
                         aria-current={active ? "location" : undefined}
@@ -676,7 +679,8 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                           focusDiff();
                         }}
                       >
-                        <span className="title">{s.title}</span>
+                        <SectionMarker ordinal={i + 1} done={done} total={ids.length} />
+                        <span className="title">{sectionLabel(s.title, i + 1)}</span>
                         <span className="count" aria-label={`${done} of ${ids.length} viewed`}>
                           {done}/{ids.length}
                         </span>
@@ -684,7 +688,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                       {showFiles && (
                         <ul className="outline-files">
                           {shownFiles.map((f) => (
-                            <li key={f}>
+                            <li key={f} className={s.hunks.every((h) => h.file !== f || viewed.has(h.hunkId)) ? "done" : ""}>
                               <button
                                 className={`link ${f === activeFile ? "current" : ""}`}
                                 aria-current={f === activeFile ? "location" : undefined}
@@ -710,12 +714,12 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                   {wt.data!.remapped > 0 ? "The new versions were kept in the same sections; worth re-reading." : "The new versions are in “Other changes”."}
                 </p>
               )}
-              <p className="muted small keys">
-                <kbd>j</kbd>/<kbd>k</kbd> hunk · <kbd>[</kbd>/<kbd>]</kbd> file · <kbd>n</kbd>/<kbd>p</kbd> section · <kbd>v</kbd> viewed ·{" "}
-                <button className="link small" onClick={() => setHelp(true)}>
-                  all shortcuts
+              <div className="outline-foot">
+                <button className="ghost small" onClick={() => setHelp(true)}>
+                  <Icon name="keyboard" size={14} />
+                  Shortcuts <kbd>?</kbd>
                 </button>
-              </p>
+              </div>
             </>
           )}
         </nav>
@@ -879,6 +883,9 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
                   id={id}
                   comments={comments.data ?? []}
                   manifest={manifest.data}
+                  range={range}
+                  diffKey={diffKey}
+                  lines={lines}
                   onJump={(f) => setFocus(f)}
                   onResolve={(cid, r) => resolve.mutate({ cid, r })}
                   onReply={async (parentId, body) => {
@@ -894,6 +901,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
         </aside>
       </div>
     </div>
+    </ThreadLinkContext.Provider>
     </CommentProvider>
   );
 }
@@ -904,6 +912,20 @@ function placesAll(manifest: DiffManifest, sections: Section[]) {
 }
 
 const NO_DIFF: DiffManifest = { from: "", to: "", adds: 0, dels: 0, lines: 0, files: [] };
+
+function SectionMarker({ ordinal, done, total }: { ordinal: number; done: number; total: number }) {
+  const complete = total > 0 && done === total;
+  const turn = 2 * Math.PI * 7.25;
+  return (
+    <span className={`marker ${complete ? "complete" : ""}`} aria-hidden>
+      <svg className="marker-ring" width={18} height={18} viewBox="0 0 18 18">
+        <circle className="marker-track" cx={9} cy={9} r={7.25} />
+        {!complete && done > 0 && <circle className="marker-arc" cx={9} cy={9} r={7.25} strokeDasharray={`${(done / total) * turn} ${turn}`} transform="rotate(-90 9 9)" />}
+      </svg>
+      {complete ? <Icon name="check" size={11} strokeWidth={2.5} /> : <span className="marker-num" data-ordinal={ordinal} />}
+    </span>
+  );
+}
 
 type SideTab = "media" | "details" | "conversation";
 const SIDE_TABS: SideTab[] = ["media", "details", "conversation"];
@@ -1005,13 +1027,13 @@ function Commits({ pr: p, manifest }: { pr: PR; manifest?: DiffManifest }) {
 const PLACEMENT_RETRIES = 3;
 const PLACEMENT_RETRY_MS = 2000;
 
-function jumpTarget(c: import("../lib/api").Comment, where: Whereabouts): Focus {
+function jumpTarget(c: Comment, where: Whereabouts): Focus {
   if (where.kind === "followed") return { filePath: where.path, line: where.line, hunkId: where.hunkId };
   if (where.kind === "earlier") return { filePath: c.filePath };
   return { filePath: c.filePath, line: c.line, hunkId: c.hunkId };
 }
 
-function EarlierMark({ c, where }: { c: import("../lib/api").Comment; where: Whereabouts }) {
+function EarlierMark({ c, where }: { c: Comment; where: Whereabouts }) {
   if (where.kind !== "earlier") return null;
   return (
     <div className="earlier-mark">
@@ -1025,10 +1047,15 @@ function EarlierMark({ c, where }: { c: import("../lib/api").Comment; where: Whe
   );
 }
 
+const EXCERPT_HUNKS = 40;
+
 function Conversation({
   id,
   comments,
   manifest,
+  range,
+  diffKey,
+  lines,
   onJump,
   onResolve,
   onReply,
@@ -1036,8 +1063,11 @@ function Conversation({
   drafts,
 }: {
   id: number;
-  comments: import("../lib/api").Comment[];
+  comments: Comment[];
   manifest?: DiffManifest;
+  range: Range;
+  diffKey: string;
+  lines: ReadonlyMap<string, Line[]>;
   onJump: (f: Focus) => void;
   onResolve: (cid: number, r: boolean) => void;
   onReply: (parentId: number, body: string) => Promise<void>;
@@ -1080,11 +1110,31 @@ function Conversation({
       qc.invalidateQueries({ queryKey: ["reviews", id] });
     },
   });
+  const anchors = useMemo(() => {
+    const files = new Map((manifest?.files ?? []).map((f) => [f.path, f]));
+    const hunks = new Set((manifest?.files ?? []).flatMap((f) => f.hunks.map((h) => h.id)));
+    const out = new Map<number, Anchor>();
+    for (const c of comments) {
+      const at = c.parentId ? undefined : anchorOf(c, whereabouts(c, manifest), files, hunks);
+      if (at) out.set(c.id, at);
+    }
+    return out;
+  }, [comments, manifest]);
+  const { lines: excerptLines, request: requestExcerpts } = useHunkLines(id, range, diffKey);
+  useEffect(() => {
+    const ids = [...new Set([...anchors.values()].map((a) => a.hunkId))].filter((hid) => !lines.has(hid));
+    if (ids.length) requestExcerpts(ids.slice(0, EXCERPT_HUNKS));
+  }, [anchors, lines, requestExcerpts]);
+  const excerptOf = (c: Comment) => {
+    const at = anchors.get(c.id);
+    const body = at && (lines.get(at.hunkId) ?? excerptLines.get(at.hunkId));
+    return body?.find((l) => (at!.side === "LEFT" ? l.k === "-" && l.o === at!.line : l.n === at!.line));
+  };
   const published = comments.filter((c) => !c.pending);
-  const where = (c: import("../lib/api").Comment) => whereabouts(c, manifest);
+  const where = (c: Comment) => whereabouts(c, manifest);
   const roots = comments.filter((c) => !c.parentId && (!c.pending || (c.filePath && where(c).kind === "earlier")));
   const open = roots.filter((c) => !c.resolved && c.filePath);
-  type Item = { at: string; kind: "comment"; c: (typeof comments)[number] } | { at: string; kind: "review"; r: import("../lib/api").Review };
+  type Item = { at: string; kind: "comment"; c: (typeof comments)[number] } | { at: string; kind: "review"; r: Review };
   const allItems: Item[] = [
     ...roots.map((c) => ({ at: c.createdAt, kind: "comment" as const, c })),
     ...(reviews.data ?? []).map((r) => ({ at: r.submittedAt, kind: "review" as const, r })),
@@ -1096,7 +1146,8 @@ function Conversation({
         <span className="muted small">{open.length} unresolved thread{open.length === 1 ? "" : "s"}</span>
         <span className="spacer" />
         {github && (
-          <button className="link" onClick={() => sync.mutate()} disabled={sync.isPending}>
+          <button className="link small" onClick={() => sync.mutate()} disabled={sync.isPending}>
+            <Icon name="refresh-cw" size={13} className={sync.isPending ? "spinning" : undefined} />
             {sync.isPending ? "Syncing…" : "Pull from GitHub"}
           </button>
         )}
@@ -1126,49 +1177,34 @@ function Conversation({
           Couldn't pull from GitHub: {sync.error.message}
         </p>
       )}
-      {allItems.length === 0 && <p className="muted small">No comments yet. Start the conversation below, or comment on a line in the diff.</p>}
+      {allItems.length === 0 && <p className="muted small">No comments yet. Start the conversation below, or hover a line and click the + in the gutter, click its line number, or press c.</p>}
       {allItems.length > 0 && items.length === 0 && <p className="muted small">No unresolved threads.</p>}
       {items.map((it) =>
         it.kind === "review" ? (
           <div key={`r${it.r.id}`} className={`review-item rv-${it.r.state.toLowerCase()}`}>
-            <strong>@{it.r.author}</strong> {reviewVerb(it.r.state)} <span className="muted small">{ago(it.r.submittedAt)} · {short(it.r.commitSha)}</span>{" "}
-            <SyncBadge s={it.r.sync} prId={id} mine={owns(viewer, it.r.authorId)} />
+            <Icon name={reviewIcon(it.r.state)} size={15} />
+            <div>
+              <strong>@{it.r.author}</strong> {reviewVerb(it.r.state)}{" "}
+              <span className="muted small">
+                {ago(it.r.submittedAt)} · {short(it.r.commitSha)}
+              </span>{" "}
+              <SyncBadge s={it.r.sync} prId={id} mine={owns(viewer, it.r.authorId)} />
+            </div>
             {it.r.body && <div className="md" dangerouslySetInnerHTML={{ __html: markdown(it.r.body) }} />}
           </div>
         ) : (
-          <div key={it.c.id} className={`conv-item ${it.c.resolved ? "resolved" : ""}`}>
-            {it.c.filePath && (
-              <button className="link small" onClick={() => onJump(jumpTarget(it.c, where(it.c)))}>
-                {it.c.filePath}
-                {it.c.line ? `:${it.c.line}` : ""}
-              </button>
-            )}
-            <EarlierMark c={it.c} where={where(it.c)} />
-            <CommentView c={it.c} onResolve={it.c.filePath && !it.c.pending ? onResolve : undefined} />
-            {published
-              .filter((r) => r.parentId === it.c.id)
-              .map((r) => (
-                <div key={r.id} className="reply">
-                  <CommentView c={r} />
-                </div>
-              ))}
-            {it.c.filePath && !it.c.pending && (
-              replyingTo.has(it.c.id) ? (
-                <Composer
-                  draftKey={`reply:${it.c.id}`}
-                  onCancel={() => toggleReply(it.c.id, false)}
-                  onSubmit={async (text) => {
-                    await onReply(it.c.id, text);
-                    toggleReply(it.c.id, false);
-                  }}
-                />
-              ) : (
-                <button className="reply-box" onClick={() => toggleReply(it.c.id, true)}>
-                  Reply…
-                </button>
-              )
-            )}
-          </div>
+          <ConversationItem
+            key={it.c.id}
+            c={it.c}
+            where={where(it.c)}
+            excerpt={excerptOf(it.c)}
+            replies={published.filter((r) => r.parentId === it.c.id)}
+            replying={replyingTo.has(it.c.id)}
+            onReplying={(open) => toggleReply(it.c.id, open)}
+            onJump={onJump}
+            onResolve={onResolve}
+            onReply={onReply}
+          />
         ),
       )}
       <textarea
@@ -1191,6 +1227,103 @@ function Conversation({
       </div>
     </div>
   );
+}
+
+function ConversationItem({
+  c,
+  where,
+  excerpt,
+  replies,
+  replying,
+  onReplying,
+  onJump,
+  onResolve,
+  onReply,
+}: {
+  c: Comment;
+  where: Whereabouts;
+  excerpt?: Line;
+  replies: Comment[];
+  replying: boolean;
+  onReplying: (open: boolean) => void;
+  onJump: (f: Focus) => void;
+  onResolve: (cid: number, r: boolean) => void;
+  onReply: (parentId: number, body: string) => Promise<void>;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const link = useThreadLink();
+  const linked = useThreadLinked(c.filePath ? c.id : undefined);
+  const active = useActiveThread();
+  useEffect(() => {
+    if (active === c.id && link?.get().from === "diff") ref.current?.scrollIntoView({ block: "nearest" });
+  }, [active, c.id, link]);
+  return (
+    <div
+      ref={ref}
+      id={`conv-${c.id}`}
+      className={["conv-item", c.resolved && "resolved", linked].filter(Boolean).join(" ")}
+      aria-current={linked === "active" ? "true" : undefined}
+      onPointerEnter={() => c.filePath && link?.hover(c.id)}
+      onPointerLeave={() => link?.hover(null)}
+    >
+      {c.filePath && (
+        <ConversationPlace
+          path={c.filePath}
+          line={c.line}
+          onClick={() => {
+            link?.activate(c.id, "panel");
+            onJump(jumpTarget(c, where));
+          }}
+        />
+      )}
+      {excerpt && (
+        <pre className={`conv-excerpt ${excerpt.k === "+" ? "add" : excerpt.k === "-" ? "del" : ""}`} aria-hidden>
+          <code>{excerpt.t.trimStart()}</code>
+        </pre>
+      )}
+      <EarlierMark c={c} where={where} />
+      <CommentView c={c} onResolve={c.filePath && !c.pending ? onResolve : undefined} />
+      {replies.map((r) => (
+        <div key={r.id} className="reply">
+          <CommentView c={r} />
+        </div>
+      ))}
+      {c.filePath &&
+        !c.pending &&
+        (replying ? (
+          <Composer
+            draftKey={`reply:${c.id}`}
+            onCancel={() => onReplying(false)}
+            onSubmit={async (text) => {
+              await onReply(c.id, text);
+              onReplying(false);
+            }}
+          />
+        ) : (
+          <button className="reply-box" onClick={() => onReplying(true)}>
+            Reply…
+          </button>
+        ))}
+    </div>
+  );
+}
+
+function ConversationPlace({ path, line, onClick }: { path: string; line?: number; onClick: () => void }) {
+  const place = line ? `${path}:${line}` : path;
+  const base = path.lastIndexOf("/") + 1;
+  return (
+    <button className="link small conv-loc" aria-label={place} title={place} onClick={onClick}>
+      <Icon name="code-xml" size={13} />
+      <span className="conv-path">
+        {base > 0 && <span className="path-dir">{path.slice(0, base)}</span>}
+        <span className="path-base">{place.slice(base)}</span>
+      </span>
+    </button>
+  );
+}
+
+function reviewIcon(state: string): IconName {
+  return state === "APPROVED" ? "circle-check" : state === "CHANGES_REQUESTED" ? "circle-x" : "message-square";
 }
 
 function reviewVerb(state: string) {
@@ -1271,6 +1404,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
   [
     "Commenting",
     [
+      ["c", "Comment on the current hunk's first changed line"],
       ["Line number", "Click (or focus + Enter on the +) to comment"],
       ["⌘/Ctrl + Enter", "Add the comment to your review"],
     ],

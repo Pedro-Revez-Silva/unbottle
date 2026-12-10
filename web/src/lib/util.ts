@@ -75,6 +75,12 @@ export function short(sha?: string) {
   return sha ? sha.slice(0, 7) : "";
 }
 
+export function sectionLabel(title: string, ordinal: number): string {
+  const numbered = /^\s*(?:step\s+)?(\d+)\s*[.):–—-]\s+/i.exec(title);
+  if (!numbered || Number(numbered[1]) !== ordinal) return title;
+  return title.slice(numbered[0].length).trim() || title;
+}
+
 export function ago(iso: string) {
   const s = (Date.now() - new Date(iso).getTime()) / 1000;
   if (s < 60) return "just now";

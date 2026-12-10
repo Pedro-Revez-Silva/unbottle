@@ -1,4 +1,4 @@
-import type { Comment, DiffManifest } from "./api";
+import type { Comment, DiffManifest, FileDiff } from "./api";
 import { short } from "./util";
 
 export type EarlierReason = "changed" | "file_gone" | "left_side" | "not_placed" | "unavailable" | "outside";
@@ -34,6 +34,21 @@ export function whereabouts(root: Comment, manifest: DiffManifest | undefined): 
 
 export function readBeforeAPush(root: Comment, manifest: DiffManifest | undefined) {
   return !!manifest && !root.parentId && !!root.filePath && !!root.line && !!root.commitSha && root.commitSha !== manifest.to;
+}
+
+export type Anchor = { hunkId: string; side: "LEFT" | "RIGHT"; line: number };
+
+export function anchorOf(c: Comment, where: Whereabouts, files: ReadonlyMap<string, FileDiff>, hunks: { has: (id: string) => boolean }): Anchor | undefined {
+  if (!c.filePath || !c.line || where.kind === "earlier") return undefined;
+  if (where.kind === "followed") return { hunkId: where.hunkId, side: "RIGHT", line: where.line };
+  const line = c.line;
+  const side = c.side ?? "RIGHT";
+  if (c.hunkId && hunks.has(c.hunkId)) return { hunkId: c.hunkId, side, line };
+  const hunk = files.get(c.filePath)?.hunks.find((h) => {
+    const [start, count] = side === "LEFT" ? [h.oldStart, h.oldLines] : [h.newStart, h.newLines];
+    return line >= start && line < start + Math.max(count, 1);
+  });
+  return hunk && { hunkId: hunk.id, side, line };
 }
 
 export function rootOf(c: Comment, byId: Map<number, Comment>) {

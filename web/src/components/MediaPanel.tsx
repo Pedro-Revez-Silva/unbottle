@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, uploadMedia, type Chapter, type DiagramStep, type Media, type MediaList, type Section, type SectionPlacement } from "../lib/api";
 import { authoredSections, sectionStatus, withPlacement, withSectionPlacement } from "../lib/evidence";
-import { bytes, clock } from "../lib/util";
+import { bytes, clock, sectionLabel } from "../lib/util";
 import { CompareSlider } from "./CompareSlider";
 import { DiagramPlayer } from "./DiagramPlayer";
 import type { Focus } from "./DiffView";
@@ -474,7 +474,7 @@ function SectionPlacementControls({ media, sections, pending, onPlace, onRemove 
           <select aria-label="Walkthrough section" value={target.section.id} onChange={(e) => setChosen(Number(e.target.value))}>
             {authored.map((a) => (
               <option key={a.section.key} value={a.section.id}>
-                {`${a.ordinal}. ${a.section.title}`}
+                {`${a.ordinal}. ${sectionLabel(a.section.title, a.ordinal)}`}
               </option>
             ))}
           </select>

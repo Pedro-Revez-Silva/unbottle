@@ -14,9 +14,9 @@ type Verdict = "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
 type Draft = { body: string; event: Verdict };
 const emptyDraft: Draft = { body: "", event: "COMMENT" };
 
-type ReviewBarProps = { pr: PR; me: number; comments: Comment[]; canMerge: boolean; content: ShownContent };
+type ReviewBarProps = { pr: PR; me: number; comments: Comment[]; canMerge: boolean; content: ShownContent; onUnresolved: () => void };
 
-export function ReviewBar({ pr, me, comments, canMerge, content }: ReviewBarProps) {
+export function ReviewBar({ pr, me, comments, canMerge, content, onUnresolved }: ReviewBarProps) {
   const shown = content.head;
   const status = useQuery({ queryKey: ["status", pr.id], queryFn: () => api.status(pr.id), refetchInterval: (q) => (q.state.data?.checkSummary.pending ? 15_000 : false) });
   const [open, setOpen] = useState<Pop | null>(null);
@@ -154,7 +154,12 @@ export function ReviewBar({ pr, me, comments, canMerge, content }: ReviewBarProp
           )}
         </span>
       )}
-      {st && st.unresolved > 0 && <span className="muted small">{st.unresolved} unresolved</span>}
+      {st && st.unresolved > 0 && (
+        <button className="ghost small unresolved-jump" title="Go to the next unresolved thread (u)" onClick={onUnresolved}>
+          <Icon name="message-square" size={14} />
+          {st.unresolved} unresolved
+        </button>
+      )}
       {pr.state === "open" && canMerge && !st && status.isError && (
         <p className="status-failed warn small" role="alert">
           Couldn't load the merge status: {status.error.message}. {pr.change ? "Landing" : "Merging"} waits for it.{" "}
