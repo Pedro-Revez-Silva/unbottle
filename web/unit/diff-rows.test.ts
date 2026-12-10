@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { indexAnnotations } from "../src/lib/annotations";
 import type { Annotation, Comment, DiffManifest, FileDiff, Hunk, Line, Section } from "../src/lib/api";
-import { FILE_END_H, FILE_H, HUNK_H, LINE_H, LINE_H_COARSE, buildRows, estimateDiffHeight, estimateRow, lineRowAt, lineRows, type Row, type RowInput } from "../src/lib/diffRows";
+import { FILE_END_H, FILE_H, HUNK_H, LINE_H, LINE_H_COARSE, buildRows, estimateDiffHeight, estimateRow, lineIndexAt, lineIndexes, lineOffset, lineRowAt, lineRows, type Row, type RowInput, type RowOf } from "../src/lib/diffRows";
+import { pairsFor } from "../src/lib/splitDiff";
 
 function rng(seed: number) {
   let s = seed >>> 0;
@@ -200,6 +201,76 @@ test("a viewed file is its cap and its foot, and a read-only diff has no section
   expect(shape(one({ viewed: new Set(["h1"]) }))).toEqual(["section", "file", "file-end"]);
   expect(shape(one({ viewed: new Set(["h1"]), showViewed: true }))).toEqual(["section", "file", "hunk", "lines:0-5", "file-end"]);
   expect(shape(one({ readOnly: true, sectionEvidence: new Map([["s", true]]) }))).toEqual(["file", "hunk", "lines:0-5", "file-end"]);
+});
+
+const inPairs = (bodies: ReadonlyMap<string, Line[]>) => new Map([...bodies].map(([id, body]) => [id, pairsFor(body)]));
+const mixed: Line[] = [
+  { k: " ", o: 1, n: 1, t: "same" },
+  { k: "-", o: 2, t: "gone one" },
+  { k: "-", o: 3, t: "gone two" },
+  { k: "+", n: 2, t: "new one" },
+  { k: " ", o: 4, n: 3, t: "same again" },
+];
+const split = (over: Partial<RowInput> = {}) => one({ pairs: inPairs(new Map([["h1", mixed]])), bodies: new Map([["h1", mixed]]), ...over });
+const thread = (id: number) => [{ id } as Comment];
+
+test("a split hunk has one line row for each pair, and one for each line until its body arrives", () => {
+  expect(shape(split())).toEqual(["section", "file", "hunk", "lines:0-4", "file-end"]);
+  expect(shape(split({ bodies: new Map() }))).toEqual(["section", "file", "hunk", "lines:0-4", "file-end"]);
+  expect(shape(split({ pairs: new Map(), bodies: new Map() }))).toEqual(["section", "file", "hunk", "lines:0-5", "file-end"]);
+  expect(shape(split({ wrap: true }))).toEqual(["section", "file", "hunk", "lines:0-1", "lines:1-2", "lines:2-3", "lines:3-4", "file-end"]);
+  expect(split().reduce((n, r) => n + (r.t === "lines" ? estimateRow(r, LINE_H) : 0), 0)).toBe(4 * LINE_H);
+});
+
+test("threads, annotations and the composer of either side sit under the pair that holds their line", () => {
+  expect(shape(split({ threads: new Map([["h1:LEFT:2", thread(1)], ["h1:RIGHT:2", thread(2)]]) }))).toEqual(["section", "file", "hunk", "lines:0-2", "thread", "thread", "lines:2-4", "file-end"]);
+  const sides = split({ threads: new Map([["h1:RIGHT:2", thread(2)], ["h1:LEFT:2", thread(1)]]) }).flatMap((r) => (r.t === "thread" ? [`${r.side}:${r.comments[0].id}`] : []));
+  expect(sides).toEqual(["LEFT:1", "RIGHT:2"]);
+  expect(shape(split({ threads: new Map([["h1:LEFT:3", thread(1)]]) }))).toEqual(["section", "file", "hunk", "lines:0-3", "thread", "lines:3-4", "file-end"]);
+  expect(shape(split({ composer: { hunkId: "h1", line: 3, side: "LEFT" } }))).toEqual(["section", "file", "hunk", "lines:0-3", "composer", "lines:3-4", "file-end"]);
+  expect(shape(split({ composer: { hunkId: "h1", line: 2, side: "RIGHT" } }))).toEqual(["section", "file", "hunk", "lines:0-2", "composer", "lines:2-4", "file-end"]);
+  const note: Annotation = { path: "a.ts", startLine: 2, endLine: 2, level: "notice", message: "note" };
+  expect(shape(split({ annotations: indexAnnotations([note]) }))).toEqual(["section", "file", "hunk", "lines:0-2", "annotation", "lines:2-4", "file-end"]);
+});
+
+test("a comment on the old side of an unchanged line is under that line, split or unified", () => {
+  const on = { threads: new Map([["h1:LEFT:4", thread(1)]]), composer: { hunkId: "h1", line: 4, side: "LEFT" } as const };
+  expect(shape(split(on))).toEqual(["section", "file", "hunk", "lines:0-4", "thread", "composer", "file-end"]);
+  expect(shape(split({ ...on, pairs: undefined }))).toEqual(["section", "file", "hunk", "lines:0-5", "thread", "composer", "file-end"]);
+});
+
+test("a line opened on its own gets its pair's row, whichever side it is on", () => {
+  for (const line of [1, 3]) expect(shape(split({ ownRows: new Map([["h1", new Set([line])]]) })), `line ${line}`).toEqual(["section", "file", "hunk", "lines:0-1", "lines:1-2", "lines:2-4", "file-end"]);
+});
+
+test("a line is found in its row in either layout", () => {
+  const span = (rows: Row[]) => rows.find((r): r is RowOf<"lines"> => r.t === "lines")!;
+  const unified = span(split({ pairs: undefined }));
+  expect([0, 1, 2, 3, 4, 5].map((i) => lineOffset(unified, i))).toEqual([0, 1, 2, 3, 4, -1]);
+  expect(lineIndexes(unified)).toEqual([0, 1, 2, 3, 4]);
+  const halves = span(split());
+  expect([0, 1, 2, 3, 4, 5].map((i) => lineOffset(halves, i))).toEqual([0, 1, 2, 1, 3, -1]);
+  expect(lineIndexes(halves)).toEqual([0, 1, 3, 2, 4]);
+  expect([0, 1, 2, 3, 9].map((at) => lineIndexAt(halves, at))).toEqual([0, 1, 2, 4, 4]);
+});
+
+test("split cards are closed, keyed and filled as unified ones are", () => {
+  for (const seed of SEEDS) {
+    const { input } = generate(seed);
+    const kinds = [" ", "-", "+"] as const;
+    const next = rng(seed);
+    const bodies = new Map([...input.bodies].map(([id, body]) => [id, body.map((l, i): Line => ({ k: kinds[Math.floor(next() * 3)], o: i + 1, n: i + 1, t: l.t }))]));
+    const pairs = inPairs(bodies);
+    for (const wrap of [false, true]) {
+      const rows = buildRows({ ...input, bodies, pairs, wrap });
+      const keys = rows.map((r) => r.key);
+      expect(new Set(keys).size, `seed ${seed}`).toBe(keys.length);
+      const cards = rows.filter((r) => r.t === "file" || r.t === "file-end").map((r) => r.t);
+      expect(cards, `seed ${seed}`).toEqual(cards.map((_, i) => (i % 2 ? "file-end" : "file")));
+      const shown = rows.reduce((n, r) => n + (r.t === "hunk" && !r.collapsed ? (pairs.get(r.hunk.id)?.length ?? r.hunk.count) : 0), 0);
+      expect(rows.reduce((n, r) => n + (r.t === "lines" ? r.to - r.from : 0), 0), `seed ${seed}, wrap ${wrap}`).toBe(shown);
+    }
+  }
 });
 
 test("the height estimate covers every row of an expanded diff", () => {

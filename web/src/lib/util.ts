@@ -134,6 +134,43 @@ export function useStoredFlag(key: string, initial: boolean): [boolean, (v: bool
   return [v, set];
 }
 
+export function useStoredChoice<T extends string>(key: string, choices: readonly T[], initial: T): [T, (v: T) => void] {
+  const [v, setV] = useState(() => {
+    try {
+      const s = localStorage.getItem(key);
+      return choices.find((c) => c === s) ?? initial;
+    } catch {
+      return initial;
+    }
+  });
+  const set = useCallback(
+    (next: T) => {
+      setV(next);
+      try {
+        localStorage.setItem(key, next);
+      } catch {
+      }
+    },
+    [key],
+  );
+  return [v, set];
+}
+
+export function useAtLeastWide(min: number): [boolean, (el: HTMLElement) => () => void] {
+  const [wide, setWide] = useState(() => window.innerWidth >= min * 1.25);
+  const attach = useCallback(
+    (el: HTMLElement) => {
+      const measure = () => setWide(el.clientWidth >= min);
+      measure();
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    },
+    [min],
+  );
+  return [wide, attach];
+}
+
 export function useMediaQuery(query: string) {
   const [match, setMatch] = useState(() => window.matchMedia(query).matches);
   useEffect(() => {

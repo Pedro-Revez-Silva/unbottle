@@ -271,6 +271,11 @@ button.inspector-trigger[aria-expanded="true"] { background: var(--surface-3); c
 .popover.view-popover { width: max-content; gap: 2px; }
 .view-popover .check { min-height: 30px; padding: 0 6px; font-size: var(--text-sm); }
 .view-popover .move-toggle input:checked { background: var(--move); border-color: var(--move); }
+.layout-picker { display: flex; flex-direction: column; gap: var(--s-1); padding: 2px 2px var(--s-2); }
+.layout-picker > .small { padding-inline: var(--s-1); }
+.layout-picker > .segmented > button { flex: 1; min-height: 28px; }
+.dock-split { display: none; }
+@container dock (min-width: 1100px) { .doc-dock:not(.stuck) .dock-split { display: inline-flex; } }
 .view-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .dock-viewed { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; overflow: hidden; border-radius: 0 0 var(--r-lg) var(--r-lg); opacity: 0; pointer-events: none; }
 .doc-dock.stuck .dock-viewed { opacity: 1; }
@@ -459,6 +464,9 @@ button.panel-trigger[aria-expanded="true"] { color: var(--fg); background: var(-
 .diff-scroll { flex: 1; overflow: hidden auto; contain: strict; overscroll-behavior: contain; scroll-padding-top: var(--dock-h); }
 .diff-scroll.embedded { scroll-padding-top: 0; }
 .canvas { position: relative; width: 100%; max-width: calc(var(--canvas-max) + 2 * var(--canvas-pad)); margin: 0 auto; padding: 0 var(--canvas-pad); }
+.split-active { --canvas-max: 1480px; --canvas-pad: 24px; --gutter-w: calc(var(--ln-w) + var(--sign-w)); }
+.layout-moves .canvas { transition: max-width var(--t-slow) var(--ease), padding var(--t-slow) var(--ease); }
+@media (prefers-reduced-motion: reduce) { .layout-moves .canvas { transition: none; } }
 .diff-scroll.embedded > .canvas { max-width: none; padding: var(--s-3); }
 .sticky-file { flex: 1 1 40%; min-width: 0; }
 .vrow.in-card { background: var(--surface-1); border-inline: 1px solid var(--line); }
@@ -581,6 +589,15 @@ button.panel-trigger[aria-expanded="true"] { color: var(--fg); background: var(-
 .line-probe .sign { flex: none; width: var(--sign-w); }
 .line-probe .code { flex: 1; padding-right: var(--s-4); }
 .line-probe .probe-ch::before { content: "0000000000"; }
+.line-probe.half { right: 50%; }
+.split-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); height: var(--line-h); }
+.split-row > .line { height: auto; min-height: var(--line-h); min-width: 0; }
+.split-row > :first-child { border-right: 1px solid var(--line); }
+.split-row > .split-empty { background: var(--card-quiet); }
+.split-row.open, .wrap-lines .split-row { height: auto; }
+.split-active .vrow[data-side] > :is(.thread, .composer) { max-width: min(760px, calc(50% - var(--gutter-w) - 20px)); }
+.split-active .vrow[data-side="RIGHT"] > :is(.thread, .composer) { margin-left: calc(50% + var(--gutter-w)); }
+.split-active .line.placeholder { background-size: 50% 100%; }
 .line-more { flex: none; align-self: center; height: 18px; min-height: 0; margin: 0 6px 0 -6px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface-3); color: var(--fg-2); font: 12px/12px var(--sans); cursor: pointer; }
 .line-more:hover:not(:disabled) { border-color: var(--accent-line); background: var(--accent-soft); }
 .line.open { height: auto; min-height: var(--line-h); }
@@ -1066,6 +1083,9 @@ button.sync-indicator.sync-blocked { color: var(--warn); }
   .top-bar .help-toggle { display: none; }
   .line .ln + .ln, .line-probe .ln + .ln { width: 74px; padding-left: 26px; }
     .add-comment { opacity: 1; pointer-events: auto; left: 0; right: auto; top: 0; width: 26px; height: 26px; border-radius: 50%; color: var(--accent); box-shadow: none; background: radial-gradient(circle, var(--accent-soft) 9.5px, transparent 10px); }
+  .split-active { --gutter-w: calc(74px + var(--sign-w)); }
+  .split-row > .line > .ln, .line-probe.half > .ln { width: 74px; padding-left: 26px; }
+  .split-row > .line.has-thread > .ln:first-child::before { left: 25px; top: 10px; width: 6px; height: 6px; }
   .add-comment:hover:not(:disabled) { background: radial-gradient(circle, var(--accent-soft) 10.5px, transparent 11px); filter: none; }
   .line-more { height: 24px; min-width: 32px; line-height: 20px; border-radius: 12px; }
   .chev { width: 28px; height: 28px; line-height: 28px; }

@@ -4,12 +4,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { ApiError, api, owns, type Comment, type DiffManifest, type Line, type Media, type PR, type Proposal, type Review, type Range, type Section, type Walkthrough } from "../lib/api";
 import { useHunkLines } from "../lib/hunks";
 import type { ContentProblem } from "../lib/revisionBinding";
-import { ago, disambiguatePaths, sectionLabel, short, useKey, useMediaQuery, useStoredFlag, useTitle } from "../lib/util";
+import { ago, disambiguatePaths, sectionLabel, short, useAtLeastWide, useKey, useMediaQuery, useStoredChoice, useStoredFlag, useTitle } from "../lib/util";
 import { markdown } from "../lib/markdown";
 import { AppBar } from "../components/AppBar";
 import { Icon, type IconName } from "../components/Icons";
 import { RecoveryPage } from "../components/NotFound";
-import { CommentView, Composer, DiffView, type DiffViewHandle, type Focus } from "../components/DiffView";
+import { CommentView, Composer, DiffView, type DiffViewHandle, type Focus, type LayoutChoice } from "../components/DiffView";
 import { anchorOf, earlierNote, whereabouts, type Anchor, type Whereabouts } from "../lib/placement";
 import { ThreadLinkContext, createThreadLink, useDiffReveal, useThreadLink, useThreadLinked } from "../lib/threadLink";
 import { MediaPanel } from "../components/MediaPanel";
@@ -24,6 +24,7 @@ import { OverviewCard, useDescriptionDraft } from "../components/OverviewCard";
 import { OverviewEvidence, type EvidenceCheck } from "../components/OverviewEvidence";
 import { SectionEvidence } from "../components/SectionEvidence";
 import { FollowStage } from "../components/FollowStage";
+import { DIFF_LAYOUT_KEY, DIFF_LAYOUTS, SPLIT_MIN_W } from "../lib/splitDiff";
 import { focusFollowButton } from "../components/follow";
 import { canFollow, followKey, placedInSections, type FollowAlong, type FollowAt } from "../lib/evidence";
 
@@ -111,6 +112,19 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const narrow = !docks;
   const railDrawer = useMediaQuery("(max-width: 860px), (max-height: 560px)") || following;
   const phone = useMediaQuery("(max-width: 860px) and (min-height: 561px)");
+  const [diffLayout, storeDiffLayout] = useStoredChoice(DIFF_LAYOUT_KEY, DIFF_LAYOUTS, "unified");
+  const [layoutMoves, setLayoutMoves] = useState(false);
+  const [paneWide, watchPane] = useAtLeastWide(SPLIT_MIN_W);
+  const layoutFits = paneWide && !phone && !following;
+  const layout: LayoutChoice = {
+    choice: diffLayout,
+    fits: layoutFits,
+    split: layoutFits && diffLayout === "split",
+    choose: (next) => {
+      setLayoutMoves(true);
+      storeDiffLayout(next);
+    },
+  };
   const [pinned, setPinned] = useStoredFlag("unbottle.inspector.pinned", false);
   const [sideOpen, setSideOpen] = useState(() => pinned && window.matchMedia(DOCKS).matches);
   const [rail, setRail] = useStoredFlag("unbottle.rail", true);
@@ -127,6 +141,17 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const outlineRef = useRef<HTMLElement>(null);
   const sideRef = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
+  const attachMain = useCallback(
+    (el: HTMLElement) => {
+      mainRef.current = el;
+      const unwatch = watchPane(el);
+      return () => {
+        mainRef.current = null;
+        unwatch();
+      };
+    },
+    [watchPane],
+  );
   const drawerOpen = outlineOpen || (narrow && sideOpen);
   useEffect(() => {
     if (narrow && sideOpen && sideRef.current && !sideRef.current.contains(document.activeElement) && !document.querySelector('[role="dialog"], dialog[open]')) {
@@ -348,6 +373,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
       else if (e.key === "v") diffRef.current?.toggleViewedCurrent();
       else if (e.key === "c" && !drawerOpen && !document.querySelector('[role="dialog"], dialog[open]')) diffRef.current?.commentCurrent();
       else if (e.key === "w") diffRef.current?.toggleWrap();
+      else if (e.key === "x") diffRef.current?.toggleSplit();
       else if (e.key === "s") toggleSide(!sideOpen);
       else if (e.key === "\\") toggleRail();
       else if (e.key === "?") setHelp(true);
@@ -835,7 +861,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           />
         )}
 
-        <main className="diff-pane" id="main-content" tabIndex={-1} ref={mainRef} inert={drawerOpen || undefined}>
+        <main className={["diff-pane", layout.split && "split-active", layoutMoves && "layout-moves"].filter(Boolean).join(" ")} id="main-content" tabIndex={-1} ref={attachMain} inert={drawerOpen || undefined}>
           <DiffView
             ref={diffRef}
             lead={lead}
@@ -867,6 +893,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
               );
             }}
             diffKey={diffKey}
+            layout={layout}
             onReadingLead={setReadingOverview}
             onCodeOnScreen={sideOpen && tab === "media" && linkingCode ? setCodeOnScreen : undefined}
             onVisibleHunks={handleVisibleHunks}
@@ -1539,6 +1566,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
       ["u / U", "Next / previous unresolved thread"],
       ["v", "Mark the current hunk viewed and move on"],
       ["w", "Wrap long lines"],
+      ["x", "Toggle split diff"],
     ],
   ],
   [

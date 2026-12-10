@@ -1,5 +1,6 @@
 import { annotationsAt, type AnnotationIndex } from "./annotations";
 import type { Annotation, Comment, DiffManifest, FileDiff, Hunk, Line, Section } from "./api";
+import { pairOf, type SplitPair } from "./splitDiff";
 
 export const LINE_H = 22;
 export const LINE_H_COARSE = 26;
@@ -15,9 +16,9 @@ export type Row =
   | { t: "evidence"; key: string; sectionKey: string }
   | { t: "file"; key: string; file: FileDiff; part: number; sectionKey: string; hunkIds: string[]; collapsed: boolean }
   | { t: "hunk"; key: string; file: FileDiff; hunk: Hunk; sectionKey: string; viewed: boolean; collapsed: boolean }
-  | { t: "lines"; key: string; file: FileDiff; hunk: Hunk; from: number; to: number; sectionKey: string }
+  | { t: "lines"; key: string; file: FileDiff; hunk: Hunk; from: number; to: number; pairs?: readonly SplitPair[]; sectionKey: string }
   | { t: "ctx"; key: string; file: FileDiff; hunk: Hunk; start: number; texts: string[]; from: number; to: number; sectionKey: string }
-  | { t: "thread"; key: string; file: FileDiff; hunk: Hunk; comments: Comment[]; sectionKey: string }
+  | { t: "thread"; key: string; file: FileDiff; hunk: Hunk; comments: Comment[]; side: Side; sectionKey: string }
   | { t: "annotation"; key: string; file: FileDiff; hunk: Hunk; anns: Annotation[]; sectionKey: string }
   | { t: "composer"; key: string; file: FileDiff; hunk: Hunk; line: number; side: Side; sectionKey: string }
   | { t: "binary"; key: string; file: FileDiff; sectionKey: string }
@@ -35,12 +36,29 @@ export const isCodeRow = (r: Row): r is CodeRow => r.t === "file" || r.t === "hu
 export const isInCard = (r: Row) => IN_CARD.has(r.t);
 export const isFixed = (r: Row) => FIXED.has(r.t);
 
-export const spanKey = (kind: "l" | "c", hunkId: string, from: number, to: number) => (to - from === 1 ? `${kind}:${hunkId}:${from}` : `${kind}:${hunkId}:${from}-${to}`);
+export const spanKey = (kind: "l" | "c" | "p", hunkId: string, from: number, to: number) => (to - from === 1 ? `${kind}:${hunkId}:${from}` : `${kind}:${hunkId}:${from}-${to}`);
 export const spanLineKey = /^([lc]):(.+):(\d+)$/;
 
 export const threadRoots = (comments: Comment[]) => comments.filter((c) => !c.parentId || !comments.some((x) => x.id === c.parentId));
 
 export const lineRows = (r: Row) => (isSpan(r) ? r.to - r.from : 1);
+
+export const lineIndexes = (r: RowOf<"lines">): number[] => {
+  if (!r.pairs) return Array.from({ length: r.to - r.from }, (_, j) => r.from + j);
+  return r.pairs.slice(r.from, r.to).flatMap(({ left, right }) => (left && right && left.index !== right.index ? [left.index, right.index] : [(left ?? right)!.index]));
+};
+
+export const lineOffset = (r: SpanRowT, index: number) => {
+  const at = r.t === "lines" && r.pairs ? pairOf(r.pairs, index) : index;
+  return at >= r.from && at < r.to ? at - r.from : -1;
+};
+
+export const lineIndexAt = (r: SpanRowT, offset: number) => {
+  const at = Math.min(r.to - 1, r.from + offset);
+  if (r.t === "ctx" || !r.pairs) return at;
+  const pair = r.pairs[at];
+  return (pair.left ?? pair.right)!.index;
+};
 
 export const lineRowAt = (rows: Row[], target: number) => {
   for (let i = 0, at = 0; i < rows.length; at += lineRows(rows[i]), i++) if (target < at + lineRows(rows[i])) return { i, line: target - at };
@@ -78,6 +96,7 @@ export type RowInput = {
   revealedHunks?: ReadonlySet<string>;
   extraCtx: ReadonlyMap<string, { start: number; lines: string[] }>;
   bodies: ReadonlyMap<string, Line[]>;
+  pairs?: ReadonlyMap<string, readonly SplitPair[]>;
   ownRows: ReadonlyMap<string, ReadonlySet<number>>;
   threads: ReadonlyMap<string, Comment[]>;
   annotations: AnnotationIndex;
@@ -132,27 +151,43 @@ function pushHunk(out: Row[], p: RowInput, f: FileDiff, h: Hunk, sectionKey: str
     else if (extra.lines.length) out.push(ctxRow(0, extra.lines.length));
   }
   const body = p.bodies.get(hid);
-  const own = p.ownRows.get(hid);
-  const linesRow = (from: number, to: number): Row => ({ t: "lines", key: spanKey("l", hid, from, to), file: f, hunk: h, from, to, sectionKey });
-  if (!p.wrap && !own && !body) {
-    if (h.count) out.push(linesRow(0, h.count));
+  const pairs = p.pairs?.get(hid);
+  const count = pairs ? pairs.length : h.count;
+  const linesRow = (from: number, to: number): Row => ({ t: "lines", key: spanKey(pairs ? "p" : "l", hid, from, to), file: f, hunk: h, from, to, ...(pairs && { pairs }), sectionKey });
+  if (!p.wrap && !p.ownRows.has(hid) && !body) {
+    if (count) out.push(linesRow(0, count));
     return;
   }
-  const after = extrasByLine(p, f, h, body, sectionKey);
+  const { own, after } = placeByRow(p.ownRows.get(hid), extrasByLine(p, f, h, body, sectionKey), pairs);
   let from = 0;
   const cut = (to: number) => {
     if (to > from) out.push(linesRow(from, to));
     from = to;
   };
-  const breaks = p.wrap ? Array.from({ length: h.count }, (_, li) => li) : [...new Set([...after.keys(), ...(own ?? [])])].sort((a, b) => a - b);
+  const breaks = p.wrap ? Array.from({ length: count }, (_, li) => li) : [...new Set([...after.keys(), ...(own ?? [])])].sort((a, b) => a - b);
   for (const li of breaks) {
-    if (li >= h.count) break;
+    if (li >= count) break;
     if (p.wrap || own?.has(li)) cut(li);
     cut(li + 1);
     const extras = after.get(li);
     if (extras) out.push(...extras);
   }
-  cut(h.count);
+  cut(count);
+}
+
+function placeByRow(own: ReadonlySet<number> | undefined, after: Map<number, Row[]>, pairs: readonly SplitPair[] | undefined) {
+  if (!pairs || (!own && !after.size)) return { own, after };
+  const rowOf = new Map<number, number>();
+  pairs.forEach(({ left, right }, at) => {
+    if (left) rowOf.set(left.index, at);
+    if (right) rowOf.set(right.index, at);
+  });
+  const paired = new Map<number, Row[]>();
+  for (const [li, extras] of after) {
+    const at = rowOf.get(li);
+    if (at !== undefined) paired.set(at, [...(paired.get(at) ?? []), ...extras]);
+  }
+  return { own: own && new Set([...own].flatMap((li) => rowOf.get(li) ?? [])), after: paired };
 }
 
 function extrasByLine(p: RowInput, f: FileDiff, h: Hunk, body: Line[] | undefined, sectionKey: string) {
@@ -165,10 +200,10 @@ function extrasByLine(p: RowInput, f: FileDiff, h: Hunk, body: Line[] | undefine
     const anns = annotationsAt(p.annotations, f, l);
     if (anns) extras.push({ t: "annotation", key: `a:${hid}:${li}`, file: f, hunk: h, anns, sectionKey });
     for (const side of ["LEFT", "RIGHT"] as const) {
-      const n = side === "LEFT" ? (l.k === "-" ? l.o : undefined) : l.n;
+      const n = side === "LEFT" ? (l.k === "+" ? undefined : l.o) : l.n;
       if (!n) continue;
       const th = p.threads.get(`${hid}:${side}:${n}`);
-      if (th) extras.push({ t: "thread", key: `t:${hid}:${side}:${n}`, file: f, hunk: h, comments: th, sectionKey });
+      if (th) extras.push({ t: "thread", key: `t:${hid}:${side}:${n}`, file: f, hunk: h, comments: th, side, sectionKey });
       if (p.composer && p.canComment && p.composer.hunkId === hid && p.composer.line === n && p.composer.side === side) extras.push({ t: "composer", key: `m:${hid}`, file: f, hunk: h, line: n, side, sectionKey });
     }
     if (extras.length) after.set(li, extras);

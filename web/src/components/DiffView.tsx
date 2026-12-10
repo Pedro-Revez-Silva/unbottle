@@ -6,7 +6,8 @@ import { useHighlight, type Token } from "../lib/highlight";
 import { ago, sectionLabel, useDismissable, useEvent, useFocusDialog, useMediaQuery, useStoredFlag } from "../lib/util";
 import { markdown } from "../lib/markdown";
 import { indexAnnotations } from "../lib/annotations";
-import { buildRows, estimateRow, isCodeRow, isFixed, isInCard, isSpan, lineRowAt, lineRows, LINE_H, LINE_H_COARSE, spanKey, spanLineKey, threadRoots, type CodeRow, type Row, type RowOf, type SpanRowT } from "../lib/diffRows";
+import { buildRows, estimateRow, isCodeRow, isFixed, isInCard, isSpan, lineIndexAt, lineIndexes, lineOffset, lineRowAt, lineRows, LINE_H, LINE_H_COARSE, spanKey, spanLineKey, threadRoots, type CodeRow, type Row, type RowOf, type Side, type SpanRowT } from "../lib/diffRows";
+import { pairsFor, type DiffLayout, type SplitPair } from "../lib/splitDiff";
 import { useCommentActions, useCommentCtx } from "../lib/comments";
 import { anchorOf, earlierByFile, rootOf, whereabouts, writtenOn } from "../lib/placement";
 import { useThreadLink, useThreadLinked } from "../lib/threadLink";
@@ -22,6 +23,7 @@ export type DiffViewHandle = {
   toggleViewedCurrent: () => void;
   commentCurrent: () => void;
   toggleWrap: () => void;
+  toggleSplit: () => void;
   scrollToTop: () => void;
   scrollTop: () => number;
   scrollTo: (top: number) => void;
@@ -59,10 +61,13 @@ type Props = {
   sectionEvidence?: ReadonlyMap<string, unknown>;
   renderSectionEvidence?: (sectionKey: string) => ReactNode;
   diffKey?: string;
+  layout?: LayoutChoice;
   onReadingLead?: (reading: boolean) => void;
   onCodeOnScreen?: (visible: boolean) => void;
   onVisibleHunks?: (diffKey: string | undefined, hunkIds: string[]) => void;
 };
+
+export type LayoutChoice = { choice: DiffLayout; fits: boolean; split: boolean; choose: (layout: DiffLayout) => void };
 
 const SPAN_OVERSCAN_LINES = 30;
 const SPAN_STEP_LINES = 10;
@@ -123,6 +128,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   const [dockH, setDockH] = useState(0);
   const [roomAfterLastSection, setRoomAfterLastSection] = useState(0);
   const embedded = !p.header && !p.dockActions;
+  const split = !!p.layout?.split;
   useLayoutEffect(() => {
     const measure = () => {
       setListTop(listRef.current?.offsetTop ?? 0);
@@ -212,6 +218,8 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     return m;
   }, [openLines, lineFocus]);
 
+  const pairs = useMemo(() => (split ? new Map<string, readonly SplitPair[]>([...p.lines].map(([hid, body]) => [hid, pairsFor(body)])) : undefined), [split, p.lines]);
+
   const rows = useMemo(
     () =>
       buildRows({
@@ -229,12 +237,13 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
         revealedHunks,
         extraCtx,
         bodies: placingBodies,
+        pairs,
         ownRows,
         threads,
         annotations: annsByLine,
         composer,
       }),
-    [p.sections, p.sectionEvidence, p.viewed, placingBodies, p.readOnly, p.canComment, files, hunks, threads, annsByLine, ownRows, wrap, composer, collapsedFiles, expandedGenerated, revealedHunks, extraCtx, showViewed],
+    [p.sections, p.sectionEvidence, p.viewed, placingBodies, pairs, p.readOnly, p.canComment, files, hunks, threads, annsByLine, ownRows, wrap, composer, collapsedFiles, expandedGenerated, revealedHunks, extraCtx, showViewed],
   );
 
   const coarse = useMediaQuery("(pointer: coarse)");
@@ -299,9 +308,17 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   });
   virtualizer.current = v;
 
+  const [resized, setResized] = useState(0);
+  const sizedFor = useRef({ wrap, lineH });
   useEffect(() => {
+    if (sizedFor.current.wrap === wrap && sizedFor.current.lineH === lineH) return;
+    sizedFor.current = { wrap, lineH };
     v.measure();
+    setResized((n) => n + 1);
   }, [wrap, lineH, v]);
+  useLayoutEffect(() => {
+    v.elementsCache.forEach((el) => el.isConnected && v.resizeItem(v.indexFromElement(el), (el as HTMLElement).offsetHeight));
+  }, [resized, v]);
 
   const items = v.getVirtualItems();
   const lastSectionIndex = useMemo(() => {
@@ -400,19 +417,35 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   }, [topIndex, rows]);
   const fileRow = fileIndex >= 0 ? (rows[fileIndex] as FileRowT) : undefined;
 
-  const anchor = useRef<{ keys: string[]; deltas: number[] } | null>(null);
+  const anchor = useRef<{ keys: string[]; deltas: number[]; offset: number } | null>(null);
   const anchoredManifest = useRef(p.manifest);
-  useLayoutEffect(() => {
-    if (!p.readOnly || anchoredManifest.current === p.manifest) return;
-    anchoredManifest.current = p.manifest;
+  const holdPlace = () => {
     const a = anchor.current;
     for (let k = 0; a && k < a.keys.length; k++) {
       const start = startOf(a.keys[k]);
       if (start === undefined) continue;
-      v.scrollToOffset(start + a.deltas[k]);
-      break;
+      return start + a.deltas[k];
     }
+    return undefined;
+  };
+  useLayoutEffect(() => {
+    if (!p.readOnly || anchoredManifest.current === p.manifest) return;
+    anchoredManifest.current = p.manifest;
+    const at = holdPlace();
+    if (at !== undefined) v.scrollToOffset(at);
   }, [rows, p.readOnly, p.manifest, v]);
+  const anchoredPairs = useRef(pairs);
+  useLayoutEffect(() => {
+    if (anchoredPairs.current === pairs) return;
+    anchoredPairs.current = pairs;
+    const el = parentRef.current;
+    if (!el || !anchor.current) return;
+    const by = el.scrollTop - anchor.current.offset;
+    const clamped = by < 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+    if (Math.abs(by) >= 1 && !clamped) return;
+    const at = holdPlace();
+    if (at !== undefined && Math.abs(at - el.scrollTop) >= 1) v.scrollToOffset(at);
+  }, [rows, pairs, v]);
   useEffect(() => {
     const top = items.find((it) => it.end > offset + 1);
     const row = top && rows[top.index];
@@ -423,12 +456,13 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     }
     let key = row.key;
     let delta = offset - top.start;
-    if (isSpan(row) && row.to - row.from > 1) {
-      const li = Math.min(row.to - 1, row.from + Math.floor(delta / lineH));
+    if (isSpan(row) && (row.to - row.from > 1 || (row.t === "lines" && row.pairs))) {
+      const down = Math.min(row.to - row.from - 1, Math.max(0, Math.floor(delta / lineH)));
+      const li = lineIndexAt(row, down);
       key = spanKey(row.t === "ctx" ? "c" : "l", row.hunk.id, li, li + 1);
-      delta -= (li - row.from) * lineH;
+      if (row.to - row.from > 1) delta -= down * lineH;
     }
-    anchor.current = { keys: [key, ...(file ? [rows[fileIndex].key] : [])], deltas: [delta, ...(file ? [offset - file.start] : [])] };
+    anchor.current = { keys: [key, ...(file ? [rows[fileIndex].key] : [])], deltas: [delta, ...(file ? [offset - file.start] : [])], offset };
   });
   useEffect(() => {
     if (activeSection) p.onActiveSection(activeSection, fileRow?.file.path);
@@ -458,15 +492,15 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       const at = v.measurementsCache[i];
       if (r.key === key) return at?.start;
       if (!line || !at || !isSpan(r) || r.t !== (line[1] === "l" ? "lines" : "ctx") || r.hunk.id !== line[2]) continue;
-      const n = Number(line[3]);
-      if (n >= r.from && n < r.to) return at.start + (n - r.from) * lineH;
+      const down = lineOffset(r, Number(line[3]));
+      if (down >= 0) return at.start + down * lineH;
     }
     return undefined;
   };
 
   useLayoutEffect(() => {
     if (!lineFocus) return;
-    const i = rows.findIndex((r) => r.key === spanKey("l", lineFocus.hunkId, lineFocus.line, lineFocus.line + 1));
+    const i = rows.findIndex((r) => r.t === "lines" && r.hunk.id === lineFocus.hunkId && lineRows(r) === 1 && lineOffset(r, lineFocus.line) === 0);
     if (i >= 0) v.scrollToIndex(i, { align: "center" });
   }, [lineFocus]);
 
@@ -481,9 +515,9 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       idx = rows.findIndex((r) => {
         if (r.t !== "lines" || r.file.path !== f.filePath || (f.hunkId && r.hunk.id !== f.hunkId)) return false;
         const body = p.lines.get(r.hunk.id);
-        for (let li = r.from; body && li < r.to; li++) {
-          const l = body[li];
-          if (left ? l?.k === "-" && l.o === f.line : l?.n === f.line) {
+        for (const li of body ? lineIndexes(r) : []) {
+          const l = body?.[li];
+          if (left ? l?.k !== "+" && l?.o === f.line : l?.n === f.line) {
             target = { hunkId: r.hunk.id, line: li };
             return true;
           }
@@ -691,7 +725,8 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       if (!r.viewed) {
         const j = rows.findIndex((row, k) => k > i && row.t === "hunk");
         if (j < 0) return;
-        const target = Math.max(0, lineRowsBefore(j) - (showViewed ? 0 : r.hunk.count));
+        const shown = rows.reduce((n, row) => n + (row.t === "lines" && row.hunk.id === r.hunk.id ? lineRows(row) : 0), 0);
+        const target = Math.max(0, lineRowsBefore(j) - (showViewed ? 0 : shown));
         requestAnimationFrame(() => landOnLineRow(target));
       }
     },
@@ -743,6 +778,15 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       else commentOnHunk(r.hunk.id);
     },
     toggleWrap: () => hasFiles && setWrap(!wrap),
+    toggleSplit: () => {
+      if (!p.layout || !hasFiles || dialogOpen()) return;
+      if (!p.layout.fits) {
+        setAnnouncement("Split diff needs a wider diff");
+        return;
+      }
+      p.layout.choose(split ? "unified" : "split");
+      setAnnouncement(split ? "Unified diff" : "Split diff");
+    },
     scrollToTop: () => v.scrollToOffset(0),
     scrollTop: liveOffset,
     scrollTo: (top) => v.scrollToOffset(top),
@@ -855,7 +899,40 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   });
 
   const openLine = useEvent((key: string) => setOpenLines((s) => new Set(s).add(key)));
-  const variable = (r: Row) => wrap || !isFixed(r) || (r.t === "lines" && openLines.has(r.key));
+  const isOpen = (hunkId: string, i?: number) => i !== undefined && openLines.has(spanKey("l", hunkId, i, i + 1));
+  const variable = (r: Row) => wrap || !isFixed(r) || (r.t === "lines" && lineRows(r) === 1 && lineIndexes(r).some((i) => isOpen(r.hunk.id, i)));
+  const lineOf = (r: RowOf<"lines">, i: number, half?: Side) => (
+    <LineRow
+      key={i}
+      hunkId={r.hunk.id}
+      path={r.file.path}
+      i={i}
+      half={half}
+      lines={p.lines.get(r.hunk.id)}
+      moves={r.hunk.moves}
+      highlighted={highlightLine}
+      onJump={jump}
+      onComment={p.canComment ? commentAt : undefined}
+      cols={wrap ? 0 : cols}
+      open={isOpen(r.hunk.id, i)}
+      onOpen={openLine}
+      rowKey={spanKey("l", r.hunk.id, i, i + 1)}
+      marks={threadMarks.get(r.hunk.id)}
+      coarse={coarse}
+    />
+  );
+  const spanLine = (r: SpanRowT, i: number) => {
+    if (r.t === "ctx") return <CtxLine key={i} r={r} j={i} split={split} />;
+    const pair = r.pairs?.[i];
+    if (!pair) return lineOf(r, i);
+    const open = isOpen(r.hunk.id, pair.left?.index) || isOpen(r.hunk.id, pair.right?.index);
+    return (
+      <div key={i} className={`split-row ${open ? "open" : ""}`}>
+        {pair.left ? lineOf(r, pair.left.index, "LEFT") : <div className="split-empty" aria-hidden />}
+        {pair.right ? lineOf(r, pair.right.index, "RIGHT") : <div className="split-empty" aria-hidden />}
+      </div>
+    );
+  };
   const toggleStickyFile = useEvent((r: FileRowT) => {
     toggleFile(r);
     requestAnimationFrame(() => scrollToIndex(fileIndex));
@@ -869,7 +946,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   const fileViewed = (r: FileRowT) => r.hunkIds.length > 0 && r.hunkIds.every((id) => p.viewed.has(id));
   const pinnedFile = fileRow && fileIndex < topIndex ? fileRow : undefined;
   const popoverRoom = Math.max(220, viewHeight - Math.max(0, dockTop - offset) - dockH - 16);
-  const view: ViewState = { showViewed, setShowViewed, dimMoved, setDimMoved, wrap, setWrap, readOnly: p.readOnly };
+  const view: ViewState = { showViewed, setShowViewed, dimMoved, setDimMoved, wrap, setWrap, readOnly: p.readOnly, layout: p.layout };
 
   return (
     <>
@@ -916,6 +993,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
                   {p.dockActions}
                   <DockExtras>
                     {p.dockTools}
+                    {hasFiles && p.layout?.fits && <SplitToggle layout={p.layout} />}
                     {hasFiles && <ViewOptions view={view} />}
                   </DockExtras>
                 </div>
@@ -930,9 +1008,9 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
               </div>
             )}
             <div className="vlist" ref={listRef} style={{ height: v.getTotalSize(), position: "relative" }}>
-              <div className="line-probe" ref={probeRef} aria-hidden>
+              <div className={`line-probe ${split ? "half" : ""}`} ref={probeRef} aria-hidden>
                 <span className="ln" />
-                <span className="ln" />
+                {!split && <span className="ln" />}
                 <span className="sign" />
                 <span className="code">
                   <span className="probe-ch" />
@@ -941,7 +1019,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
               {items.map((it) => {
                 const r = rows[it.index];
                 return (
-                  <div key={it.key} data-index={it.index} ref={variable(r) ? v.measureElement : undefined} className={isInCard(r) ? "vrow in-card" : "vrow"} data-t={r.t} style={{ transform: `translateY(${it.start - listTop}px)` }}>
+                  <div key={it.key} data-index={it.index} ref={variable(r) ? v.measureElement : undefined} className={isInCard(r) ? "vrow in-card" : "vrow"} data-t={r.t} data-side={r.t === "thread" || r.t === "composer" ? r.side : undefined} style={{ transform: `translateY(${it.start - listTop}px)` }}>
                     {r.t === "section" && <SectionRow r={r} />}
                     {r.t === "evidence" && p.renderSectionEvidence?.(r.sectionKey)}
                     {r.t === "file" && <FileRow r={r} viewed={fileViewed(r)} onToggle={toggleFile} onViewed={onViewed} readOnly={p.readOnly} earlier={earlierCounts.get(r.file.path)} />}
@@ -954,29 +1032,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
                     {r.t === "hunk" && <HunkRow r={r} onViewed={onViewed} onExpand={expandUp} editing={p.editing} readOnly={p.readOnly} />}
                     {isSpan(r) && (
                       <Span r={r} drawn={drawnLines.current.get(it.index) ?? [r.from, Math.min(r.to, r.from + SPAN_OVERSCAN_LINES)]} lineH={lineH}>
-                        {(i) =>
-                          r.t === "ctx" ? (
-                            <CtxLine key={i} r={r} j={i} />
-                          ) : (
-                            <LineRow
-                              key={i}
-                              hunkId={r.hunk.id}
-                              path={r.file.path}
-                              i={i}
-                              lines={p.lines.get(r.hunk.id)}
-                              moves={r.hunk.moves}
-                              highlighted={highlightLine}
-                              onJump={jump}
-                              onComment={p.canComment ? commentAt : undefined}
-                              cols={wrap ? 0 : cols}
-                              open={openLines.has(spanKey("l", r.hunk.id, i, i + 1))}
-                              onOpen={openLine}
-                              rowKey={spanKey("l", r.hunk.id, i, i + 1)}
-                              marks={threadMarks.get(r.hunk.id)}
-                              coarse={coarse}
-                            />
-                          )
-                        }
+                        {(i) => spanLine(r, i)}
                       </Span>
                     )}
                     {r.t === "thread" && (
@@ -1014,7 +1070,31 @@ type ViewState = {
   wrap: boolean;
   setWrap: (v: boolean) => void;
   readOnly?: boolean;
+  layout?: LayoutChoice;
 };
+
+function SplitToggle({ layout }: { layout: LayoutChoice }) {
+  return (
+    <button className="ghost small icon dock-split" aria-pressed={layout.split} aria-label="Split diff" title="Toggle split diff (x)" onClick={() => layout.choose(layout.split ? "unified" : "split")}>
+      <Icon name="columns-2" size={15} />
+    </button>
+  );
+}
+
+function LayoutPicker({ layout }: { layout: LayoutChoice }) {
+  return (
+    <div className="layout-picker">
+      <div className="segmented" role="group" aria-label="Diff layout" title="Toggle split diff (x)">
+        {([["unified", "Unified"], ["split", "Split"]] as const).map(([value, label]) => (
+          <button key={value} aria-pressed={layout.choice === value} disabled={!layout.fits} onClick={() => layout.choose(value)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {!layout.fits && <span className="muted small">Split needs a wider diff</span>}
+    </div>
+  );
+}
 
 function ViewChecks({ view }: { view: ViewState }) {
   return (
@@ -1038,7 +1118,7 @@ function ViewOptions({ view }: { view: ViewState }) {
   const { open, setOpen, root, trigger } = useDismissable();
   const pop = useRef<HTMLDivElement>(null);
   useFocusDialog(pop, open);
-  const changed = view.showViewed || !view.dimMoved || view.wrap;
+  const changed = view.showViewed || !view.dimMoved || view.wrap || view.layout?.split;
   return (
     <span className="popover-anchor view-options" ref={root}>
       <button ref={trigger} className="ghost small view-options-btn" aria-expanded={open} aria-controls={open ? "view-popover" : undefined} title="View options" onClick={() => setOpen(!open)}>
@@ -1048,6 +1128,7 @@ function ViewOptions({ view }: { view: ViewState }) {
       </button>
       {open && (
         <div ref={pop} className="popover view-popover" id="view-popover" role="dialog" aria-label="View options">
+          {view.layout && <LayoutPicker layout={view.layout} />}
           <ViewChecks view={view} />
         </div>
       )}
@@ -1228,11 +1309,24 @@ function Span({ r, drawn, lineH, children }: { r: SpanRowT; drawn: [number, numb
   );
 }
 
-function CtxLine({ r, j }: { r: CtxRowT; j: number }) {
+function CtxLine({ r, j, split }: { r: CtxRowT; j: number; split: boolean }) {
   const neu = r.start + j;
+  const old = neu - (r.hunk.newStart - r.hunk.oldStart);
+  if (split)
+    return (
+      <div className="split-row">
+        {([["LEFT", old], ["RIGHT", neu]] as const).map(([side, n]) => (
+          <div key={side} className="line ctx extra">
+            <span className="ln">{n}</span>
+            <span className="sign"> </span>
+            <span className="code">{r.texts[j]}</span>
+          </div>
+        ))}
+      </div>
+    );
   return (
     <div className="line ctx extra">
-      <span className="ln">{neu - (r.hunk.newStart - r.hunk.oldStart)}</span>
+      <span className="ln">{old}</span>
       <span className="ln">{neu}</span>
       <span className="sign"> </span>
       <span className="code">{r.texts[j]}</span>
@@ -1240,10 +1334,20 @@ function CtxLine({ r, j }: { r: CtxRowT; j: number }) {
   );
 }
 
+function markOn(marks: ReadonlyMap<string, ThreadMark> | undefined, l: Line | undefined, half: Side | undefined): ThreadMark | undefined {
+  if (!marks || !l) return undefined;
+  const left = half !== "RIGHT" && l.k !== "+" ? marks.get(`LEFT:${l.o}`) : undefined;
+  const right = half !== "LEFT" && l.k !== "-" ? marks.get(`RIGHT:${l.n}`) : undefined;
+  if (!left || !right) return left ?? right;
+  const states = [left.state, right.state];
+  return { roots: [...left.roots, ...right.roots], state: states.includes("open") ? "open" : states.includes("pending") ? "pending" : "resolved" };
+}
+
 const LineRow = memo(function LineRow({
   hunkId,
   path,
   i,
+  half,
   lines,
   moves,
   highlighted,
@@ -1259,6 +1363,7 @@ const LineRow = memo(function LineRow({
   hunkId: string;
   path: string;
   i: number;
+  half?: Side;
   lines?: Line[];
   moves?: MoveRef[];
   highlighted: Highlight | null;
@@ -1273,29 +1378,31 @@ const LineRow = memo(function LineRow({
 }) {
   const tokens = useHighlight(hunkId, path, lines);
   const l = lines?.[i];
-  const side = l?.k === "-" ? "LEFT" : "RIGHT";
-  const mark = l && marks?.get(`${side}:${l.k === "-" ? l.o : l.n}`);
+  const side = half ?? (l?.k === "-" ? "LEFT" : "RIGHT");
+  const mark = markOn(marks, l, half);
   const linked = useThreadLinked(mark?.roots);
   if (!l) return <div className="line placeholder" />;
   const cls = l.k === "+" ? "add" : l.k === "-" ? "del" : "ctx";
   const hl =
-    highlighted && highlighted.file === path && (highlighted.left ? l.k === "-" && l.o === highlighted.line : l.n === highlighted.line);
-  const num = l.k === "-" ? l.o! : l.n!;
+    highlighted && highlighted.file === path && half !== (highlighted.left ? "RIGHT" : "LEFT") && (highlighted.left ? l.k !== "+" && l.o === highlighted.line : l.n === highlighted.line);
+  const num = side === "LEFT" ? l.o! : l.n!;
   const mv = l.m ? moves?.find((m) => m.id === l.m) : undefined;
   const moveCls = mv ? ` moved moved-${mv.dir} ${mv.exact ? "exact" : ""}` : "";
   const moveLink = mv && num === mv.start;
   const cut = !open && cols > 0 && l.t.length * 4 > cols && textCols(l.t) > cols - (moveLink ? 30 : 0) - (l.noeol ? 2 : 0);
   return (
-    <div className={`line ${cls}${moveCls} ${hl ? "focus" : ""} ${open ? "open" : ""}${mark ? ` has-thread thread-${mark.state}` : ""}${linked || (hl && highlighted.linked) ? " linked" : ""}`} data-line={rowKey}>
+    <div className={`line ${cls}${moveCls} ${hl ? "focus" : ""} ${open ? "open" : ""}${mark ? ` has-thread thread-${mark.state}` : ""}${linked || (hl && highlighted.linked) ? " linked" : ""}`} data-line={half ? `${rowKey}:${half}` : rowKey}>
+      {!half && (
+        <span className="ln" onClick={() => onComment?.(hunkId, num, side)}>
+          {l.o ?? ""}
+        </span>
+      )}
       <span className="ln" onClick={() => onComment?.(hunkId, num, side)}>
-        {l.o ?? ""}
-      </span>
-      <span className="ln" onClick={() => onComment?.(hunkId, num, side)}>
-        {l.n ?? ""}
+        {(half ? num : l.n) ?? ""}
         {onComment && (
           <button
             className="add-comment"
-            aria-label={`Comment on ${side === "LEFT" ? "deleted " : ""}line ${num}`}
+            aria-label={`Comment on ${l.k === "-" ? "deleted " : ""}line ${num}`}
             onClick={(e) => {
               e.stopPropagation();
               onComment(hunkId, num, side);
