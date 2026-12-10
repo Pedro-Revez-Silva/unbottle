@@ -545,6 +545,7 @@ func (s *Server) afterRefsChanged(repo Repo, applied []gitx.RefUpdate) {
 		rows.Close()
 		for _, id := range ids {
 			if changed, err := s.refreshLocked(ctx, id); err == nil && changed {
+				s.ensurePRStats(ctx, id)
 				s.Events.Publish(Event{Type: "pr", PR: id})
 			}
 		}

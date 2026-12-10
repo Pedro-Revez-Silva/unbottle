@@ -16,8 +16,8 @@ func TestGetPRUsesCachedDiffStatsWithoutParsingColdDiff(t *testing.T) {
 	if code := f.author.do("GET", f.base, nil, &p); code != 200 {
 		t.Fatalf("GET %s: %d", f.base, code)
 	}
-	if p.Stats != nil {
-		t.Fatalf("expected nil stats on cold diff cache, got %+v", p.Stats)
+	if p.Stats == nil || p.Stats.Files == 0 {
+		t.Fatalf("expected saved stats on a cold diff cache, got %+v", p.Stats)
 	}
 	repo, err := f.srv.loadRepo(t.Context(), "name=?", "r")
 	if err != nil {

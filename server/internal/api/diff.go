@@ -110,6 +110,7 @@ func (s *Server) getDiff(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	s.saveFullDiffStats(r.Context(), p, from, to, len(d.Files), d.Adds, d.Dels)
 	return ok(w, diffManifest(d, from, to, r.URL.Query().Get("lines") == "1"))
 }
 
@@ -242,6 +243,7 @@ func (s *Server) getWalkthrough(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	s.saveFullDiffStats(r.Context(), p, from, to, len(d.Files), d.Adds, d.Dels)
 	resp := walkthroughResp{Walkthrough: walkthrough.Build(d, a), Viewed: []string{}}
 	if from == p.MergeBase && to == p.HeadSHA {
 		s.pullViewedLater(r.Context(), p, repo, d)

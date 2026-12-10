@@ -524,7 +524,9 @@ func (s *Server) refreshBranchPRs(ctx context.Context, repo Repo, branch string)
 		unlock()
 		if err != nil {
 			slog.Warn("refreshing a PR after a change landed", "pr", id, "err", err)
+			continue
 		}
+		s.ensurePRStats(ctx, id)
 	}
 	if _, err := s.DB.ExecContext(ctx, `UPDATE repos SET last_fetched=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?`, repo.ID); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		slog.Warn("recording a repository update", "repo", repo.ID, "err", err)

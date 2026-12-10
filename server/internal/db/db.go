@@ -71,6 +71,9 @@ var migration27 string
 //go:embed migrations/028_production_indexes.sql
 var migration28 string
 
+//go:embed migrations/029_pr_diff_stats.sql
+var migration29 string
+
 // migrations run in order after the baseline schema; user_version records how many
 // have been applied. Append only, never edit an applied entry.
 var migrations = []string{
@@ -277,6 +280,7 @@ var migrations = []string{
 	migration26,
 	migration27,
 	migration28,
+	migration29,
 }
 
 func sqliteURIPath(path string) string {

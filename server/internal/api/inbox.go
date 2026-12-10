@@ -54,13 +54,15 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) error {
 	}
 	var items []*InboxItem
 	byID := map[int64]*InboxItem{}
+	var missing []statsBackfill
 	for rows.Next() {
 		var it InboxItem
 		var repoID int64
 		var ghOwner, meta, lastSeen string
 		st := &PRStats{}
 		if err := rows.Scan(&it.ID, &it.Repo, &it.Title, &it.Body, &it.Author, &it.BaseRef, &it.HeadRef, &it.BaseSHA, &it.HeadSHA, &it.MergeBase, &it.State, &it.Draft,
-			&it.GitHubNumber, &it.GitHubURL, &it.CreatedAt, &it.UpdatedAt, &meta, &it.AuthorID, &it.TextRevision, &repoID, &ghOwner, &st.Comments, &st.Media, &it.Open, &lastSeen); err != nil {
+			&it.GitHubNumber, &it.GitHubURL, &it.CreatedAt, &it.UpdatedAt, &meta, &it.AuthorID, &it.TextRevision,
+			&it.stored.files, &it.stored.adds, &it.stored.dels, &it.stored.sha, &repoID, &ghOwner, &st.Comments, &st.Media, &it.Open, &lastSeen); err != nil {
 			rows.Close()
 			return err
 		}
@@ -72,10 +74,15 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) error {
 		it.Stats = st
 		it.Body = ""
 		it.LastReviewed = lastSeen
+		it.applyStoredStats(st)
+		if it.statsMissing() {
+			missing = append(missing, statsBackfill{it.PR, repoID})
+		}
 		items = append(items, &it)
 		byID[it.ID] = &it
 	}
 	rows.Close()
+	s.backfillPRStats(r.Context(), missing)
 
 	// Latest verdict per (PR, reviewer); comments don't override a verdict.
 	// Reviewers are told apart by local account, or by GitHub login for unowned imports.

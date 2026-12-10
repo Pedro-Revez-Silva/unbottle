@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -195,4 +196,46 @@ func (m *Mirror) ChangedFiles(ctx context.Context, from, to string) ([]string, e
 		}
 	}
 	return res, nil
+}
+
+func (m *Mirror) DiffNumstat(ctx context.Context, from, to string) (files, adds, dels int, err error) {
+	out, err := m.run(ctx, "diff", "--no-color", "--no-ext-diff", "--find-renames", "--numstat", "-z", from, to)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	return parseNumstat(out)
+}
+
+func parseNumstat(out []byte) (files, adds, dels int, err error) {
+	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	if len(fields) == 1 && fields[0] == "" {
+		return 0, 0, 0, nil
+	}
+	for i := 0; i < len(fields); i++ {
+		parts := strings.SplitN(fields[i], "\t", 3)
+		if len(parts) != 3 {
+			return 0, 0, 0, fmt.Errorf("git diff --numstat: unexpected entry %q", fields[i])
+		}
+		if parts[2] == "" {
+			if i+2 >= len(fields) {
+				return 0, 0, 0, fmt.Errorf("git diff --numstat: incomplete rename %q", fields[i:])
+			}
+			i += 2
+		}
+		files++
+		if parts[0] == "-" && parts[1] == "-" {
+			continue
+		}
+		a, err := strconv.Atoi(parts[0])
+		if err != nil {
+			return 0, 0, 0, fmt.Errorf("git diff --numstat: added lines: %w", err)
+		}
+		d, err := strconv.Atoi(parts[1])
+		if err != nil {
+			return 0, 0, 0, fmt.Errorf("git diff --numstat: deleted lines: %w", err)
+		}
+		adds += a
+		dels += d
+	}
+	return files, adds, dels, nil
 }

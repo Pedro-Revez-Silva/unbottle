@@ -48,6 +48,8 @@ type PR struct {
 	// It guides controls only; every mutation independently enforces server access.
 	Permission string       `json:"permission,omitempty"`
 	Change     *prChangeOut `json:"change,omitempty"`
+
+	stored storedPRStats
 }
 
 type PRStats struct {
@@ -64,12 +66,13 @@ type Revision struct {
 	SeenAt  string `json:"seenAt"`
 }
 
-const prCols = `p.id, r.name, p.title, p.body, p.author, p.base_ref, p.head_ref, p.base_sha, p.head_sha, p.merge_base, p.state, p.draft, p.github_number, p.github_url, p.created_at, p.updated_at, p.meta, p.author_id, p.text_revision`
+const prCols = `p.id, r.name, p.title, p.body, p.author, p.base_ref, p.head_ref, p.base_sha, p.head_sha, p.merge_base, p.state, p.draft, p.github_number, p.github_url, p.created_at, p.updated_at, p.meta, p.author_id, p.text_revision, p.stats_files, p.stats_adds, p.stats_dels, p.stats_sha`
 
 func scanPR(sc interface{ Scan(...any) error }) (PR, error) {
 	var p PR
 	var meta string
-	err := sc.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &meta, &p.AuthorID, &p.TextRevision)
+	err := sc.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &meta, &p.AuthorID, &p.TextRevision,
+		&p.stored.files, &p.stored.adds, &p.stored.dels, &p.stored.sha)
 	p.Meta = parseMeta(meta)
 	return p, err
 }
@@ -169,12 +172,14 @@ func (s *Server) listPRsFor(ctx context.Context, state, repoName string) ([]PR, 
 	}
 	defer rows.Close()
 	out := []PR{}
+	var missing []statsBackfill
 	for rows.Next() {
 		var p PR
 		var repoID int64
 		var ghOwner, meta string
 		st := &PRStats{}
-		if err := rows.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &meta, &p.AuthorID, &p.TextRevision, &repoID, &ghOwner, &st.Comments, &st.Media); err != nil {
+		if err := rows.Scan(&p.ID, &p.Repo, &p.Title, &p.Body, &p.Author, &p.BaseRef, &p.HeadRef, &p.BaseSHA, &p.HeadSHA, &p.MergeBase, &p.State, &p.Draft, &p.GitHubNumber, &p.GitHubURL, &p.CreatedAt, &p.UpdatedAt, &meta, &p.AuthorID, &p.TextRevision,
+			&p.stored.files, &p.stored.adds, &p.stored.dels, &p.stored.sha, &repoID, &ghOwner, &st.Comments, &st.Media); err != nil {
 			return nil, err
 		}
 		p.GitHubLinked = ghOwner != ""
@@ -184,9 +189,18 @@ func (s *Server) listPRsFor(ctx context.Context, state, repoName string) ([]PR, 
 		}
 		p.Stats = st
 		p.Body = ""
+		p.applyStoredStats(st)
+		if p.statsMissing() {
+			missing = append(missing, statsBackfill{p, repoID})
+		}
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	s.backfillPRStats(ctx, missing)
+	return out, nil
 }
 
 type createPRIn struct {
@@ -327,6 +341,9 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request) error {
 		// the page's parallel /diff read supply them otherwise.
 		if d, ok := s.Cache.Peek(repoCacheKey(repo)+":"+p.MergeBase, p.HeadSHA); ok {
 			p.Stats = &PRStats{Files: len(d.Files), Adds: d.Adds, Dels: d.Dels}
+		} else if p.statsStored() {
+			p.Stats = &PRStats{}
+			p.applyStoredStats(p.Stats)
 		}
 	}
 	if st, err := s.prSync(r.Context(), p, repo); err == nil {
@@ -545,6 +562,15 @@ func (s *Server) refresh(ctx context.Context, id int64, doFetch bool) (bool, err
 			return false, err
 		}
 	}
+	changed, err := s.refreshUnderLock(ctx, repo, id)
+	if err != nil {
+		return changed, err
+	}
+	s.ensurePRStats(ctx, id)
+	return changed, nil
+}
+
+func (s *Server) refreshUnderLock(ctx context.Context, repo Repo, id int64) (bool, error) {
 	unlock := s.refLock.lock(repo.ID)
 	defer unlock()
 	return s.refreshLocked(ctx, id)
@@ -611,8 +637,8 @@ func (s *Server) refreshOnce(ctx context.Context, id int64) (changed, settled bo
 		return false, true, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE prs SET head_sha=?, base_sha=?, merge_base=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND base_ref=? AND head_ref=? AND head_sha=? AND base_sha=? AND merge_base=?`,
-		head, base, mb, id, p.BaseRef, p.HeadRef, p.HeadSHA, p.BaseSHA, p.MergeBase)
+	res, err := tx.ExecContext(ctx, `UPDATE prs SET head_sha=?, base_sha=?, merge_base=?, stats_sha=CASE WHEN head_sha=? AND merge_base=? THEN stats_sha ELSE '' END, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND base_ref=? AND head_ref=? AND head_sha=? AND base_sha=? AND merge_base=?`,
+		head, base, mb, head, mb, id, p.BaseRef, p.HeadRef, p.HeadSHA, p.BaseSHA, p.MergeBase)
 	if err != nil {
 		return false, true, err
 	}
