@@ -75,6 +75,7 @@ export type RowInput = {
   wrap: boolean;
   collapsedFiles: ReadonlySet<string>;
   expandedGenerated: ReadonlySet<string>;
+  revealedHunks?: ReadonlySet<string>;
   extraCtx: ReadonlyMap<string, { start: number; lines: string[] }>;
   bodies: ReadonlyMap<string, Line[]>;
   ownRows: ReadonlyMap<string, ReadonlySet<number>>;
@@ -100,7 +101,7 @@ export function buildRows(p: RowInput): Row[] {
       const part = (parts.get(path) ?? 0) + 1;
       parts.set(path, part);
       const fk = `${s.key}:${path}:${part}`;
-      const allViewed = group.every((id) => p.viewed.has(id));
+      const allViewed = group.every((id) => p.viewed.has(id) && !p.revealedHunks?.has(id));
       const collapsed = p.collapsedFiles.has(fk) !== ((!!f.generated && !p.expandedGenerated.has(fk)) || (allViewed && !p.showViewed && group.length > 0));
       const end: Row = { t: "file-end", key: `x:${fk}`, file: f, sectionKey: s.key, collapsed };
       out.push({ t: "file", key: `f:${fk}`, file: f, part, sectionKey: s.key, hunkIds: group, collapsed });
@@ -121,7 +122,7 @@ export function buildRows(p: RowInput): Row[] {
 function pushHunk(out: Row[], p: RowInput, f: FileDiff, h: Hunk, sectionKey: string) {
   const hid = h.id;
   const viewed = p.viewed.has(hid);
-  const collapsed = viewed && !p.showViewed;
+  const collapsed = viewed && !p.showViewed && !p.revealedHunks?.has(hid);
   out.push({ t: "hunk", key: `h:${hid}`, file: f, hunk: h, sectionKey, viewed, collapsed });
   if (collapsed) return;
   const extra = p.extraCtx.get(hid);

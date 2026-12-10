@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, openInspector, test, type App } from "./fixtures";
 
-const body = (n: number, label: string) => Array.from({ length: n }, (_, i) => `\t_ = ${i} // ${label} ${i}`).join("\n");
+const body = (n: number, label: string) => Array.from({ length: n }, (_, i) => `\t_ = "${label} ${i}"`).join("\n");
 
 async function chapteredPR(app: App, page: Page) {
   const source = app.git("rev-parse", "--show-toplevel");

@@ -30,7 +30,7 @@ async function storyPR(app: App, page: Page) {
   app.git("checkout", "-q", "main");
   app.git("checkout", "-q", "-b", "feature/follow");
   for (const name of ["tiers", "rounding"])
-    writeFileSync(resolve(source, `${name}.go`), `package pricing\n\nfunc ${name}() {\n${Array.from({ length: 120 }, (_, i) => `\t_ = ${i} // ${name} ${i + 4}`).join("\n")}\n}\n`);
+    writeFileSync(resolve(source, `${name}.go`), `package pricing\n\nfunc ${name}() {\n${Array.from({ length: 120 }, (_, i) => `\t_ = "${name} ${i + 4}"`).join("\n")}\n}\n`);
   app.git("add", ".");
   app.git("-c", "commit.gpgsign=false", "commit", "-qm", "Price by tier");
   app.git("checkout", "-q", "feature/greeting");
@@ -90,7 +90,7 @@ const overviewOf = (page: Page) => page.getByRole("region", { name: "Overview" }
 const stageOf = (page: Page) => page.getByRole("region", { name: /^Follow along:/ });
 const scroller = (page: Page) => page.locator(".diff-scroll");
 const scrollTop = (page: Page) => scroller(page).evaluate((e) => Math.round(e.scrollTop));
-const codeLine = (page: Page, file: "tiers" | "rounding", n: number) => scroller(page).locator(".line").filter({ hasText: new RegExp(`// ${file} ${n}$`) });
+const codeLine = (page: Page, file: "tiers" | "rounding", n: number) => scroller(page).locator(".line").filter({ hasText: new RegExp(`"${file} ${n}"$`) });
 
 async function expectLanded(page: Page, line: Locator) {
   await expect(line).toHaveClass(/\blinked\b/);

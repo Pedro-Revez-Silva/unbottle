@@ -965,7 +965,7 @@ body:has(.batch-bar) .side, body:has(.batch-bar) .diff-scroll { padding-bottom: 
 .stack-num { font-weight: 600; color: var(--muted); }
 .stack-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-@media (max-width: 1439px) {
+@media (max-width: 1439px), (max-height: 560px) {
   .pr-body > .side { position: absolute; top: 0; right: 0; bottom: 0; width: min(var(--drawer-w), 92vw); z-index: 30; }
   .pr-body:is(.side-open, .outline-open) .drawer-backdrop { display: block; position: absolute; inset: 0; z-index: 29; background: var(--scrim); border: none; border-radius: 0; padding: 0; }
 }

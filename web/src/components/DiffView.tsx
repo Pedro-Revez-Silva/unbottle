@@ -85,6 +85,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   const parentRef = useRef<HTMLDivElement>(null);
   const [collapsedFiles, setCollapsedFiles] = useState<Set<string>>(() => new Set());
   const [expandedGenerated, setExpandedGenerated] = useState<Set<string>>(() => new Set());
+  const [revealedHunks, setRevealedHunks] = useState<Set<string>>(() => new Set());
   const [composer, setComposer] = useState<{ hunkId: string; line: number; side: "LEFT" | "RIGHT" } | null>(null);
   const [extraCtx, setExtraCtx] = useState<Map<string, { start: number; lines: string[] }>>(() => new Map());
   const [highlightLine, setHighlightLine] = useState<Highlight | null>(null);
@@ -100,6 +101,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     setShownDiff(p.diffKey);
     setCollapsedFiles(new Set());
     setExpandedGenerated(new Set());
+    setRevealedHunks(new Set());
     setComposer(null);
     setExtraCtx(new Map());
     setHighlightLine(null);
@@ -224,6 +226,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
         wrap,
         collapsedFiles,
         expandedGenerated,
+        revealedHunks,
         extraCtx,
         bodies: placingBodies,
         ownRows,
@@ -231,7 +234,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
         annotations: annsByLine,
         composer,
       }),
-    [p.sections, p.sectionEvidence, p.viewed, placingBodies, p.readOnly, p.canComment, files, hunks, threads, annsByLine, ownRows, wrap, composer, collapsedFiles, expandedGenerated, extraCtx, showViewed],
+    [p.sections, p.sectionEvidence, p.viewed, placingBodies, p.readOnly, p.canComment, files, hunks, threads, annsByLine, ownRows, wrap, composer, collapsedFiles, expandedGenerated, revealedHunks, extraCtx, showViewed],
   );
 
   const coarse = useMediaQuery("(pointer: coarse)");
@@ -468,6 +471,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   }, [lineFocus]);
 
   const pendingFocus = useRef<{ focus: Focus; hunkId: string } | null>(null);
+  const pendingReveal = useRef<Focus | null>(null);
   const doFocus = (f: Focus) => {
     pendingFocus.current = null;
     let idx = -1;
@@ -492,10 +496,35 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
           const [start, n] = left ? [r.hunk.oldStart, r.hunk.oldLines] : [r.hunk.newStart, r.hunk.newLines];
           return f.line! >= start - 3 && f.line! <= start + n + 3;
         });
-        const h = idx >= 0 ? (rows[idx] as HunkRowT).hunk : undefined;
+        const hr = idx >= 0 ? (rows[idx] as HunkRowT) : undefined;
+        if (hr?.collapsed && !revealedHunks.has(hr.hunk.id)) {
+          pendingReveal.current = f;
+          setRevealedHunks((s) => new Set(s).add(hr.hunk.id));
+          return;
+        }
+        const h = hr?.hunk;
         if (h && !p.lines.has(h.id)) {
           pendingFocus.current = { focus: f, hunkId: h.id };
           p.requestLines([h.id]);
+        }
+      }
+      if (idx < 0) {
+        const matchCollapsed = (sectionKey?: string) =>
+          rows.find((r): r is FileRowT => r.t === "file" && r.file.path === f.filePath && r.collapsed && (!sectionKey || r.sectionKey === sectionKey));
+        const fr = (f.sectionKey && matchCollapsed(f.sectionKey)) || matchCollapsed();
+        if (fr) {
+          const fk = fr.key.slice(2);
+          pendingReveal.current = f;
+          if (fr.hunkIds.length) setRevealedHunks((s) => new Set([...s, ...fr.hunkIds]));
+          if (fr.file.generated && !expandedGenerated.has(fk)) setExpandedGenerated((s) => new Set(s).add(fk));
+          if (collapsedFiles.has(fk)) {
+            setCollapsedFiles((s) => {
+              const next = new Set(s);
+              next.delete(fk);
+              return next;
+            });
+          }
+          return;
         }
       }
       setHighlightLine({ file: f.filePath, line: f.line, left, linked: f.linked });
@@ -513,6 +542,13 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
   };
 
   const jump = useEvent(doFocus);
+
+  useEffect(() => {
+    const f = pendingReveal.current;
+    if (!f) return;
+    pendingReveal.current = null;
+    jump(f);
+  }, [rows, jump]);
 
   useEffect(() => {
     if (p.focus) doFocus(p.focus);
@@ -566,6 +602,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
 
   useEffect(() => {
     pendingFocus.current = null;
+    pendingReveal.current = null;
     pendingComment.current = null;
   }, [p.diffKey]);
 
@@ -622,6 +659,14 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
       if (i < 0) return;
       const r = rows[i] as HunkRowT;
       const nextViewed = !r.viewed;
+      if (nextViewed) {
+        setRevealedHunks((s) => {
+          if (!s.has(r.hunk.id)) return s;
+          const next = new Set(s);
+          next.delete(r.hunk.id);
+          return next;
+        });
+      }
       p.onViewed([r.hunk.id], nextViewed);
       setAnnouncement(`${nextViewed ? "Marked" : "Unmarked"} hunk in ${r.file.path} viewed`);
       if (!r.viewed) {
@@ -730,7 +775,17 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
     reportCodeOnScreen();
   }, [p.onCodeOnScreen, firstIndex, lastIndex, offset, rows, listTop, dockH, reportCodeOnScreen]);
 
-  const onViewed = useEvent((ids: string[], val: boolean) => p.onViewed(ids, val));
+  const onViewed = useEvent((ids: string[], val: boolean) => {
+    if (val) {
+      setRevealedHunks((s) => {
+        if (!ids.some((id) => s.has(id))) return s;
+        const next = new Set(s);
+        ids.forEach((id) => next.delete(id));
+        return next;
+      });
+    }
+    p.onViewed(ids, val);
+  });
   const commentAt = useEvent((hunkId: string, line: number, side: "LEFT" | "RIGHT") => {
     pendingComment.current = null;
     setComposer({ hunkId, line, side });

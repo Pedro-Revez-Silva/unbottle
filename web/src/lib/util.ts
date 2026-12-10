@@ -179,15 +179,24 @@ export function useKeepOnScreen(ref: RefObject<HTMLElement | null>, open = true)
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
+    const clip = el.closest<HTMLElement>(".diff-pane, .diff-scroll");
     const fit = () => {
       el.style.translate = "";
       const r = el.getBoundingClientRect();
-      const over = r.right - (document.documentElement.clientWidth - 8);
-      if (over > 0) el.style.translate = `${-Math.min(over, Math.max(0, r.left - 8))}px 0`;
+      const box = clip?.getBoundingClientRect();
+      const rightEdge = Math.min(document.documentElement.clientWidth - 8, box ? box.right - 8 : Infinity);
+      const leftEdge = Math.max(8, box ? box.left + 8 : 8);
+      const over = r.right - rightEdge;
+      if (over > 0) el.style.translate = `${-Math.min(over, Math.max(0, r.left - leftEdge))}px 0`;
     };
     fit();
+    const ro = clip ? new ResizeObserver(fit) : null;
+    if (ro && clip) ro.observe(clip);
     window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", fit);
+    };
   }, [ref, open]);
 }
 

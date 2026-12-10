@@ -145,10 +145,16 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
     if (rail && outlineRef.current?.contains(document.activeElement)) requestAnimationFrame(() => focusTrigger("walkthrough"));
     setRail(!rail);
   };
+  const sideOpener = useRef<SideTab | null>(null);
   const toggleSide = (open: boolean) => {
     const leaving = sideRef.current?.contains(document.activeElement);
-    const from = tab;
-    if (open) setOutlineOpen(false);
+    const from = sideOpener.current ?? tab;
+    if (open) {
+      setOutlineOpen(false);
+      if (!sideOpen && !sideOpener.current && tab) sideOpener.current = tab;
+    } else {
+      sideOpener.current = null;
+    }
     setSideOpen(open);
     if (open && narrow) requestAnimationFrame(() => sideRef.current?.querySelector<HTMLElement>('[role="tab"][tabindex="0"]')?.focus());
     if (!open && from && (narrow || leaving)) requestAnimationFrame(() => focusTrigger(from));
@@ -198,12 +204,13 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
         : "conversation"
       : undefined);
   const openTab = (t: SideTab) => {
+    if (!sideOpen) sideOpener.current = t;
     setTab(t);
     toggleSide(true);
   };
   const popoverOpen = useRef(false);
   useEffect(() => {
-    const note = () => (popoverOpen.current = !!document.querySelector(".popover, .account-menu, [role='dialog'], dialog[open]"));
+    const note = () => (popoverOpen.current = !!document.querySelector(".popover, .account-menu, .dock-extras.open, [role='dialog'], dialog[open]"));
     window.addEventListener("keydown", note, true);
     return () => window.removeEventListener("keydown", note, true);
   }, []);
@@ -804,7 +811,16 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
         </nav>
 
         {staged && stage && (
-          <FollowStage key={staged.id} media={staged} at={stage.at} sections={sections} inert={drawerOpen} onFocus={(f) => setFocus({ ...f, linked: true })} onExit={followAlong.exit} />
+          <FollowStage
+            key={staged.id}
+            media={staged}
+            at={stage.at}
+            diffKey={manifest.data && wt.data && !manifest.isPending && !wt.isPending ? `${manifest.data.to}:${manifest.data.from}` : undefined}
+            sections={sections}
+            inert={drawerOpen}
+            onFocus={(f) => setFocus({ ...f, linked: true })}
+            onExit={followAlong.exit}
+          />
         )}
 
         <main className="diff-pane" id="main-content" tabIndex={-1} ref={mainRef} inert={drawerOpen || undefined}>
@@ -1042,7 +1058,7 @@ type SideTab = "media" | "details" | "conversation";
 const SIDE_TABS: SideTab[] = ["media", "details", "conversation"];
 const SIDE_LABEL: Record<SideTab, string> = { media: "Media", details: "Details", conversation: "Conversation" };
 const SIDE_ICON: Record<SideTab, IconName> = { media: "film", details: "info", conversation: "message-square" };
-const DOCKS = "(min-width: 1440px)";
+const DOCKS = "(min-width: 1440px) and (min-height: 561px)";
 const RING = 2 * Math.PI * 12;
 
 function focusTrigger(panel: "walkthrough" | SideTab) {

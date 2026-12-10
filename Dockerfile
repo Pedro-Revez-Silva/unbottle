@@ -5,7 +5,7 @@ WORKDIR /src/web
 COPY web/package.json web/bun.lock ./
 RUN bun install --frozen-lockfile
 COPY web/ ./
-RUN bunx tsc -b && bunx vite build
+RUN bunx tsc -b && bunx vite build && chmod -R a+rX /src/web/dist
 
 FROM golang:1.26.6-trixie AS go
 WORKDIR /src

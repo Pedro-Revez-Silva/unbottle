@@ -17,7 +17,7 @@ function followingText(anchor: Anchor | undefined, noun: "step" | "chapter", sec
   return `This ${noun} has no linked code.`;
 }
 
-export function FollowStage({ media, at, sections, inert, onFocus, onExit }: { media: Media; at: FollowAt; sections: Section[]; inert?: boolean; onFocus: (f: Focus) => void; onExit: () => void }) {
+export function FollowStage({ media, at, diffKey, sections, inert, onFocus, onExit }: { media: Media; at: FollowAt; diffKey?: string; sections: Section[]; inert?: boolean; onFocus: (f: Focus) => void; onExit: () => void }) {
   const title = useRef<HTMLHeadingElement>(null);
   const box = useRef<HTMLElement>(null);
   const [start] = useState(() => ({ sec: at.sec ?? 0, nonce: 1 }));
@@ -25,6 +25,8 @@ export function FollowStage({ media, at, sections, inert, onFocus, onExit }: { m
   const [time, setTime] = useState<VideoAt>({ sec: at.sec ?? 0, chapter: -1 });
   const settled = useRef(false);
   const waiting = useRef<Focus | null>(null);
+  const lastFocus = useRef<Focus | null>(null);
+  const prevDiff = useRef(diffKey);
   const send = useEvent(onFocus);
 
   useEffect(() => title.current?.focus({ preventScroll: true }), []);
@@ -43,8 +45,21 @@ export function FollowStage({ media, at, sections, inert, onFocus, onExit }: { m
     return () => cancelAnimationFrame(frame);
   }, [send]);
 
+  useEffect(() => {
+    if (!diffKey) return;
+    if (prevDiff.current === diffKey) return;
+    const hadPrev = prevDiff.current !== undefined;
+    prevDiff.current = diffKey;
+    if (!hadPrev) return;
+    const target = lastFocus.current;
+    if (!target) return;
+    const frame = requestAnimationFrame(() => send(target));
+    return () => cancelAnimationFrame(frame);
+  }, [diffKey, send]);
+
   const jump = useEvent((f: Focus) => {
     if (!f.filePath && !f.sectionKey) return;
+    lastFocus.current = f;
     if (settled.current) onFocus(f);
     else waiting.current = f;
   });
