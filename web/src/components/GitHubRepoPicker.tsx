@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { Icon } from "./Icons";
 
 // Repositories the signed-in person can reach on GitHub, read with their own linked GitHub
 // account (the OAuth authorization they already gave). Listing registers nothing: each
@@ -80,8 +81,9 @@ export function GitHubRepoPicker({ installUrl, onClose }: { installUrl?: string;
             {installUrl && (
               <>
                 {" "}
-                <a href={installUrl} target="_blank" rel="noreferrer">
-                  Request access for Unbottle's GitHub App ↗
+                <a className="out-link" href={installUrl} target="_blank" rel="noreferrer" aria-label="Request access for Unbottle's GitHub App ↗">
+                  Request access for Unbottle's GitHub App
+                  <Icon name="arrow-up-right" size={12} />
                 </a>
               </>
             )}{" "}

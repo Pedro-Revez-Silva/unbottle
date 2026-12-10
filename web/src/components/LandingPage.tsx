@@ -35,37 +35,37 @@ const PREVIEWS = [
 const FEATURES = [
   {
     badge: "Walkthroughs",
-    accent: "accent",
+    icon: "panel-left",
     title: "Read PRs in logical order",
     body: "Group hunks into authored walkthrough sections instead of alphabetical file dumps. Every changed hunk is accounted for so nothing hides.",
   },
   {
     badge: "Evidence",
-    accent: "add",
+    icon: "film",
     title: "Video, comparisons & diagrams",
     body: "Attach screen recordings, before/after sliders, and interactive Mermaid diagrams linked straight to the diff lines they explain.",
   },
   {
     badge: "Big diffs",
-    accent: "move",
+    icon: "move-right",
     title: "Full diffs & moved code",
     body: "Computed from a local Git mirror with zero truncation, virtualized rendering, and linked move blocks so refactors do not look like rewrites.",
   },
   {
     badge: "Force-pushes",
-    accent: "accent",
+    icon: "bookmark-check",
     title: "Review across rebases",
     body: "Every reviewed commit is pinned so you can inspect exact changes since your last review, even after history rewrites.",
   },
   {
     badge: "GitHub sync",
-    accent: "add",
+    icon: "refresh-cw",
     title: "Durable reviews & Inbox",
     body: "Comments, approvals, suggestions, CI checks, and stacked PRs sync durably with GitHub, organized by what needs your attention next.",
   },
   {
     badge: "Git server",
-    accent: "move",
+    icon: "git-branch",
     title: "Native Git hosting & agent changes",
     body: "Host Git repositories directly in Unbottle without GitHub, with concurrent agent changes, live overlap checks, and reviewed merges.",
   },
@@ -91,6 +91,7 @@ export function LandingPage({ mode, reason }: { mode?: AuthMode; reason?: string
         <nav className="landing-nav" aria-label="Links">
           <a href={GITHUB_URL} target="_blank" rel="noreferrer">
             GitHub
+            <Icon name="arrow-up-right" size={13} />
           </a>
         </nav>
       </header>
@@ -131,14 +132,13 @@ export function LandingPage({ mode, reason }: { mode?: AuthMode; reason?: string
             <h2 id="landing-preview-heading" className="landing-section-title">
               Inside a pull request
             </h2>
-            <div className="landing-tabs" role="tablist" aria-label="Product screenshots">
+            <div className="segmented landing-tabs" role="tablist" aria-label="Product screenshots">
               {PREVIEWS.map((item, idx) => (
                 <button
                   key={item.id}
                   type="button"
                   role="tab"
                   aria-selected={idx === activePreview}
-                  className={idx === activePreview ? "landing-tab active" : "landing-tab"}
                   onClick={() => setActivePreview(idx)}
                 >
                   {item.label}
@@ -163,10 +163,13 @@ export function LandingPage({ mode, reason }: { mode?: AuthMode; reason?: string
           </h2>
           <div className="landing-grid">
             {FEATURES.map((f) => (
-              <article className="landing-card" key={f.badge}>
-                <span className={`landing-badge landing-badge-${f.accent}`}>{f.badge}</span>
+              <article className="landing-feature" key={f.badge}>
+                <span className={f.icon === "move-right" ? "landing-tile move" : "landing-tile"}>
+                  <Icon name={f.icon} size={15} />
+                </span>
+                <span className="eyebrow">{f.badge}</span>
                 <h3>{f.title}</h3>
-                <p className="muted">{f.body}</p>
+                <p>{f.body}</p>
               </article>
             ))}
           </div>

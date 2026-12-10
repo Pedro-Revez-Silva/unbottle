@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useRouterState, useSearch } from "@tansta
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppBar } from "../components/AppBar";
 import { CodeView } from "../components/CodeView";
+import { Icon, type IconName } from "../components/Icons";
 import { ApiError, api, type History, type RepoBlob, type RepoInfo, type Refs, type Tree, type TreeEntry } from "../lib/api";
 import { changesApi } from "../lib/changes";
 import { VisibilityBadge } from "./Publications";
@@ -162,22 +163,27 @@ export function RepoShell({ name, tab, children }: { name: string; tab: RepoTab;
       <AppBar />
       <main className="repo-page" id="main-content" tabIndex={-1}>
         <p className="small">
-          <Link to="/repos">← Repositories</Link>
+          <Link to="/repos" className="back-link" aria-label="← Repositories">
+            <Icon name="arrow-left" size={13} />
+            Repositories
+          </Link>
         </p>
         <div className="repo-head">
           <h1>{name}</h1>
           {r && r.view !== "published" && (r.native ? <span className="tag">hosted by Unbottle</span> : <span className="tag">mirror of {r.githubOwner}/{r.githubRepo}</span>)}
           {r && <VisibilityBadge visibility={r.visibilityInEffect ?? r.visibility} published={r.view === "published"} />}
           {r?.view === "full" && r.visibilityInEffect === "public" && (
-            <a className="tag public-link" href={`/public/repos/${r.id}`} title="The public page anyone can open, with or without an account">
-              Public page ↗
+            <a className="tag public-link" href={`/public/repos/${r.id}`} title="The public page anyone can open, with or without an account" aria-label="Public page ↗">
+              Public page
+              <Icon name="arrow-up-right" size={11} />
             </a>
           )}
           {r?.permission && <span className="tag" title="Your permission in this repository">{r.permission}</span>}
           <span className="spacer" />
           {r?.githubUrl && (
-            <a className="button small" href={r.githubUrl} target="_blank" rel="noopener noreferrer">
-              Open on GitHub ↗
+            <a className="button small" href={r.githubUrl} target="_blank" rel="noopener noreferrer" aria-label="Open on GitHub ↗">
+              Open on GitHub
+              <Icon name="arrow-up-right" size={13} />
             </a>
           )}
           {(r?.native || r?.view === "published") && (
@@ -409,7 +415,8 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
         aria-label={label}
         onClick={() => navigator.clipboard.writeText(text).then(() => setState("copied"), () => setState("failed"))}
       >
-        {state === "copied" ? "Copied ✓" : "Copy"}
+        {state === "copied" && <Icon name="check" size={13} />}
+        {state === "copied" ? "Copied" : "Copy"}
       </button>
       <span className="sr-only" role="status">
         {state === "copied" ? "Copied" : ""}
@@ -618,7 +625,7 @@ function TreeView({ r, rev, path }: { r: RepoInfo; rev: string; path: string }) 
             <li>
               <At search={{ rev: revParam(r, rev), path: parent(path) }} aria-label="Parent folder">
                 <span className="tree-icon" aria-hidden>
-                  ↰
+                  <Icon name="corner-left-up" size={15} />
                 </span>
                 <span className="tree-name">..</span>
               </At>
@@ -636,14 +643,14 @@ function TreeView({ r, rev, path }: { r: RepoInfo; rev: string; path: string }) 
 
 const parent = (p: string) => p.split("/").slice(0, -1).join("/") || undefined;
 
-const ICON: Record<TreeEntry["type"], string> = { tree: "▸", blob: "·", symlink: "↪", submodule: "⧉" };
+const ICON: Record<TreeEntry["type"], IconName> = { tree: "folder", blob: "file", symlink: "corner-up-right", submodule: "folder-git-2" };
 const KIND: Record<TreeEntry["type"], string> = { tree: "folder", blob: "file", symlink: "symbolic link", submodule: "submodule" };
 
 function TreeRow({ r, rev, e }: { r: RepoInfo; rev: string; e: TreeEntry }) {
   const inner = (
     <>
       <span className="tree-icon" aria-hidden>
-        {ICON[e.type]}
+        <Icon name={ICON[e.type]} size={15} />
       </span>
       <span className="tree-name">
         {e.name}

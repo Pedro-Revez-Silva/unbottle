@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { api, type Candidate, type Label, type PR } from "../lib/api";
+import { Icon } from "./Icons";
 
 // Reviewers, assignees, labels and draft state, edited in place and synced to GitHub.
 export function MetaPanel({ pr, canEdit }: { pr: PR; canEdit: boolean }) {
@@ -20,7 +21,7 @@ export function MetaPanel({ pr, canEdit }: { pr: PR; canEdit: boolean }) {
         label="Reviewers"
         editable={canEdit}
         values={requested}
-        render={(v) => (v.includes("/") ? <span className="team">👥 {v.split("/")[1]}</span> : <>@{v}</>)}
+        render={(v) => (v.includes("/") ? <span className="team"><Icon name="users" size={13} /> {v.split("/")[1]}</span> : <>@{v}</>)}
         options={(cands.data?.people ?? []).map((c: Candidate) => (c.team ? `${org}/${c.login}` : c.login))}
         onAdd={(v) => update.mutate({ addReviewers: [v] })}
         onRemove={(v) => update.mutate({ removeReviewers: [v] })}
@@ -64,9 +65,8 @@ export function MetaPanel({ pr, canEdit }: { pr: PR; canEdit: boolean }) {
 }
 
 export function LabelChip({ l }: { l: Label }) {
-  const c = `#${l.color || "888888"}`;
   return (
-    <span className="label-chip" style={{ borderColor: c, color: c, background: `${c}22` }}>
+    <span className="label-chip" style={{ "--label": `#${l.color || "888888"}` } as CSSProperties}>
       {l.name}
     </span>
   );
@@ -112,14 +112,15 @@ function Field({
             {render(v)}
             {editable && (
               <button className="link x" title="Remove" aria-label={`Remove ${v} from ${label.toLowerCase()}`} onClick={() => onRemove(v)}>
-                ×
+                <Icon name="x" size={12} />
               </button>
             )}
           </span>
         ))}
         {editable && (
           <button ref={addRef} className="link small" aria-expanded={adding} aria-label={`Add ${label.toLowerCase()}`} onClick={() => setAdding(!adding)}>
-            + Add
+            <Icon name="plus" size={12} />
+            Add
           </button>
         )}
       </div>

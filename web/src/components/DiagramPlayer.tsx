@@ -1,39 +1,111 @@
 import DOMPurify from "dompurify";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { DiagramStep } from "../lib/api";
+import { getTheme, subscribeTheme, type Theme } from "../lib/theme";
 import type { Focus } from "./DiffView";
+import { Icon } from "./Icons";
 import "./media.css";
 
-// Mermaid is large; load it only when a diagram is shown.
-// Mermaid 12 defaults every diagram to the ELK layout, a further ~1.5 MB download and a
-// slower layout pass. Default to dagre (Mermaid's classic layout); a diagram can still ask
-// for ELK with %%{init: {"layout": "elk"}}%% or frontmatter, which loads it on demand.
+const WHEEL = ["--syn-keyword", "--syn-string", "--move", "--syn-type", "--syn-constant", "--accent"];
+
+function diagramColors() {
+  const tokens = getComputedStyle(document.documentElement);
+  const read = (name: string) => tokens.getPropertyValue(name).trim();
+  const wheel = (prefix: string, from: number, count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`${prefix}${from + i}`, read(WHEEL[i % WHEEL.length])]));
+  const [bg, chrome, node, raised, pressed] = [read("--bg"), read("--surface-1"), read("--surface-2"), read("--surface-3"), read("--surface-4")];
+  const [fg, muted, line, accent] = [read("--fg"), read("--muted"), read("--line-solid"), read("--accent")];
+  return {
+    darkMode: false,
+    useGradient: false,
+    dropShadow: "none",
+    fontSize: "13px",
+    background: chrome,
+    primaryColor: node,
+    primaryTextColor: fg,
+    primaryBorderColor: muted,
+    secondaryColor: raised,
+    secondaryTextColor: fg,
+    secondaryBorderColor: muted,
+    tertiaryColor: chrome,
+    tertiaryTextColor: fg,
+    tertiaryBorderColor: line,
+    lineColor: muted,
+    arrowheadColor: muted,
+    edgeLabelBackground: bg,
+    relationLabelBackground: bg,
+    noteBkgColor: raised,
+    noteTextColor: fg,
+    noteBorderColor: muted,
+    sequenceNumberColor: bg,
+    activationBkgColor: pressed,
+    activationBorderColor: muted,
+    rowOdd: node,
+    rowEven: chrome,
+    altSectionBkgColor: chrome,
+    sectionBkgColor: raised,
+    excludeBkgColor: node,
+    gridColor: line,
+    taskBkgColor: pressed,
+    taskBorderColor: muted,
+    activeTaskBkgColor: pressed,
+    activeTaskBorderColor: accent,
+    doneTaskBkgColor: node,
+    doneTaskBorderColor: line,
+    critBkgColor: pressed,
+    critBorderColor: read("--warn"),
+    todayLineColor: accent,
+    vertLineColor: muted,
+    taskTextClickableColor: accent,
+    scaleLabelColor: bg,
+    branchLabelColor: bg,
+    commitLabelColor: fg,
+    commitLabelBackground: raised,
+    pieSectionTextColor: bg,
+    pieStrokeColor: bg,
+    pieOuterStrokeColor: line,
+    quadrantPointFill: accent,
+    archEdgeColor: muted,
+    archEdgeArrowColor: muted,
+    archGroupBorderColor: muted,
+    wardleyEvolutionColor: accent,
+    xyChart: { backgroundColor: bg, plotColorPalette: WHEEL.map(read).join(",") },
+    radar: { graticuleColor: muted },
+    cynefin: { cliffColor: muted, complexBg: node, complicatedBg: raised, chaoticBg: node, clearBg: raised, confusionBg: pressed },
+    ...wheel("git", 0, 8),
+    ...wheel("pie", 1, 12),
+    ...wheel("cScale", 0, 12),
+  };
+}
+
 let mermaidP: Promise<typeof import("mermaid").default> | null = null;
-function loadMermaid() {
+let drawnFor: Theme | null = null;
+
+async function loadMermaid(theme: Theme) {
   mermaidP ??= import("mermaid")
-    .then((m) => {
-      m.default.initialize({
-        startOnLoad: false,
-        theme: "dark",
-        securityLevel: "strict",
-        fontFamily: "inherit",
-        layout: "dagre",
-        htmlLabels: false,
-        flowchart: { htmlLabels: false },
-      });
-      return m.default;
-    })
+    .then((m) => m.default)
     .catch((err) => {
-      // Never cache a failed dynamic import for the lifetime of the tab.
       mermaidP = null;
       throw err;
     });
-  return mermaidP;
+  const mermaid = await mermaidP;
+  if (drawnFor !== theme) {
+    drawnFor = theme;
+    mermaid.initialize({
+      startOnLoad: false,
+      theme: "base",
+      themeVariables: diagramColors(),
+      securityLevel: "strict",
+      fontFamily: "inherit",
+      layout: "dagre",
+      htmlLabels: false,
+      flowchart: { htmlLabels: false },
+    });
+  }
+  return mermaid;
 }
 
 let renderSeq = 0;
 
-// Collects stable identities for diagram elements so we can tell which ones a step introduced.
 function elementKeys(svg: SVGElement): Map<string, Element> {
   const m = new Map<string, Element>();
   svg.querySelectorAll("g.node, g.cluster, g.actor, rect.actor, g.edgePath, path.flowchart-link, g.edgeLabel, .messageLine0, .messageLine1, .messageText, .note, text.actor").forEach((el, i) => {
@@ -44,8 +116,6 @@ function elementKeys(svg: SVGElement): Map<string, Element> {
   return m;
 }
 
-// Animated diagram: each step is a full Mermaid source. Elements new in a step animate in,
-// and the step's code anchor is focused in the diff so the picture and the code move together.
 export function DiagramPlayer({
   steps,
   onFocus,
@@ -57,6 +127,7 @@ export function DiagramPlayer({
   follow: boolean;
   stepLink?: (step: number) => ReactNode;
 }) {
+  const theme = useSyncExternalStore(subscribeTheme, getTheme);
   const [i, setI] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -70,7 +141,7 @@ export function DiagramPlayer({
     const step = steps[i];
     if (!step) return;
     const id = `unbottle-d${++renderSeq}`;
-    loadMermaid()
+    loadMermaid(theme)
       .then((mermaid) => mermaid.render(id, step.source))
       .then(({ svg }) => {
         if (!live || !host.current) return;
@@ -101,20 +172,22 @@ export function DiagramPlayer({
         prevStep.current = i;
       })
       .catch((e) => {
-        // Mermaid leaves its "Syntax error" graphic in <body> when a render fails.
         document.getElementById(`d${id}`)?.remove();
         if (!live) return;
-        // Never leave the previous step's picture under this step's caption.
         if (host.current) host.current.innerHTML = "";
         prevKeys.current = new Set();
         prevStep.current = -1;
         setRendered(true);
         setErr(String(e?.message ?? e));
       });
-    if (follow && (step.filePath || step.sectionKey)) onFocus({ sectionKey: step.sectionKey, filePath: step.filePath, line: step.line });
     return () => {
       live = false;
     };
+  }, [i, steps, theme]);
+
+  useEffect(() => {
+    const step = steps[i];
+    if (follow && step && (step.filePath || step.sectionKey)) onFocus({ sectionKey: step.sectionKey, filePath: step.filePath, line: step.line });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [i, steps]);
 
@@ -139,7 +212,12 @@ export function DiagramPlayer({
       {!rendered && <p className="muted small diagram-loading">Loading diagram…</p>}
       {err && (
         <div className="diagram-error" role="alert">
-          <strong>Step {i + 1} can't be drawn.</strong> Mermaid reported:
+          <p>
+            <Icon name="circle-alert" size={14} />
+            <span>
+              <strong>Step {i + 1} can't be drawn.</strong> Mermaid reported:
+            </span>
+          </p>
           <pre>{err}</pre>
         </div>
       )}
@@ -149,10 +227,11 @@ export function DiagramPlayer({
       </div>
       {stepLink?.(i)}
       <div className="diagram-controls">
-        <button onClick={() => setI(Math.max(0, i - 1))} disabled={i === 0} aria-label="Previous step" title="Previous step">
-          ←
+        <button className="ghost small icon" onClick={() => setI(Math.max(0, i - 1))} disabled={i === 0} aria-label="Previous step" title="Previous step">
+          <Icon name="arrow-left" size={14} />
         </button>
         <button
+          className="ghost small icon"
           aria-label={playing ? "Pause" : i >= last ? "Replay from the start" : "Play"}
           title={playing ? "Pause" : i >= last ? "Replay from the start" : "Play"}
           onClick={() => {
@@ -164,10 +243,10 @@ export function DiagramPlayer({
             setPlaying(!playing);
           }}
         >
-          {playing ? "❚❚" : "▶"}
+          <Icon name={playing ? "pause" : i >= last ? "rotate-ccw" : "play"} size={14} />
         </button>
-        <button onClick={() => setI(Math.min(last, i + 1))} disabled={i >= last} aria-label="Next step" title="Next step">
-          →
+        <button className="ghost small icon" onClick={() => setI(Math.min(last, i + 1))} disabled={i >= last} aria-label="Next step" title="Next step">
+          <Icon name="arrow-right" size={14} />
         </button>
         <div className="steps-dots">
           {steps.map((s, j) => (

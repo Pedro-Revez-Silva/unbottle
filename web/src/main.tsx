@@ -9,6 +9,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { LandingPage } from "./components/LandingPage";
 import { PageNotFound, RecoveryPage } from "./components/NotFound";
 import { createRoot } from "react-dom/client";
+import { applyStoredTheme } from "./lib/theme";
 import { useLiveUpdates } from "./lib/util";
 import { HomePage, NewPRPage } from "./routes/HomePage";
 import "@fontsource-variable/inter";
@@ -291,6 +292,9 @@ declare module "@tanstack/react-router" {
     router: typeof router;
   }
 }
+
+applyStoredTheme();
+window.addEventListener("storage", applyStoredTheme);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

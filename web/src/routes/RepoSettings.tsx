@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useId, useRef, useState } from "react";
 import { ApiError, api, type BranchProtection, type BranchRef, type ProtectionInput, type RepoInfo } from "../lib/api";
+import { Icon } from "../components/Icons";
 import { ago, short } from "../lib/util";
 import { LoadError, RepoShell, exactly, useRefs } from "./Repo";
 import { PublicationStatus, PublishPanel, PublishedWithoutBranch, WithdrawPanel } from "./Publications";
@@ -47,8 +48,9 @@ function Branches({ r }: { r: RepoInfo }) {
             {r.githubUrl && (
               <>
                 {" "}
-                <a href={`${r.githubUrl}/branches`} target="_blank" rel="noopener noreferrer">
-                  Manage them on GitHub ↗
+                <a className="out-link" href={`${r.githubUrl}/branches`} target="_blank" rel="noopener noreferrer" aria-label="Manage them on GitHub ↗">
+                  Manage them on GitHub
+                  <Icon name="arrow-up-right" size={12} />
                 </a>
               </>
             )}
@@ -613,8 +615,9 @@ function Settings({ r }: { r: RepoInfo }) {
           {r.githubUrl && (
             <>
               {" "}
-              <a href={`${r.githubUrl}/settings`} target="_blank" rel="noopener noreferrer">
-                Open its settings on GitHub ↗
+              <a className="out-link" href={`${r.githubUrl}/settings`} target="_blank" rel="noopener noreferrer" aria-label="Open its settings on GitHub ↗">
+                Open its settings on GitHub
+                <Icon name="arrow-up-right" size={12} />
               </a>
             </>
           )}

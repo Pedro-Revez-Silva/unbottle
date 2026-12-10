@@ -2,6 +2,7 @@ import { useRef } from "react";
 import type { Media, Section } from "../lib/api";
 import { placedCount, type CodeShown, type CodeTarget } from "../lib/evidence";
 import { CompareSlider } from "./CompareSlider";
+import { Icon, MEDIA_ICON } from "./Icons";
 import { EvidenceCheckNote, EvidenceFigure, PlacedDiagram, type EvidenceCheck } from "./OverviewEvidence";
 
 type Props = {
@@ -32,8 +33,12 @@ export function SectionEvidence({ prId, section, media, canPlace, check, open, o
   return (
     <details ref={details} className="section-evidence" open={open} onToggle={(e) => e.currentTarget.open !== open && onOpen(e.currentTarget.open)}>
       <summary className={changed ? "warn" : undefined}>
-        {summary}
-        {changed && " · changed since attached"}
+        <Icon name={MEDIA_ICON[media[0].kind]} size={13} />
+        <span>
+          {summary}
+          {changed && " · changed since attached"}
+        </span>
+        <Icon name="chevron-right" size={13} />
       </summary>
       {open && (
         <div className="overview-evidence open">

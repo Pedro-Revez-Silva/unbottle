@@ -1173,7 +1173,7 @@ const LineRow = memo(function LineRow({
           ⋯
         </button>
       )}
-      {l.noeol && <span className="noeol" title="No newline at end of file">⊘</span>}
+      {l.noeol && <span className="noeol" title="No newline at end of file"><Icon name="ban" size={12} /></span>}
       {moveLink && <MoveLink m={mv} onJump={onJump} />}
     </div>
   );

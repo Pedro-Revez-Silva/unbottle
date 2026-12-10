@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { ApiError, api, type BranchRef, type HistoryCommit, type Publication, type PublishPreview, type Refs, type RepoInfo, type Visibility } from "../lib/api";
+import { Icon, type IconName } from "../components/Icons";
 import { ago, short } from "../lib/util";
 
 export const visibilityWords: Record<Visibility, string> = {
@@ -10,12 +11,14 @@ export const visibilityWords: Record<Visibility, string> = {
   public: "Public",
 };
 
+const VISIBILITY_ICON: Record<Visibility, IconName> = { private: "lock", workspace: "users", public: "globe" };
+
 export function VisibilityBadge({ visibility, published }: { visibility?: Visibility; published?: boolean }) {
   if (!visibility) return null;
   return (
     <>
       <span className={`tag vis-tag vis-${visibility}`} data-visibility={visibility}>
-        <span aria-hidden>{visibility === "private" ? "🔒" : visibility === "public" ? "◉" : "◎"} </span>
+        <Icon name={VISIBILITY_ICON[visibility]} size={11} strokeWidth={2} />
         {visibilityWords[visibility]}
       </span>
       {published && <span className="tag vis-tag">published view</span>}

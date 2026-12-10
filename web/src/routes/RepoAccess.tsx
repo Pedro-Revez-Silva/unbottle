@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { AppBar } from "../components/AppBar";
+import { Icon } from "../components/Icons";
 import { CopyField, RepoTabs, useRepo } from "./Repo";
 import { VisibilityBadge, visibilityWords } from "./Publications";
 import { ApiError, api, getCSRF, type RepoAccess, type RepoGrant, type VisibilityPreview, type RepoPermission, type Visibility as VisibilityLevel, type WorkspaceMember } from "../lib/api";
@@ -21,7 +22,10 @@ export function RepoAccessPage() {
       <AppBar />
       <main className="new-pr repo-access" id="main-content" tabIndex={-1}>
         <p className="small">
-          <Link to="/">← Home</Link>
+          <Link to="/" className="back-link" aria-label="← Home">
+            <Icon name="arrow-left" size={13} />
+            Home
+          </Link>
         </p>
         <h1>{name} · access</h1>
         <RepoTabs name={name} tab="access" />

@@ -5,6 +5,7 @@ import { chapterLink, placedCount, placedInOverview, stepLink, withPlacement, wi
 import { clock } from "../lib/util";
 import { CompareSlider } from "./CompareSlider";
 import { DiagramPlayer } from "./DiagramPlayer";
+import { Icon, MEDIA_ICON } from "./Icons";
 import { VideoPlayer } from "./VideoPlayer";
 
 export type EvidenceCheck = "current" | "confirming" | "checking" | "failed";
@@ -36,7 +37,7 @@ export function EvidenceToggle({ media, check, open, onToggle }: { media: Media[
       aria-controls={EVIDENCE_ROW}
       onClick={onToggle}
     >
-      {changed && <span aria-hidden>⚠</span>}
+      {changed && <Icon name="triangle-alert" size={13} />}
       {count}
     </button>
   );
@@ -80,20 +81,23 @@ export function OverviewEvidence({ prId, media, canPlace, check, open, shown, on
                 aria-pressed={idx === activeIndex}
                 onClick={() => jumpTo(idx)}
               >
-                <span className="evidence-pill-kind">{KIND_BADGE[m.kind] ?? m.kind}</span>
+                <span className="evidence-pill-kind">
+                  <Icon name={MEDIA_ICON[m.kind]} size={13} />
+                  <span className="sr-only">{KIND_BADGE[m.kind] ?? m.kind}</span>
+                </span>
                 <span className="evidence-pill-title">{m.title}</span>
               </button>
             ))}
           </div>
           <div className="evidence-stepper">
-            <button type="button" className="small" aria-label="Previous item" disabled={activeIndex === 0} onClick={() => jumpTo(activeIndex - 1)}>
-              ←
+            <button type="button" className="ghost small icon" aria-label="Previous item" disabled={activeIndex === 0} onClick={() => jumpTo(activeIndex - 1)}>
+              <Icon name="arrow-left" size={14} />
             </button>
             <span className="muted small evidence-counter">
               {activeIndex + 1} / {placed.length}
             </span>
-            <button type="button" className="small" aria-label="Next item" disabled={activeIndex >= placed.length - 1} onClick={() => jumpTo(activeIndex + 1)}>
-              →
+            <button type="button" className="ghost small icon" aria-label="Next item" disabled={activeIndex >= placed.length - 1} onClick={() => jumpTo(activeIndex + 1)}>
+              <Icon name="arrow-right" size={14} />
             </button>
           </div>
         </div>
@@ -133,7 +137,8 @@ export function OverviewEvidence({ prId, media, canPlace, check, open, shown, on
 export function EvidenceCheckNote({ check }: { check: EvidenceCheck }) {
   if (check === "current") return null;
   return (
-    <p className="muted small" role="status">
+    <p className="muted small evidence-check" role="status">
+      {check === "checking" && <span className="spinner" aria-hidden />}
       {check === "checking" ? "Checking for code changes since the latest push…" : "Couldn't check for code changes since the latest push. Refresh to try again."}
     </p>
   );
@@ -268,16 +273,20 @@ export function EvidenceFigure({ prId, media, removal, children }: { prId: numbe
         <strong id={titleId}>{media.title}</strong>
         {media.stale && (
           <p className="evidence-warning warn small">
-            Changed since attached: {media.staleFiles?.slice(0, 3).join(", ")}
-            {(media.staleFiles?.length ?? 0) > 3 && ` +${media.staleFiles!.length - 3} more`}
+            <Icon name="triangle-alert" size={13} />
+            <span>
+              Changed since attached: {media.staleFiles?.slice(0, 3).join(", ")}
+              {(media.staleFiles?.length ?? 0) > 3 && ` +${media.staleFiles!.length - 3} more`}
+            </span>
           </p>
         )}
         <span className="evidence-actions">
           <button className="link small" aria-describedby={titleId} onClick={() => setLarge(!large)}>
+            <Icon name={large ? "minimize-2" : "maximize-2"} size={13} />
             {large ? "Reduce" : "Enlarge"}
           </button>
           {removal && (
-            <button className="link small" aria-describedby={titleId} aria-disabled={remove.isPending} onClick={() => remove.isPending || remove.mutate(removal)}>
+            <button className="link small evidence-remove" aria-describedby={titleId} aria-disabled={remove.isPending} onClick={() => remove.isPending || remove.mutate(removal)}>
               {remove.isPending ? "Removing…" : removal.from === "overview" ? "Remove from Overview" : "Remove from section"}
             </button>
           )}

@@ -403,6 +403,7 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   // also edit the PR, its walkthrough and metadata, and merge. The server enforces it.
   const canWrite = p.permission === "write" || p.permission === "admin";
   const fork = p.headRef.startsWith("refs/pull/");
+  const headName = p.change ? `change ${p.change.id}` : p.headRef.replace(/^refs\/pull\/(\d+)\/head$/, "PR #$1");
   const lead = (
     <>
       <OverviewCard
@@ -411,6 +412,15 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
         canEdit={canWrite}
         refreshing={pr.isFetching}
         description={description}
+        byline={
+          <p className="overview-byline" title={`${headName} → ${p.baseRef}`}>
+            <strong>@{p.author}</strong>
+            <code>{headName}</code>
+            <Icon name="arrow-right" size={12} />
+            <code>{p.baseRef}</code>
+            <span className="muted">updated {ago(p.updatedAt)}</span>
+          </p>
+        }
         actions={<EvidenceToggle media={mediaItems ?? []} check={evidenceCheck} open={evidenceOpen} onToggle={() => setEvidenceOpen(!evidenceOpen)} />}
       >
         <OverviewEvidence
@@ -1012,11 +1022,14 @@ function Commits({ pr: p, manifest }: { pr: PR; manifest?: DiffManifest }) {
           {stats.files} files · <span className="add">+{stats.adds}</span> <span className="del">−{stats.dels}</span>
         </p>
       )}
-      <strong>Commits ({p.commits?.length ?? 0})</strong>
+      <strong className="commits-head">Commits ({p.commits?.length ?? 0})</strong>
       <ul className="commits">
         {(p.commits ?? []).map((c) => (
           <li key={c.sha}>
-            <code>{short(c.sha)}</code> {c.subject} <span className="muted small">· {c.author}</span>
+            <code>{short(c.sha)}</code>
+            <span className="commit-line">
+              {c.subject} <span className="commit-author">· {c.author}</span>
+            </span>
           </li>
         ))}
       </ul>

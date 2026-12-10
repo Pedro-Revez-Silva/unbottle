@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DiffView } from "../components/DiffView";
+import { Icon, type IconName } from "../components/Icons";
 import { ApiError, type Annotation, type DiffManifest, type RepoInfo, type Section } from "../lib/api";
 import { ChecksList } from "../components/Checks";
 import { RefusedChecks, RequiredChecksList, checksRefusal, refusedBlockers } from "../components/RequiredChecks";
@@ -75,13 +76,13 @@ export function ChangePage() {
   return <ChangesFrame name={name}>{(r) => <ChangeDetail key={change} r={r} id={change} />}</ChangesFrame>;
 }
 
-const glyph: Record<Standing, string> = { ready: "–", conflict: "✕", nothing_to_land: "○", protected_branch: "⊘", target_not_found: "!", review_outdated: "↻", review_not_ready: "⊘", checks_required: "◌" };
+const glyph: Record<Standing, IconName> = { ready: "minus", conflict: "x", nothing_to_land: "circle", protected_branch: "lock", target_not_found: "circle-alert", review_outdated: "refresh-cw", review_not_ready: "ban", checks_required: "circle-dashed" };
 
 export function StatePill({ standing, target, label }: { standing: Standing; target: string; label?: string }) {
   return (
     <span className={`ch-state ch-${standing}`} data-standing={standing}>
       <span className="ch-glyph" aria-hidden>
-        {glyph[standing]}
+        <Icon name={glyph[standing]} size={12} strokeWidth={2} />
       </span>
       {label ?? standingLabel(standing, target)}
     </span>
@@ -526,7 +527,7 @@ function SharedPath({ r, f, byId, target, onList }: { r: RepoInfo; f: SharedFile
             <li key={id}>
               <Link className={`ch-chip ch-${standing}`} to="/repos/$name/changes/$change" params={{ name: r.name, change: id }} title={c ? standingLabel(standing, target) : undefined}>
                 <span className="ch-glyph" aria-hidden>
-                  {c ? glyph[standing] : "·"}
+                  <Icon name={c ? glyph[standing] : "circle-dashed"} size={12} strokeWidth={2} />
                 </span>
                 <span className="ch-chip-title">{c?.title ?? id}</span>
                 <span className="sr-only">: {c ? standingLabel(standing, target) : "loading"}</span>
@@ -661,8 +662,9 @@ function ChangeDetail({ r, id }: { r: RepoInfo; id: string }) {
   return (
     <article className="ch-page" aria-labelledby="change-title">
       <p className="small">
-        <Link to="/repos/$name/changes" params={{ name: r.name }} search={ch.target === r.defaultBranch ? {} : { target: ch.target }}>
-          ← Changes on {ch.target}
+        <Link className="back-link" to="/repos/$name/changes" params={{ name: r.name }} search={ch.target === r.defaultBranch ? {} : { target: ch.target }} aria-label={`← Changes on ${ch.target}`}>
+          <Icon name="arrow-left" size={13} />
+          Changes on {ch.target}
         </Link>
       </p>
       <header className="ch-head">
@@ -676,7 +678,7 @@ function ChangeDetail({ r, id }: { r: RepoInfo; id: string }) {
           {ch.state === "landed" && (
             <span className="ch-state ch-landed-state">
               <span className="ch-glyph" aria-hidden>
-                ✓
+                <Icon name="check" size={12} strokeWidth={2} />
               </span>
               Landed
             </span>

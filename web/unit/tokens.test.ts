@@ -1,14 +1,19 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const src = resolve(import.meta.dir, "../src");
-const sheets = ["styles.css", "components/media.css"];
+const sheets = readdirSync(src, { recursive: true, encoding: "utf8" })
+  .filter((path) => path.endsWith(".css") && path !== "tokens.css")
+  .sort();
+const tokens = readFileSync(resolve(src, "tokens.css"), "utf8");
 const literal = /#[0-9a-f]{3,8}\b|\b(?:rgb|hsl)a?\(/i;
 const allowed = [
   { selector: ".media-html", value: "background: #fff" },
   { selector: ".video video, .chapter-editor video", value: "background: #000" },
 ];
+
+const setByComponents = new Set(["--label"]);
 
 function declarations(css: string) {
   const out: { selector: string; value: string }[] = [];
@@ -22,11 +27,24 @@ function rawColors(css: string) {
   return declarations(css).filter(({ selector, value }) => literal.test(value) && !allowed.some((a) => a.selector === selector && a.value === value));
 }
 
+function unknownTokens(css: string) {
+  const known = new Set([...(tokens + css).matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+  return [...css.matchAll(/var\((--[\w-]+)\s*\)/g)].map((m) => m[1]).filter((name) => !known.has(name) && !setByComponents.has(name));
+}
+
+test("every stylesheet is checked", () => {
+  expect(sheets).toEqual(expect.arrayContaining(["styles.css", "components/media.css", "components/WalkthroughEditor.css", "routes/repo.css", "routes/changes.css", "routes/lab.css"]));
+});
+
 for (const sheet of sheets) {
   test(`${sheet} takes every colour from tokens.css`, () => {
     const css = readFileSync(resolve(src, sheet), "utf8");
-    expect(declarations(css).length).toBeGreaterThan(10);
+    expect(declarations(css).length).toBeGreaterThan(5);
     expect(rawColors(css)).toEqual([]);
+  });
+
+  test(`${sheet} uses only tokens that exist`, () => {
+    expect(unknownTokens(readFileSync(resolve(src, sheet), "utf8"))).toEqual([]);
   });
 }
 

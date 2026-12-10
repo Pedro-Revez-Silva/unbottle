@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { api, displayName, type InboxItem, type Me, type PR } from "../lib/api";
 import { AppBar } from "../components/AppBar";
+import { Icon, type IconName } from "../components/Icons";
 import { LabelChip } from "../components/MetaPanel";
 import { GitHubNotice } from "../components/SyncStatus";
 import { GitHubRepoPicker } from "../components/GitHubRepoPicker";
@@ -62,32 +63,32 @@ export function HomePage() {
             <h1>{state === "inbox" ? "Inbox" : "Pull requests"}</h1>
             <div className="home-filters">
               {showFilters && (
-                <input
-                  type="search"
-                  className="home-search"
-                  aria-label="Filter pull requests"
-                  placeholder="Filter PRs…"
-                  value={query}
-                  onChange={(e) => setSearch({ q: e.target.value })}
-                />
+                <span className="home-search">
+                  <Icon name="search" size={14} />
+                  <input type="search" aria-label="Filter pull requests" placeholder="Filter PRs…" value={query} onChange={(e) => setSearch({ q: e.target.value })} />
+                </span>
               )}
               {(repos.data?.length ?? 0) > 1 && (
-                <select value={repoFilter} aria-label="Filter by repository" onChange={(e) => setSearch({ repo: e.target.value })}>
-                  <option value="">All repositories</option>
-                  {repos.data!.map((r) => (
-                    <option key={r.id} value={r.name}>
-                      {r.name}
-                    </option>
-                  ))}
-                </select>
+                <span className="select home-repo">
+                  <select value={repoFilter} aria-label="Filter by repository" onChange={(e) => setSearch({ repo: e.target.value })}>
+                    <option value="">All repositories</option>
+                    {repos.data!.map((r) => (
+                      <option key={r.id} value={r.name}>
+                        {r.name}
+                      </option>
+                    ))}
+                  </select>
+                </span>
               )}
-              <select value={state} aria-label="Show" onChange={(e) => setSearch({ view: e.target.value as "inbox" | "open" | "closed" | "merged" | "all" })}>
-                <option value="inbox">Inbox</option>
-                <option value="open">All open</option>
-                <option value="closed">Closed</option>
-                <option value="merged">Merged</option>
-                <option value="all">All</option>
-              </select>
+              <span className="select">
+                <select value={state} aria-label="Show" onChange={(e) => setSearch({ view: e.target.value as "inbox" | "open" | "closed" | "merged" | "all" })}>
+                  <option value="inbox">Inbox</option>
+                  <option value="open">All open</option>
+                  <option value="closed">Closed</option>
+                  <option value="merged">Merged</option>
+                  <option value="all">All</option>
+                </select>
+              </span>
             </div>
           </div>
           <GitHubNotice refreshOn={list.dataUpdatedAt || undefined} />
@@ -104,6 +105,7 @@ export function HomePage() {
               {rawTotal === 0 && <EmptyInbox hasRepos={!!repos.data?.length} importing={importingRepos.length > 0} me={me.data} onPick={() => setPicking(true)} />}
               {rawTotal > 0 && shownTotal === 0 && (
                 <div className="empty-card">
+                  <Icon name="search" size={32} strokeWidth={1.25} />
                   <strong>No matching pull requests</strong>
                   <span>No open pull requests match the current filter.</span>
                   <button onClick={() => setSearch({ repo: "", q: "" })}>Clear filters</button>
@@ -120,6 +122,7 @@ export function HomePage() {
             <>
               {prs.data.length === 0 && (
                 <div className="empty-card">
+                  <Icon name="git-pull-request" size={32} strokeWidth={1.25} />
                   <strong>No {state === "all" ? "" : `${state} `}pull requests</strong>
                   {state === "open" && (
                     <Link to="/new" className="button">
@@ -130,6 +133,7 @@ export function HomePage() {
               )}
               {prs.data.length > 0 && fPRs.length === 0 && (
                 <div className="empty-card">
+                  <Icon name="search" size={32} strokeWidth={1.25} />
                   <strong>No matching pull requests</strong>
                   <button onClick={() => setSearch({ repo: "", q: "" })}>Clear filters</button>
                 </div>
@@ -190,12 +194,17 @@ function Group({ title, items, accent }: { title: string; items: InboxItem[]; ac
   );
 }
 
+const STATE_ICON: Record<string, IconName> = { draft: "git-pull-request-draft", closed: "git-pull-request-closed", merged: "git-merge" };
+
 function PRRow({ p, item }: { p: PR; item?: InboxItem }) {
   const stateLabel = p.draft && p.state === "open" ? "draft" : p.state;
+  const stateIcon = STATE_ICON[stateLabel] ?? "git-pull-request";
   return (
     <li>
       <Link to="/prs/$id" params={{ id: String(p.id) }}>
-        <span className={`state-dot state-${stateLabel}`} aria-hidden />
+        <span className={`state-dot state-${stateLabel}`} aria-hidden>
+          <Icon name={stateIcon} />
+        </span>
         <span className="sr-only">{stateLabel} pull request: </span>
         <div className="pr-row-main">
           <div className="row">
@@ -214,26 +223,26 @@ function PRRow({ p, item }: { p: PR; item?: InboxItem }) {
         <span className="pr-row-side">
           {p.draft && p.state === "open" && <span className="tag">Draft</span>}
           {item && item.approvals > 0 && (
-            <span className="pill good" title={`${item.approvals} approval${item.approvals > 1 ? "s" : ""}`} aria-label={`${item.approvals} approval${item.approvals > 1 ? "s" : ""}`}>
-              <span aria-hidden>✓ </span>
+            <span className="pr-count good" title={`${item.approvals} approval${item.approvals > 1 ? "s" : ""}`} aria-label={`${item.approvals} approval${item.approvals > 1 ? "s" : ""}`}>
+              <Icon name="check" size={13} />
               {item.approvals}
             </span>
           )}
           {item && item.changesRequested > 0 && (
-            <span className="pill bad" title="Changes requested" aria-label={`${item.changesRequested} changes requested`}>
-              <span aria-hidden>✕ </span>
+            <span className="pr-count bad" title="Changes requested" aria-label={`${item.changesRequested} changes requested`}>
+              <Icon name="x" size={13} />
               {item.changesRequested}
             </span>
           )}
           {item && item.openThreads > 0 && (
-            <span className="muted small" aria-label={`${item.openThreads} unresolved thread${item.openThreads > 1 ? "s" : ""}`}>
-              <span aria-hidden>💬 </span>
-              {item.openThreads} open
+            <span className="pr-count" title="Unresolved threads" aria-label={`${item.openThreads} unresolved thread${item.openThreads > 1 ? "s" : ""}`}>
+              <Icon name="message-square" size={13} />
+              {item.openThreads}
             </span>
           )}
           {!!p.stats?.media && (
-            <span className="tag" title="Videos, images and diagrams" aria-label={`${p.stats.media} media attachment${p.stats.media > 1 ? "s" : ""}`}>
-              <span aria-hidden>▶ </span>
+            <span className="pr-count" title="Videos, images and diagrams" aria-label={`${p.stats.media} media attachment${p.stats.media > 1 ? "s" : ""}`}>
+              <Icon name="film" size={13} />
               {p.stats.media}
             </span>
           )}
@@ -286,6 +295,7 @@ function EmptyInbox({ hasRepos, importing, me, onPick }: { hasRepos: boolean; im
   if (hasRepos)
     return (
       <div className="empty-card">
+        <Icon name="inbox" size={32} strokeWidth={1.25} />
         <strong>You're all caught up</strong>
         <span>Nothing is waiting on you. Open a pull request from a branch, or import PRs opened on GitHub.</span>
         <Link to="/new" className="button">
@@ -296,6 +306,7 @@ function EmptyInbox({ hasRepos, importing, me, onPick }: { hasRepos: boolean; im
   if (me?.mode === "workos" && !me.githubLink.linked)
     return (
       <div className="empty-card">
+        <Icon name="folder-git-2" size={32} strokeWidth={1.25} />
         <strong>No repositories available yet</strong>
         <span>
           {me.githubLink.canLink
@@ -320,6 +331,7 @@ function EmptyInbox({ hasRepos, importing, me, onPick }: { hasRepos: boolean; im
   const pickable = !!me?.github && me.mode !== "dev";
   return (
     <div className="empty-card">
+      <Icon name="folder-git-2" size={32} strokeWidth={1.25} />
       <strong>Add a repository to get started</strong>
       <span>
         {pickable
@@ -639,7 +651,8 @@ export function NewPRPage() {
             ? `Push your branch to GitHub first.${canPublish ? " Unbottle can open the GitHub PR for you." : ""} `
             : "Push your branch first. "}
         Add a walkthrough, video and diagrams once it's created.
-      </p>      <div className="form-grid">
+      </p>
+      <div className="form-grid">
         <label htmlFor="pr-repo">Repository</label>
         <select id="pr-repo" value={repo} onChange={(e) => (setRepo(e.target.value), setHead(""))}>
           {repos.data?.map((r) => (

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { DiffManifest, Section } from "../lib/api";
+import { Icon } from "./Icons";
 import "./WalkthroughEditor.css";
 
 export type DraftSection = { key: string; id?: number; title: string; body: string; hunks: string[] };
@@ -102,10 +103,10 @@ export function WalkthroughEditor({
                 onChange={(e) => setDraft(draft.map((x) => (x.key === s.key ? { ...x, title: e.target.value } : x)))}
               />
               <button className="link" onClick={() => swap(i, i - 1)} disabled={i === 0} title="Move up" aria-label={`Move section ${i + 1} up`}>
-                ↑
+                <Icon name="arrow-up" size={14} />
               </button>
               <button className="link" onClick={() => swap(i, i + 1)} disabled={i === draft.length - 1} title="Move down" aria-label={`Move section ${i + 1} down`}>
-                ↓
+                <Icon name="arrow-down" size={14} />
               </button>
               <button
                 className="link danger"
@@ -113,7 +114,7 @@ export function WalkthroughEditor({
                 title="Delete section (its hunks become unassigned)"
                 aria-label={`Delete section ${i + 1} (its hunks become unassigned)`}
               >
-                ✕
+                <Icon name="x" size={14} />
               </button>
             </div>
             <textarea
@@ -149,7 +150,7 @@ export function WalkthroughEditor({
               title="Drag to another section"
             >
               <span className="grip" aria-hidden>
-                ⋮⋮
+                <Icon name="grip-vertical" size={13} />
               </span>
               <span className="wt-file-path">
                 {g.path}

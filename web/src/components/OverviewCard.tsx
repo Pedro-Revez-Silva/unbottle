@@ -3,6 +3,7 @@ import { forwardRef, useEffect, useLayoutEffect, useMemo, useRef, useState, type
 import { ApiError, api, type PR } from "../lib/api";
 import { markdown } from "../lib/markdown";
 import { useEvent } from "../lib/util";
+import { Icon } from "./Icons";
 
 type TitleAndDescription = { title: string; body: string };
 type Revision = TitleAndDescription & { revision: number };
@@ -47,9 +48,9 @@ export function useDescriptionDraft(prId: number) {
   return { draft, setDraft, save, open, submit };
 }
 
-type Props = { pr: PR; canEdit: boolean; refreshing: boolean; description: ReturnType<typeof useDescriptionDraft>; actions?: ReactNode; children?: ReactNode };
+type Props = { pr: PR; canEdit: boolean; refreshing: boolean; description: ReturnType<typeof useDescriptionDraft>; byline?: ReactNode; actions?: ReactNode; children?: ReactNode };
 
-export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard({ pr, canEdit, refreshing, description, actions, children }, ref) {
+export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard({ pr, canEdit, refreshing, description, byline, actions, children }, ref) {
   const { save, setDraft, submit } = description;
   const draft = canEdit ? description.draft : null;
   const [expanded, setExpanded] = useState(false);
@@ -80,17 +81,19 @@ export const OverviewCard = forwardRef<HTMLElement, Props>(function OverviewCard
 
   return (
     <section ref={ref} className="overview-card" aria-labelledby="overview-title" tabIndex={-1}>
-      <div className="section-title">
+      <div className="section-title overview-head">
         <span className="section-num overview-mark" aria-hidden>
-          ¶
+          <Icon name="file-text" size={13} />
         </span>
         <h2 id="overview-title" ref={heading} tabIndex={-1}>
           Overview
         </h2>
+        {byline}
         <span className="spacer" />
         {actions}
         {mayOpen && (
-          <button ref={editButton} className="link" aria-label="Edit title and description" onClick={open}>
+          <button ref={editButton} className="link small overview-edit" aria-label="Edit title and description" onClick={open}>
+            <Icon name="pencil" size={13} />
             Edit
           </button>
         )}

@@ -6,6 +6,7 @@ import { bytes, clock, sectionLabel } from "../lib/util";
 import { CompareSlider } from "./CompareSlider";
 import { DiagramPlayer } from "./DiagramPlayer";
 import type { Focus } from "./DiffView";
+import { Icon, MEDIA_ICON } from "./Icons";
 import { VideoPlayer } from "./VideoPlayer";
 import "./media.css";
 
@@ -128,13 +129,34 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
       else n.add(g);
       return n;
     });
-  const tab = (m: Media) => (
-    <button key={m.id} className={`media-tab ${current?.id === m.id ? "active" : ""}`} aria-pressed={current?.id === m.id} onClick={() => select(m)}>
-      {icon(m.kind)} {m.title}
-      {m.stale && <span className="warn-dot" title="Code changed since this was attached" />}
-    </button>
-  );
+  const authored = useMemo(() => authoredSections(sections), [sections]);
+  const tab = (m: Media) => {
+    const status = sectionStatus(m, authored);
+    const steps = m.diagram?.steps.length ?? 0;
+    return (
+      <button key={m.id} className={`media-tab ${current?.id === m.id ? "active" : ""}`} aria-pressed={current?.id === m.id} onClick={() => select(m)}>
+        <Icon name={MEDIA_ICON[m.kind]} size={14} />
+        <span className="media-tab-title" title={m.title}>
+          {m.title}
+        </span>
+        <span className="media-tab-meta" aria-hidden>
+          {m.placement && (
+            <span title="Shown in the Overview">
+              <Icon name="file-text" size={12} />
+            </span>
+          )}
+          {status.kind === "placed" && status.in && <span title={`In section ${status.in.ordinal}`}>§{status.in.ordinal}</span>}
+          {m.duration > 0 && <span>{clock(m.duration)}</span>}
+          {steps > 0 && <span>{`${steps} ${steps === 1 ? "step" : "steps"}`}</span>}
+        </span>
+        {m.stale && <span className="warn-dot" title="Code changed since this was attached" />}
+      </button>
+    );
+  };
   const images = media.filter((m) => m.kind === "image" && m.status === "ready");
+  const facts = current && [current.size > 0 && bytes(current.size), current.duration > 0 && clock(current.duration), current.group, current.headSha?.slice(0, 7)].filter(Boolean).join(" · ");
+  const toOverview = current && (current.kind === "compare" || (current.kind === "diagram" && mode !== "diagram") || (current.kind === "video" && current.status === "ready" && mode !== "chapters"));
+  const toSection = current && (current.kind === "compare" || (current.kind === "diagram" && mode !== "diagram"));
   const actionError = (del.error ?? rebase.error ?? placement.error ?? inSection.error)?.message;
 
   return (
@@ -158,26 +180,9 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
       }}
     >
       <div className="media-tabs">
-        {groupMedia(media).map((g) =>
-          "id" in g ? (
-            tab(g)
-          ) : (
-            <div key={`g:${g.name}`} className={`media-group ${openGroups.has(g.name) ? "open" : ""}`}>
-              <button
-                className={`media-tab group ${!openGroups.has(g.name) && g.items.some((m) => m.id === current?.id) ? "active" : ""}`}
-                aria-expanded={openGroups.has(g.name)}
-                onClick={() => toggleGroup(g.name)}
-                title={g.name}
-              >
-                {openGroups.has(g.name) ? "▾" : "▸"} {g.name} <span className="count">{g.items.length}</span>
-                {g.items.some((m) => m.stale) && <span className="warn-dot" title="Code changed since some of these were attached" />}
-              </button>
-              {openGroups.has(g.name) && <div className="media-group-items">{g.items.map(tab)}</div>}
-            </div>
-          ),
-        )}
         <div className="media-add">
-          <button disabled={!storage} title={storage ? "Upload videos or images" : "Configure S3 storage to enable uploads"} onClick={() => fileInput.current?.click()}>
+          <button className="small" disabled={!storage} title={storage ? "Upload videos or images" : "Configure S3 storage to enable uploads"} onClick={() => fileInput.current?.click()}>
+            <Icon name="upload" size={13} />
             Upload
           </button>
           <Recorder
@@ -185,8 +190,18 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
             onProblem={setRecordProblem}
             onDone={(blob) => upload(blob, `recording-${new Date().toISOString().replace(/[:.]/g, "-")}.webm`)}
           />
-          {canPlace && <button onClick={() => setMode("new-diagram")}>New diagram</button>}
-          {images.length >= 2 && <button onClick={() => setMode("new-compare")}>Compare</button>}
+          {canPlace && (
+            <button className="small" onClick={() => setMode("new-diagram")}>
+              <Icon name="workflow" size={13} />
+              New diagram
+            </button>
+          )}
+          {images.length >= 2 && (
+            <button className="small" onClick={() => setMode("new-compare")}>
+              <Icon name="columns-2" size={13} />
+              Compare
+            </button>
+          )}
           <input
             ref={fileInput}
             type="file"
@@ -199,6 +214,30 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
             }}
           />
         </div>
+        {media.length > 0 && (
+          <div className="media-list">
+            {groupMedia(media).map((g) =>
+              "id" in g ? (
+                tab(g)
+              ) : (
+                <div key={`g:${g.name}`} className={`media-group ${openGroups.has(g.name) ? "open" : ""}`}>
+                  <button
+                    className={`media-tab group ${!openGroups.has(g.name) && g.items.some((m) => m.id === current?.id) ? "active" : ""}`}
+                    aria-expanded={openGroups.has(g.name)}
+                    onClick={() => toggleGroup(g.name)}
+                    title={g.name}
+                  >
+                    <Icon name="chevron-right" size={14} />
+                    <span className="media-tab-title">{g.name}</span>
+                    <span className="count">{g.items.length}</span>
+                    {g.items.some((m) => m.stale) && <span className="warn-dot" title="Code changed since some of these were attached" />}
+                  </button>
+                  {openGroups.has(g.name) && <div className="media-group-items">{g.items.map(tab)}</div>}
+                </div>
+              ),
+            )}
+          </div>
+        )}
       </div>
 
       {dropRefused && !storage && (
@@ -287,7 +326,8 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
       )}
 
       {mode !== "new-diagram" && mode !== "new-compare" && !current && (
-        <div className="empty">
+        <div className="empty media-empty">
+          <Icon name="film" size={40} strokeWidth={1.25} />
           <p>
             <strong>Show, don't tell.</strong> {storage ? "Record your screen, drop a video or image here, or build a step-by-step diagram." : "Build a step-by-step diagram of the change."}
           </p>
@@ -300,10 +340,13 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
         <div className="media-body">
           {current.stale && (
             <div className="stale">
-              Code changed since this was attached: {current.staleFiles?.slice(0, 3).join(", ")}
-              {(current.staleFiles?.length ?? 0) > 3 && ` +${current.staleFiles!.length - 3} more`}
+              <Icon name="triangle-alert" size={14} />
+              <span>
+                Code changed since this was attached: {current.staleFiles?.slice(0, 3).join(", ")}
+                {(current.staleFiles?.length ?? 0) > 3 && ` +${current.staleFiles!.length - 3} more`}
+              </span>
               {canPlace && (
-                <button className="link" disabled={rebase.isPending} onClick={() => rebase.mutate(current.id)}>
+                <button className="small" disabled={rebase.isPending} onClick={() => rebase.mutate(current.id)}>
                   Still accurate
                 </button>
               )}
@@ -369,48 +412,57 @@ export function MediaPanel({ prId, media, sections, onFocus, storage, currentCod
             </p>
           )}
           <div className="media-meta">
+            <div className="media-facts">
+              <strong>{current.title}</strong>
+              <span className="muted small">{facts}</span>
+            </div>
             <label className="check">
               <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow along in code
             </label>
-            <span className="muted small">
-              {current.size > 0 && bytes(current.size)}
-              {current.duration > 0 && ` · ${clock(current.duration)}`}
-              {current.group && ` · ${current.group}`}
-              {current.headSha && ` · ${current.headSha.slice(0, 7)}`}
-            </span>
-            <span className="spacer" />
-            {canPlace && current.kind === "video" && current.status === "ready" && mode !== "chapters" && (
-              <button className="link" onClick={() => setMode("chapters")}>
-                Edit chapters
-              </button>
-            )}
-            {canPlace && current.kind === "diagram" && mode !== "diagram" && (
-              <button className="link" onClick={() => setMode("diagram")}>
-                Edit
-              </button>
-            )}
-            {canPlace && (current.kind === "compare" || (current.kind === "diagram" && mode !== "diagram") || (current.kind === "video" && current.status === "ready" && mode !== "chapters")) && (
-              <button className="link" aria-disabled={placement.isPending} onClick={() => placement.isPending || placement.mutate(current)}>
-                {current.placement ? "Remove from Overview" : "Show in Overview"}
-              </button>
-            )}
-            {canPlace && (current.kind === "compare" || (current.kind === "diagram" && mode !== "diagram")) && (
-              <SectionPlacementActions
-                media={current}
-                sections={sections}
-                pending={inSection.isPending}
-                onPlace={(sectionId) => inSection.isPending || inSection.mutate({ media: current, sectionId })}
-                onRemove={(seen) => inSection.isPending || inSection.mutate({ media: current, remove: seen })}
-              />
-            )}
             {canPlace && (
-              <button
-                className="link danger"
-                disabled={del.isPending}
-                onClick={() => confirm(`Remove "${current.title}"?`) && del.mutate(current.id)}
-              >
-                {del.isPending ? "Removing…" : "Remove"}
-              </button>
+              <div className="media-actions">
+                {current.kind === "video" && current.status === "ready" && mode !== "chapters" && (
+                  <button className="small" onClick={() => setMode("chapters")}>
+                    <Icon name="pencil" size={13} />
+                    Edit chapters
+                  </button>
+                )}
+                {current.kind === "diagram" && mode !== "diagram" && (
+                  <button className="small" onClick={() => setMode("diagram")}>
+                    <Icon name="pencil" size={13} />
+                    Edit
+                  </button>
+                )}
+                {(toOverview || toSection) && (
+                  <div className="media-placement" role="group" aria-label="Placement">
+                    <span className="eyebrow" aria-hidden>
+                      Placement
+                    </span>
+                    {toOverview && (
+                      <button className="link small" aria-disabled={placement.isPending} onClick={() => placement.isPending || placement.mutate(current)}>
+                        {current.placement ? "Remove from Overview" : "Show in Overview"}
+                      </button>
+                    )}
+                    {toSection && (
+                      <SectionPlacementActions
+                        media={current}
+                        sections={sections}
+                        pending={inSection.isPending}
+                        onPlace={(sectionId) => inSection.isPending || inSection.mutate({ media: current, sectionId })}
+                        onRemove={(seen) => inSection.isPending || inSection.mutate({ media: current, remove: seen })}
+                      />
+                    )}
+                  </div>
+                )}
+                <button
+                  className="link small media-remove"
+                  disabled={del.isPending}
+                  onClick={() => confirm(`Remove "${current.title}"?`) && del.mutate(current.id)}
+                >
+                  <Icon name="trash-2" size={13} />
+                  {del.isPending ? "Removing…" : "Remove"}
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -485,10 +537,6 @@ function SectionPlacementControls({ media, sections, pending, onPlace, onRemove 
       )}
     </>
   );
-}
-
-function icon(kind: Media["kind"]) {
-  return { video: "▶", image: "▣", diagram: "◇", html: "⟨⟩", compare: "◧" }[kind];
 }
 
 type Group = { name: string; items: Media[] };
@@ -733,22 +781,25 @@ function Recorder({ onDone, onProblem, disabled }: { onDone: (b: Blob) => void; 
 
   if (rec)
     return (
-      <button className="recording" aria-label={`Stop recording (${clock(secs)}) and upload it`} onClick={() => rec.state !== "inactive" && rec.stop()}>
-        ● Stop {clock(secs)}
+      <button className="small recording" aria-label={`Stop recording (${clock(secs)}) and upload it`} onClick={() => rec.state !== "inactive" && rec.stop()}>
+        <Icon name="square" size={11} fill="currentColor" />
+        Stop {clock(secs)}
       </button>
     );
   if (starting)
     return (
-      <button disabled aria-busy="true">
+      <button className="small" disabled aria-busy="true">
         Choose what to share…
       </button>
     );
   return (
     <button
+      className="small"
       disabled={disabled || !supported}
       title={!supported ? "This browser can't record the screen. Upload a recording instead." : disabled ? "Configure S3 storage to enable recording" : "Record your screen, with your microphone if you allow it"}
       onClick={start}
     >
+      <Icon name="video" size={13} />
       Record
     </button>
   );
@@ -814,7 +865,10 @@ function ChapterEditor({
     <div className="chapter-editor">
       <video ref={video} src={media.url} poster={media.posterUrl} controls preload="metadata" />
       <p className="muted small">Pause where a topic starts and scroll the diff to the code being discussed, then click “Add chapter here”.</p>
-      <button onClick={add}>+ Add chapter here</button>
+      <button aria-label="+ Add chapter here" onClick={add}>
+        <Icon name="plus" size={14} />
+        Add chapter here
+      </button>
       {codeLink.hint}
       {chapters.length === 0 && <p className="muted small form-error">No chapters yet.</p>}
       {chapters.map((c, i) => (
@@ -848,10 +902,10 @@ function ChapterEditor({
             title="Link to the code currently on screen"
             aria-label={`Link chapter ${i + 1} to the code on screen`}
           >
-            ⌖
+            <Icon name="crosshair" size={14} />
           </button>
           <button className="link danger" onClick={() => setChapters((cs) => cs.filter((_, j) => j !== i))} title="Remove chapter" aria-label={`Remove chapter ${i + 1}`}>
-            ✕
+            <Icon name="x" size={14} />
           </button>
         </div>
       ))}
@@ -914,12 +968,14 @@ function DiagramEditor({
           </button>
         ))}
         <button
+          aria-label="+ Step"
           onClick={() => {
             setSteps((s) => [...s.slice(0, i + 1), { ...step, title: `Step ${s.length + 1}`, caption: "" }, ...s.slice(i + 1)]);
             setI(i + 1);
           }}
         >
-          + Step
+          <Icon name="plus" size={12} />
+          Step
         </button>
       </div>
       {preview ? (

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type Chapter, type Media } from "../lib/api";
 import { clock } from "../lib/util";
 import type { Focus } from "./DiffView";
+import { Icon } from "./Icons";
 import "./media.css";
 
 // Plays a walkthrough video and keeps the diff in step: when playback enters a chapter the
@@ -119,7 +120,7 @@ export function VideoPlayer({
           {chapters.map((c, i) => (
             <li key={i} className={i === active ? "active" : ""}>
               <button className="list-button" aria-current={i === active ? "true" : undefined} onClick={() => seek(c, i)}>
-                <span className="muted">{clock(c.startSec)}</span> {c.title}
+                <span className="muted chapter-time">{clock(c.startSec)}</span> {c.title}
                 {c.filePath && (
                   <span className="muted small">
                     {" "}
@@ -183,15 +184,16 @@ function Transcript({ mediaId, t, onSeek }: { mediaId: number; t: number; onSeek
   if (!lines.length) return null;
   return (
     <div className="transcript">
-      <button className="link small" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? "▾" : "▸"} Transcript ({lines.length} lines)
+      <button className="link small transcript-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon name="chevron-right" size={13} />
+        Transcript ({lines.length} lines)
       </button>
       {open && (
         <ol ref={list} className="transcript-lines" aria-label="Transcript">
           {lines.map((s, i) => (
             <li key={i} className={i === active ? "active" : ""}>
               <button className="list-button" aria-current={i === active ? "true" : undefined} onClick={() => onSeek(s.start)}>
-                <span className="muted">{clock(s.start)}</span> {s.text}
+                <span className="muted chapter-time">{clock(s.start)}</span> {s.text}
               </button>
             </li>
           ))}
