@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
 	"time"
 )
 
@@ -64,17 +65,18 @@ func statsCooldownKey(prID int64, mergeBase, headSHA string) string {
 	return fmt.Sprintf("%d:%s:%s", prID, mergeBase, headSHA)
 }
 
-func (s *Server) statsCoolingDown(p PR) bool {
-	key := statsCooldownKey(p.ID, p.MergeBase, p.HeadSHA)
-	v, ok := s.statsCooldown.Load(key)
+func (s *Server) statsFailedAt(p PR) (time.Time, bool) {
+	v, ok := s.statsCooldown.Load(statsCooldownKey(p.ID, p.MergeBase, p.HeadSHA))
 	if !ok {
-		return false
+		return time.Time{}, false
 	}
-	if until, ok := v.(time.Time); ok && time.Now().Before(until) {
-		return true
-	}
-	s.statsCooldown.Delete(key)
-	return false
+	at, ok := v.(time.Time)
+	return at, ok
+}
+
+func (s *Server) statsCoolingDown(p PR) bool {
+	at, ok := s.statsFailedAt(p)
+	return ok && time.Since(at) < prStatsRetryCooldown
 }
 
 func (s *Server) computePRStats(ctx context.Context, p *PR, repo Repo) bool {
@@ -83,13 +85,13 @@ func (s *Server) computePRStats(ctx context.Context, p *PR, repo Repo) bool {
 	defer cancel()
 	m, err := s.mirror(repo)
 	if err != nil {
-		s.statsCooldown.Store(key, time.Now().Add(prStatsRetryCooldown))
+		s.statsCooldown.Store(key, time.Now())
 		slog.WarnContext(ctx, "counting PR diff stats", "pr", p.ID, "err", err)
 		return false
 	}
 	files, adds, dels, err := m.DiffNumstat(ctx, p.MergeBase, p.HeadSHA)
 	if err != nil {
-		s.statsCooldown.Store(key, time.Now().Add(prStatsRetryCooldown))
+		s.statsCooldown.Store(key, time.Now())
 		slog.WarnContext(ctx, "counting PR diff stats", "pr", p.ID, "err", err)
 		return false
 	}
@@ -133,15 +135,24 @@ func (s *Server) backfillPRStats(ctx context.Context, missing []statsBackfill) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, prStatsBackfillBudget)
 	defer cancel()
+	ordered := append([]statsBackfill(nil), missing...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		ai, hi := s.statsFailedAt(ordered[i].pr)
+		aj, hj := s.statsFailedAt(ordered[j].pr)
+		if hi != hj {
+			return !hi
+		}
+		if hi && !ai.Equal(aj) {
+			return ai.Before(aj)
+		}
+		return false
+	})
 	repos := map[int64]Repo{}
-	n := len(missing)
-	start := int((s.statsCursor.Add(uint64(prStatsBackfillLimit)) - uint64(prStatsBackfillLimit)) % uint64(n))
 	tried := 0
-	for i := range n {
+	for _, b := range ordered {
 		if ctx.Err() != nil || tried >= prStatsBackfillLimit {
 			return
 		}
-		b := missing[(start+i)%n]
 		if s.statsCoolingDown(b.pr) {
 			continue
 		}
@@ -150,7 +161,7 @@ func (s *Server) backfillPRStats(ctx context.Context, missing []statsBackfill) {
 		if !found {
 			var err error
 			if repo, err = s.loadRepo(ctx, "id=?", b.repoID); err != nil {
-				s.statsCooldown.Store(statsCooldownKey(b.pr.ID, b.pr.MergeBase, b.pr.HeadSHA), time.Now().Add(prStatsRetryCooldown))
+				s.statsCooldown.Store(statsCooldownKey(b.pr.ID, b.pr.MergeBase, b.pr.HeadSHA), time.Now())
 				slog.WarnContext(ctx, "loading a repository for PR diff stats", "repo", b.repoID, "err", err)
 				continue
 			}
