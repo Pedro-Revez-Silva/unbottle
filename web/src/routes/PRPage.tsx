@@ -11,7 +11,7 @@ import { Icon, type IconName } from "../components/Icons";
 import { RecoveryPage } from "../components/NotFound";
 import { CommentView, Composer, DiffView, type DiffViewHandle, type Focus } from "../components/DiffView";
 import { anchorOf, earlierNote, whereabouts, type Anchor, type Whereabouts } from "../lib/placement";
-import { ThreadLinkContext, createThreadLink, useActiveFromDiff, useThreadLink, useThreadLinked } from "../lib/threadLink";
+import { ThreadLinkContext, createThreadLink, useDiffReveal, useThreadLink, useThreadLinked } from "../lib/threadLink";
 import { MediaPanel } from "../components/MediaPanel";
 import { WalkthroughEditor, draftFrom, type DraftSection } from "../components/WalkthroughEditor";
 import { ReviewBar } from "../components/ReviewBar";
@@ -1266,10 +1266,10 @@ function ConversationItem({
   const ref = useRef<HTMLDivElement>(null);
   const link = useThreadLink();
   const linked = useThreadLinked(c.filePath ? c.id : undefined);
-  const activeFromDiff = useActiveFromDiff(c.id);
+  const reveal = useDiffReveal(c.id);
   useEffect(() => {
-    if (activeFromDiff) ref.current?.scrollIntoView({ block: "nearest" });
-  }, [activeFromDiff]);
+    if (reveal > 0) ref.current?.scrollIntoView({ block: "nearest" });
+  }, [reveal]);
   return (
     <div
       ref={ref}

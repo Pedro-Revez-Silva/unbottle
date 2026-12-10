@@ -6,24 +6,40 @@ export type Linked = "active" | "hover" | undefined;
 
 export function createThreadLink() {
   let state: State = { hover: null, active: null, from: null };
+  let reveal = 0;
   const listeners = new Set<() => void>();
+  const revealListeners = new Set<() => void>();
   const set = (next: State) => {
     state = next;
     listeners.forEach((l) => l());
   };
   return {
     get: () => state,
+    revealFor: (id: number) => (state.active === id && state.from === "diff" ? reveal : 0),
     subscribe: (l: () => void) => {
       listeners.add(l);
       return () => {
         listeners.delete(l);
       };
     },
+    subscribeReveal: (l: () => void) => {
+      revealListeners.add(l);
+      return () => {
+        revealListeners.delete(l);
+      };
+    },
     hover: (id: number | null) => {
       if (state.hover !== id) set({ ...state, hover: id });
     },
     activate: (id: number | null, from: Side) => {
-      if (state.active !== id || state.from !== from) set({ ...state, active: id, from });
+      const changed = state.active !== id || state.from !== from;
+      if (changed) set({ ...state, active: id, from });
+      if (id !== null && from === "diff") {
+        reveal++;
+        revealListeners.forEach((l) => l());
+      } else if (changed) {
+        revealListeners.forEach((l) => l());
+      }
     },
   };
 }
@@ -45,11 +61,7 @@ export function useThreadLinked(id: number | readonly number[] | undefined): Lin
   return useSyncExternalStore(store && ids.length ? store.subscribe : never, () => (store ? linkedTo(store.get(), ids) : undefined));
 }
 
-export function activeFromDiff(state: State, id: number): boolean {
-  return state.active === id && state.from === "diff";
-}
-
-export function useActiveFromDiff(id: number): boolean {
+export function useDiffReveal(id: number): number {
   const store = useThreadLink();
-  return useSyncExternalStore(store?.subscribe ?? never, () => (store ? activeFromDiff(store.get(), id) : false));
+  return useSyncExternalStore(store?.subscribeReveal ?? never, () => (store ? store.revealFor(id) : 0));
 }

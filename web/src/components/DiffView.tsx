@@ -743,7 +743,8 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
           }
           if (row.t === "file" || row.t === "section" || row.t === "binary") break;
         }
-        if (found < 0 && rows[at]?.t === "file") {
+        if (found < 0 && (rows[at]?.t === "file" || rows[at]?.t === "section")) {
+          let filesLeft = rows[at]?.t === "section" ? 1 : 0;
           for (let i = at + 1; i < rows.length; i++) {
             const row = rows[i];
             if (!row) continue;
@@ -753,7 +754,12 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
               found = i;
               break;
             }
-            if (row.t === "file" || row.t === "section" || row.t === "binary") break;
+            if (row.t === "file") {
+              if (filesLeft <= 0) break;
+              filesLeft--;
+              continue;
+            }
+            if (row.t === "section" || row.t === "binary") break;
           }
         }
       }
@@ -1561,7 +1567,7 @@ export function Composer({
     <div className="composer">
       <textarea
         ref={ref}
-        autoFocus
+        autoFocus={typeof document === "undefined" || !document.querySelector('[role="dialog"], dialog[open]')}
         value={body}
         aria-label={review ? "Comment" : "Reply"}
         placeholder={review ? "Comment (Markdown). ⌘/Ctrl+Enter adds to your review, Esc cancels." : "Reply (Markdown). ⌘/Ctrl+Enter to post."}
