@@ -26,7 +26,9 @@ export function FollowStage({ media, at, diffKey, sections, inert, onFocus, onEx
   const settled = useRef(false);
   const waiting = useRef<Focus | null>(null);
   const lastFocus = useRef<Focus | null>(null);
-  const prevDiff = useRef(diffKey);
+  const lastSentKey = useRef<string | undefined>(undefined);
+  const liveDiffKey = useRef(diffKey);
+  liveDiffKey.current = diffKey;
   const send = useEvent(onFocus);
 
   useEffect(() => title.current?.focus({ preventScroll: true }), []);
@@ -39,20 +41,19 @@ export function FollowStage({ media, at, diffKey, sections, inert, onFocus, onEx
         return;
       }
       settled.current = true;
-      if (waiting.current) send(waiting.current);
+      if (waiting.current) {
+        lastSentKey.current = liveDiffKey.current;
+        send(waiting.current);
+      }
       waiting.current = null;
     });
     return () => cancelAnimationFrame(frame);
   }, [send]);
 
   useEffect(() => {
-    if (!diffKey) return;
-    if (prevDiff.current === diffKey) return;
-    const hadPrev = prevDiff.current !== undefined;
-    prevDiff.current = diffKey;
-    if (!hadPrev) return;
+    if (!diffKey || !lastFocus.current || lastSentKey.current === diffKey) return;
+    lastSentKey.current = diffKey;
     const target = lastFocus.current;
-    if (!target) return;
     const frame = requestAnimationFrame(() => send(target));
     return () => cancelAnimationFrame(frame);
   }, [diffKey, send]);
@@ -60,8 +61,10 @@ export function FollowStage({ media, at, diffKey, sections, inert, onFocus, onEx
   const jump = useEvent((f: Focus) => {
     if (!f.filePath && !f.sectionKey) return;
     lastFocus.current = f;
-    if (settled.current) onFocus(f);
-    else waiting.current = f;
+    if (settled.current) {
+      lastSentKey.current = liveDiffKey.current;
+      onFocus(f);
+    } else waiting.current = f;
   });
 
   const steps = media.diagram?.steps ?? [];

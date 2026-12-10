@@ -128,6 +128,11 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
   const sideRef = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const drawerOpen = outlineOpen || (narrow && sideOpen);
+  useEffect(() => {
+    if (narrow && sideOpen && sideRef.current && !sideRef.current.contains(document.activeElement)) {
+      sideRef.current.querySelector<HTMLElement>('[role="tab"][tabindex="0"]')?.focus();
+    }
+  }, [narrow, sideOpen]);
   useTitle(pr.data ? `${pr.data.title} · ${pr.data.repo} · Unbottle` : undefined);
   const focusDiff = () => {
     if (outlineOpen) {
@@ -645,8 +650,8 @@ export function PRPage({ id, since }: { id: number; since?: string }) {
           aria-hidden
           tabIndex={-1}
           onClick={() => {
-            setOutlineOpen(false);
-            if (narrow) setSideOpen(false);
+            if (outlineOpen) toggleOutline(false);
+            if (narrow && sideOpen) toggleSide(false);
           }}
         />
         <nav className="outline" id="walkthrough-rail" aria-label="Walkthrough" ref={outlineRef}>

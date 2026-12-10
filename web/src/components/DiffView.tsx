@@ -490,20 +490,49 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
         }
         return false;
       });
+      const inHunk = (h: Hunk, slack: number) => {
+        const [start, n] = left ? [h.oldStart, h.oldLines] : [h.newStart, h.newLines];
+        return f.line! >= start - slack && f.line! <= start + Math.max(0, n - (slack === 0 ? 1 : 0)) + slack;
+      };
+      const revealFileRow = (fr: FileRowT) => {
+        const fk = fr.key.slice(2);
+        pendingReveal.current = f;
+        if (fr.hunkIds.length) setRevealedHunks((s) => new Set([...s, ...fr.hunkIds]));
+        if (fr.file.generated && !expandedGenerated.has(fk)) setExpandedGenerated((s) => new Set(s).add(fk));
+        if (collapsedFiles.has(fk)) {
+          setCollapsedFiles((s) => {
+            const next = new Set(s);
+            next.delete(fk);
+            return next;
+          });
+        }
+      };
       if (idx < 0) {
-        idx = rows.findIndex((r) => {
-          if (r.t !== "hunk" || r.file.path !== f.filePath) return false;
-          const [start, n] = left ? [r.hunk.oldStart, r.hunk.oldLines] : [r.hunk.newStart, r.hunk.newLines];
-          return f.line! >= start - 3 && f.line! <= start + n + 3;
-        });
-        const hr = idx >= 0 ? (rows[idx] as HunkRowT) : undefined;
-        if (hr?.collapsed && !revealedHunks.has(hr.hunk.id)) {
+        idx = rows.findIndex((r) => r.t === "hunk" && r.file.path === f.filePath && (!f.hunkId || r.hunk.id === f.hunkId) && inHunk(r.hunk, 0));
+      }
+      if (idx < 0) {
+        const collapsedForFile = rows.filter((r): r is FileRowT => r.t === "file" && r.file.path === f.filePath && r.collapsed);
+        const exactFile = collapsedForFile.find((fr) => fr.hunkIds.some((hid) => {
+          const hh = hunks.get(hid)?.hunk;
+          return hh && (!f.hunkId || hh.id === f.hunkId) && inHunk(hh, 0);
+        }));
+        if (exactFile) {
+          revealFileRow(exactFile);
+          return;
+        }
+      }
+      if (idx < 0) {
+        idx = rows.findIndex((r) => r.t === "hunk" && r.file.path === f.filePath && inHunk(r.hunk, 3));
+      }
+      if (idx >= 0 && rows[idx]?.t === "hunk") {
+        const hr = rows[idx] as HunkRowT;
+        if (hr.collapsed && !revealedHunks.has(hr.hunk.id)) {
           pendingReveal.current = f;
           setRevealedHunks((s) => new Set(s).add(hr.hunk.id));
           return;
         }
-        const h = hr?.hunk;
-        if (h && !p.lines.has(h.id)) {
+        const h = hr.hunk;
+        if (!p.lines.has(h.id)) {
           pendingFocus.current = { focus: f, hunkId: h.id };
           p.requestLines([h.id]);
         }
@@ -513,17 +542,7 @@ export const DiffView = forwardRef<DiffViewHandle, Props>(function DiffView(p, r
           rows.find((r): r is FileRowT => r.t === "file" && r.file.path === f.filePath && r.collapsed && (!sectionKey || r.sectionKey === sectionKey));
         const fr = (f.sectionKey && matchCollapsed(f.sectionKey)) || matchCollapsed();
         if (fr) {
-          const fk = fr.key.slice(2);
-          pendingReveal.current = f;
-          if (fr.hunkIds.length) setRevealedHunks((s) => new Set([...s, ...fr.hunkIds]));
-          if (fr.file.generated && !expandedGenerated.has(fk)) setExpandedGenerated((s) => new Set(s).add(fk));
-          if (collapsedFiles.has(fk)) {
-            setCollapsedFiles((s) => {
-              const next = new Set(s);
-              next.delete(fk);
-              return next;
-            });
-          }
+          revealFileRow(fr);
           return;
         }
       }

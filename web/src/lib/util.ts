@@ -180,6 +180,8 @@ export function useKeepOnScreen(ref: RefObject<HTMLElement | null>, open = true)
     const el = ref.current;
     if (!el) return;
     const clip = el.closest<HTMLElement>(".diff-pane, .diff-scroll");
+    const scroller = el.closest<HTMLElement>(".diff-scroll");
+    const dock = el.closest<HTMLElement>(".doc-dock");
     const fit = () => {
       el.style.translate = "";
       const r = el.getBoundingClientRect();
@@ -192,9 +194,14 @@ export function useKeepOnScreen(ref: RefObject<HTMLElement | null>, open = true)
     fit();
     const ro = clip ? new ResizeObserver(fit) : null;
     if (ro && clip) ro.observe(clip);
+    const mo = dock ? new MutationObserver(fit) : null;
+    if (mo && dock) mo.observe(dock, { attributes: true, attributeFilter: ["class"] });
+    scroller?.addEventListener("scroll", fit, { passive: true });
     window.addEventListener("resize", fit);
     return () => {
       ro?.disconnect();
+      mo?.disconnect();
+      scroller?.removeEventListener("scroll", fit);
       window.removeEventListener("resize", fit);
     };
   }, [ref, open]);
