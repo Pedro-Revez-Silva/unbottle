@@ -120,7 +120,7 @@ export function GitHubRepoPicker({ installUrl, onClose }: { installUrl?: string;
             return (
               <li key={r.id}>
                 <span className="gh-picker-name" title={r.fullName}>
-                  {r.fullName}
+                  <bdi dir="ltr">{r.fullName}</bdi>
                 </span>
                 {r.private && <span className="tag">private</span>}
                 <span className="spacer" />
