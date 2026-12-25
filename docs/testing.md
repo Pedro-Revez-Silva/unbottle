@@ -640,7 +640,7 @@ The remaining browser, live GitHub and deployment work is in [backlog.md](backlo
 
 ## Prerequisites
 
-- Go matching `go.mod`, Bun 1.4.3 or newer, Node.js 26 and git.
+- Go matching `go.mod`, Bun 1.4.3 or newer, Node.js 26.15.1 or later in the 26.x line and git.
 - `ffmpeg` and `ffprobe` for the Go media tests. Those tests can skip when the
   tools are absent; CI installs them so the media pipeline is exercised.
 - The Playwright Chromium browser and its system libraries. On a supported Linux
@@ -730,7 +730,30 @@ failure evidence before rerunning it.
 ## CI
 
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on pull requests,
-pushes to `main` and manual dispatch. The Go jobs use
+pushes to `main` and manual dispatch. The first job checks out `deploy/ci` with
+full history and tests [the selector](../deploy/ci/checks.py). It compares a PR's
+merge commit with its base or a push with the previous tip, counting both sides
+of a rename. Mixed changes run the union of the selected checks.
+
+| Changed files | Checks after selection |
+| --- | --- |
+| `docs/`, README, license or root Git ignore file | None |
+| Web source, assets or dependencies | Three browser shards and image smoke test |
+| Browser or web unit tests, Playwright config, demo or CI media tools | Three browser shards |
+| Server or CLI source | Five Go jobs, three browser shards and image smoke test |
+| Go test files or Go CI tools | Five Go jobs |
+| Production Dockerfile | Image smoke test |
+| Docker ignore file | Five Go jobs and image smoke test |
+| Compose files, example environment or Litestream config | Five Go jobs, recovery and image smoke test |
+| Recovery tools in `deploy/ops/` | Recovery |
+| Go module files, workflow, selector or unrecognized paths | All ten checks |
+
+Manual runs and unavailable comparison bases run every check. New PR pushes
+replace earlier runs on that PR. Pushes to `main` run independently so a later
+docs change cannot cancel an earlier code check. Run the selector tests with
+`python3 -B -m unittest discover -s deploy/ci -p test_checks.py` on Python 3.11+.
+
+The Go jobs use
 [`deploy/ci/go.Dockerfile`](../deploy/ci/go.Dockerfile): Go 1.26.6 and Alpine 3.24,
 with git, ffmpeg/ffprobe and the C toolchain needed by the race detector. Tests,
 vet and build run as UID 10001 with writable cache and disk-backed temporary
@@ -741,7 +764,7 @@ Run all of it locally with
 `docker build --progress=plain --file deploy/ci/go.Dockerfile --tag unbottle:ci-go .`,
 which runs `deploy/ci/go-test.sh all`, the same as no arguments.
 The browser job installs
-the locked Bun dependencies and Chromium, runs the identity unit tests, then
+the locked Bun dependencies and Chromium headless shell, runs the web unit tests on shard 1, then
 runs the same browser command as local development, including the production
 frontend build. Video processing is required in CI: the browser job builds
 `deploy/ci/media.Dockerfile` and puts `media-tool.sh` on PATH as ffmpeg/ffprobe.
@@ -751,6 +774,16 @@ H.264/AAC encode-and-probe preflight catches missing/nonworking media tools
 before tests start. This uses the same package source as production without
 the large Ubuntu media installation. The job uploads the browser report and
 failure artifacts for seven days.
+
+The 300,000-line PR test measures three openings. The targets are under 300 ms
+for every opening, under 100 ms for at least one, and under 120 ms for the
+longest animation frame. Hosted runs set `UNBOTTLE_LARGE_PR_TIMING=report`
+to publish the measurements in the job summary and Playwright report and warn
+on missed targets. Local runs enforce the same targets by default. From `web/`,
+run `bun run test:e2e --grep '300,000-line PR' --workers=1` to investigate.
+Missing measurements, unreadable or obstructed content, excessive hunk requests
+and broken navigation still fail CI.
+
 Actions are pinned to commit SHAs; the workflow requests only repository read
 access and needs no application secrets.
 

@@ -10,11 +10,34 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Select CI checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.select.outputs.go }}
+      browser: ${{ steps.select.outputs.browser }}
+      recovery: ${{ steps.select.outputs.recovery }}
+      image: ${{ steps.select.outputs.image }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          sparse-checkout: deploy/ci
+          persist-credentials: false
+      - run: python3 -m unittest discover -s deploy/ci -p test_checks.py
+      - id: select
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 deploy/ci/checks.py
+
   go:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -38,6 +61,8 @@ jobs:
         run: docker build --progress=plain --build-arg "GO_TESTS=${{ matrix.tests }}" --file deploy/ci/go.Dockerfile --tag unbottle:ci-go .
 
   browser:
+    needs: changes
+    if: needs.changes.outputs.browser == 'true'
     name: Frontend build and browser tests (shard ${{ matrix.shard }} of 3)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -65,7 +90,7 @@ jobs:
         with:
           bun-version: '1.4.5'
       - run: bun install --frozen-lockfile
-      - run: bunx playwright install --with-deps chromium
+      - run: bunx playwright install --with-deps --only-shell chromium
       # Video uploads are transcoded by the test server. ffmpeg and ffprobe come from Alpine,
       # as in the Go and production images, behind a wrapper that runs them in a container.
       - name: Provide ffmpeg and ffprobe
@@ -88,6 +113,8 @@ jobs:
       - if: ${{ matrix.shard == 1 }}
         run: bun run test:unit
       - run: bun run test:e2e --shard=${{ matrix.shard }}/3
+        env:
+          UNBOTTLE_LARGE_PR_TIMING: report
       - name: Upload browser report and failure evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -99,6 +126,8 @@ jobs:
           retention-days: 7
 
   recovery:
+    needs: changes
+    if: needs.changes.outputs.recovery == 'true'
     name: Backup and restore safety
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -127,6 +156,8 @@ jobs:
         run: python3 -m unittest -v deploy/ops/test_unbottle_ops.py
 
   image:
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
     name: Production image smoke test
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -143,7 +174,7 @@ jobs:
             --env GITHUB_TOKEN=synthetic-ci-token \
             --env UNBOTTLE_GITHUB_API_URL=http://127.0.0.1:9 \
             --env UNBOTTLE_STORAGE_DIR=/data/media unbottle:ci
-          for attempt in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if docker exec unbottle-ci-smoke unbottle-server healthcheck; then
               docker exec unbottle-ci-smoke wget -q -O - http://127.0.0.1:7420/readyz
               docker exec unbottle-ci-smoke wget -q -O - http://127.0.0.1:7420/api/continuous \

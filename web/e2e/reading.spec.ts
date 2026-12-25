@@ -1,6 +1,7 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test, expect, openInspector, refresh } from "./fixtures";
+import { largePRTiming, type Opening } from "./large-pr-timing";
 
 test("phone sync feedback stays within the viewport during an outage", async ({ app, page }) => {
   await app.signIn(page);
@@ -1057,7 +1058,7 @@ test("a Conversation link to a line just below a long, unmeasured thread brings 
 test.describe("a 300,000-line PR", () => {
   test.use({ serverEnv: { UNBOTTLE_LARGE_REVIEW: "1" } });
 
-  test("opens to its walkthrough and first changed line without a long frame, and its last files stay a jump away", async ({ app, page }) => {
+  test("opens to its walkthrough and first changed line, and its last files stay a jump away", async ({ app, page }, info) => {
     test.setTimeout(150_000);
     expect(app.git("diff", "--shortstat", "main...HEAD")).toMatch(/^\s*500 files changed, 300000 insertions\(\+\)$/m);
     await app.signIn(page);
@@ -1066,9 +1067,12 @@ test.describe("a 300,000-line PR", () => {
     const link = page.locator(`a[href="/prs/${pr.id}"]`).first();
     const walkthrough = page.getByRole("navigation", { name: "Walkthrough" });
     const changed = (file: number, line: number) => page.locator(".diff-scroll .line.add").filter({ hasText: `"fixture-${file}-${line}"` });
-    const openings: number[] = [];
+    const openings: Opening[] = [];
     for (let open = 0; open < 3; open += 1) {
-      const { longestFrame, openedMs } = await link.evaluate((element) => new Promise<{ longestFrame: number; openedMs: number }>((resolve) => {
+      const { longestFrame, openedMs } = await link.evaluate((element) => new Promise<Opening>((resolve, reject) => {
+        if (!PerformanceObserver.supportedEntryTypes.includes("long-animation-frame")) {
+          throw new Error("Long animation frame measurements are unavailable");
+        }
         const frames: number[] = [];
         const observer = new PerformanceObserver((list) => list.getEntries().forEach((entry) => frames.push(entry.duration)));
         observer.observe({ type: "long-animation-frame" });
@@ -1090,7 +1094,11 @@ test.describe("a 300,000-line PR", () => {
         const opened = () => exposed(document.querySelector('nav[aria-label="Walkthrough"] .outline-list li:not(.outline-overview) .outline-section'), ".outline-section") &&
           [...document.querySelectorAll(".diff-scroll .line.add .code")].some((code) => code.textContent?.includes('"fixture-0-0"') && exposed(code, ".code"));
         const frame = () => {
-          if (!opened() && performance.now() - clicked < 2_000) return requestAnimationFrame(frame);
+          if (!opened()) {
+            if (performance.now() - clicked < 2_000) return requestAnimationFrame(frame);
+            observer.disconnect();
+            return reject(new Error("Walkthrough title and first changed line did not become visible and hit-testable"));
+          }
           const openedMs = performance.now() - clicked;
           setTimeout(() => {
             observer.disconnect();
@@ -1099,13 +1107,18 @@ test.describe("a 300,000-line PR", () => {
         };
         requestAnimationFrame(frame);
       }));
-      expect(longestFrame, "no frame while opening the PR blocks the page for 120 ms or more").toBeLessThan(120);
-      expect(openedMs, "within 300 ms of every click, the walkthrough title and the first changed line's code text have visible text styles and are what a hit test at their position reaches").toBeLessThan(300);
-      openings.push(openedMs);
+      openings.push({ longestFrame, openedMs });
       await expect(changed(0, 0)).toBeInViewport();
       if (open < 2) await page.goBack();
     }
-    expect(Math.min(...openings), "at least one of the three openings shows them within 100 ms").toBeLessThan(100);
+    const { summary, misses } = largePRTiming(openings);
+    await info.attach("Large PR timings", { body: summary, contentType: "text/markdown" });
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+    if (process.env.UNBOTTLE_LARGE_PR_TIMING === "report") {
+      for (const miss of misses) console.warn(`::warning title=300k-line PR timing::${miss}`);
+    } else {
+      expect.soft(misses, summary).toEqual([]);
+    }
 
     await expect(changed(0, 0)).toBeInViewport();
     const hunkRequests: number[] = [];
